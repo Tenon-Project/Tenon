@@ -97,6 +97,7 @@ class NodeLifecycleTagsEventTest(TransactionTestCase):
     """
 
     def setUp(self):
+        """创建测试用户并订阅标签变更事件。"""
         hashed, salt = encrypt_password("TestPass123!")
         self.user = User.objects.create(
             userName="tags_event_user",
@@ -110,6 +111,7 @@ class NodeLifecycleTagsEventTest(TransactionTestCase):
         default_event_bus.subscribe(ClusterEventTypes.NODE_TAGS_CHANGED, self.subscriber)
 
     def tearDown(self):
+        """清除本用例的订阅者，避免影响其他测试。"""
         # 清除订阅者避免影响其他测试
         subs = default_event_bus._subscribers.get(ClusterEventTypes.NODE_TAGS_CHANGED, [])
         if self.subscriber in subs:
@@ -240,7 +242,7 @@ class NodeLifecycleTagsEventTest(TransactionTestCase):
         )
         NodeLifecycleService.update_node(update_cmd, actor_id=self.user.id)
 
-        # tags is not None => replace_tags is called => event is published
+        # tags 非 None 即触发 replace_tags，事件必然发布
         self.subscriber.assert_called_once()
         event: DomainEvent = self.subscriber.call_args[0][0]
         self.assertEqual(event.payload["old_tags"], ["same_tag"])

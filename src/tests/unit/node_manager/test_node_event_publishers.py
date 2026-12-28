@@ -16,12 +16,21 @@ from src.apps.plugin.core.event_bus import Event, EventBus
 
 @pytest.fixture(autouse=True)
 def _reset_bus():
+    """每个用例结束后清空事件总线订阅者。"""
     bus = EventBus()
     yield
     bus._subscribers.clear()
 
 
 def _capture_events(names: list[str]) -> dict[str, list[dict]]:
+    """订阅指定事件名并捕获发布的数据副本。
+
+    Args:
+        names: 需要订阅的事件名称列表。
+
+    Returns:
+        事件名到已捕获数据字典列表的映射。
+    """
     captured: dict[str, list[dict]] = {name: [] for name in names}
 
     def make_handler(name: str):
@@ -35,6 +44,8 @@ def _capture_events(names: list[str]) -> dict[str, list[dict]]:
 
 
 class TestHelperMaskAndDelivery:
+    """验证宿主事件发布 helper 的脱敏、契约校验与投递行为。"""
+
     def test_auth_publish_user_event_masks_tokens(self):
         """user_* helper 的敏感字段防护：载荷携带 token/password 时不裸传。"""
         from src.apps.auth.api.auth.user_auth_drf import _publish_user_event
@@ -50,6 +61,7 @@ class TestHelperMaskAndDelivery:
         assert set(data) >= {"user_id", "userName", "ip", "access_token"}
 
     def test_user_manager_publish_user_event(self):
+        """user_manager 的用户更新与禁用事件应正常发布。"""
         from src.apps.user_manager.api.user_manager import _publish_user_event
 
         captured = _capture_events(["user.updated", "user.disabled"])
@@ -70,6 +82,7 @@ class TestHelperMaskAndDelivery:
         captured.unsubscribe_all("capture")
 
     def test_drift_helper_delivers_all_lifecycle_events(self):
+        """漂移检测 helper 应投递 finding 与 complete 两个生命周期事件。"""
         from src.apps.group.drift.services.drift_service import _publish_drift_event
 
         captured = _capture_events(["drift.finding", "drift.complete"])
@@ -79,6 +92,7 @@ class TestHelperMaskAndDelivery:
         assert captured["drift.complete"][0]["total_nodes"] == 4
 
     def test_file_dist_helper_and_dispatcher_helper(self):
+        """任务调度与文件分发 helper 的事件应全部投递且各一条。"""
         from src.apps.group.commandExecution.services.dispatcher import _publish_task_plugin_event
         from src.apps.group.file_send.services.file_send_service_v2 import _publish_file_dist_event
 

@@ -35,7 +35,10 @@ from src.tests.base import BaseTestCase
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class NodeCacheAndGatewayWorkersTests(BaseTestCase):
+    """验证 node_cache 工具与网关 Redis Stream 消费者的行为。"""
+
     def test_node_usage_and_config_sync_with_raw_redis(self):
+        """节点用量缓存读写删除及告警规则、初始化配置缓存同步。"""
         node = self.create_node("cache-sync-node")
         node_uuid = str(node.uuid).lower()
         store: dict[str, bytes] = {}
@@ -64,6 +67,7 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
             self.assertEqual(store[f"sm:gw:config_stale:{node_uuid}"], b"1")
 
     def test_gateway_quarantines_invalid_events_but_retries_connection_errors(self):
+        """数据错误事件进入隔离区，连接类错误保留待重试不 ACK。"""
         from django.db import DataError, OperationalError
 
         for kind, error in (
@@ -105,6 +109,7 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
         fake_redis.xack.assert_called_once_with(consumer.stream_key, consumer.group_name, b"9-0")
 
     def test_gateway_events_consumer_end_to_end_dispatch_and_xack(self):
+        """端到端分发上线、清单、终端会话与异步事件，并逐条 ACK。"""
         node = self.create_node("gw-worker-node")
         node_uuid = str(node.uuid)
         Node_BaseInfo.objects.create(node=node, online=False)
@@ -209,6 +214,7 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
         mock_resolve.assert_called_once_with("req-async-1", {"ok": False, "error": "err", "error_code": "E_FAIL"})
 
     def test_telemetry_fallback_consumer_inserts_all_7_tables_and_is_idempotent(self):
+        """降级消费者覆盖全部 7 张遥测表，重放同一批次幂等不翻倍。"""
         self.assertEqual(
             set(FALLBACK_TABLE_HANDLERS.keys()),
             {

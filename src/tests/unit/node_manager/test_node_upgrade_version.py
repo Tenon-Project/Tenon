@@ -1,3 +1,4 @@
+"""节点升级可用性判断的版本比较测试。"""
 from __future__ import annotations
 
 import pytest
@@ -30,4 +31,5 @@ def test_is_upgrade_available_handles_unknown_and_empty_versions(
     latest_version: str | None,
     expected: bool,
 ) -> None:
+    """空值、unknown 占位与正常语义版本组合下的升级判定符合预期。"""
     assert is_upgrade_available(current_version, latest_version) is expected

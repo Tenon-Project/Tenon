@@ -25,6 +25,7 @@ class GatewayRegistryContractTest(TestCase):
     """网关事件与异步载荷处理器冻结注册表完整性测试。"""
 
     def test_gateway_event_handlers_frozen_and_complete(self):
+        """网关事件处理器注册表为冻结映射且覆盖全部事件名。"""
         self.assertIsInstance(GATEWAY_EVENT_HANDLERS, MappingProxyType)
         for event_name in (
             "node.online",
@@ -40,6 +41,7 @@ class GatewayRegistryContractTest(TestCase):
             self.assertTrue(callable(GATEWAY_EVENT_HANDLERS[event_name]))
 
     def test_async_payload_handlers_frozen_and_complete(self):
+        """异步载荷处理器注册表为冻结映射且覆盖全部子类型。"""
         self.assertIsInstance(ASYNC_PAYLOAD_HANDLERS, MappingProxyType)
         for subtype in (
             "system_maintenance_progress",
@@ -69,12 +71,14 @@ class TelemetryValidationTest(TestCase):
     """遥测数据契约校验测试。"""
 
     def test_parse_telemetry_payload_rejects_empty_and_none(self):
+        """空字典与 None 载荷均被校验拒绝。"""
         _, err_empty = parse_telemetry_payload({})
         _, err_none = parse_telemetry_payload(None)
         self.assertTrue(err_empty)
         self.assertTrue(err_none)
 
     def test_parse_telemetry_payload_accepts_valid_sample(self):
+        """完整合法的遥测样本通过校验且无错误。"""
         data = {
             "cpu": {"usage": 50.0, "core_usage": [50.0, 60.0]},
             "memory": {"total": 8_000_000_000, "used": 4_000_000_000},
@@ -106,6 +110,7 @@ class NodeGatewaySnapshotTest(TestCase):
     """节点告警规则与 init_config 快照构建测试。"""
 
     def _create_node(self) -> Node:
+        """创建带随机标识的测试节点。"""
         return Node.objects.create(
             name=f"snap-node-{uuid.uuid4().hex[:6]}",
             token_hash=f"hash_{uuid.uuid4().hex[:8]}",
@@ -113,6 +118,7 @@ class NodeGatewaySnapshotTest(TestCase):
         )
 
     def test_build_alarm_rule_snapshot_includes_thresholds(self):
+        """告警规则快照包含各通道开关与阈值及内存总量。"""
         node = self._create_node()
         Node_BaseInfo.objects.create(node=node, memory_total=2 * 1024**3)
         net_rule = Node_AlarmSetting.NetworkAlarmRule.objects.create(
@@ -135,6 +141,7 @@ class NodeGatewaySnapshotTest(TestCase):
         self.assertTrue(snapshot["network"]["enable"])
 
     def test_build_node_init_config_dict_structure(self):
+        """init_config 快照包含心跳、上报间隔、命令策略与任务列表。"""
         node = self._create_node()
         with patch(
             "src.apps.group.group_task.api.group_task.by_node_uuid_get_task",
@@ -168,6 +175,7 @@ class GatewayAlarmTransitionTest(TestCase):
     """网关告警状态跃迁持久化与恢复事件关闭测试。"""
 
     def test_alarm_trigger_append_phase_and_recovery_lifecycle(self):
+        """告警触发建活动事件、持续触发只追加阶段、恢复关闭事件。"""
         node = Node.objects.create(
             name=f"alarm-node-{uuid.uuid4().hex[:6]}",
             token_hash=f"hash_{uuid.uuid4().hex[:8]}",
@@ -229,6 +237,7 @@ class GatewayAsyncEventHandlersTest(TestCase):
     """AsyncNodeEvent 子类型 O(1) 分派行为测试。"""
 
     def test_upgrade_status_dispatches_to_agent_upgrade_service(self):
+        """upgrade_status 子类型分派到 Agent 升级服务。"""
         with patch("src.apps.node_manager.services.agent_upgrade.AgentUpgradeService.handle_node_event") as handle_evt:
             dispatched = dispatch_async_node_event("node-u", {
                 "payload_kind": "upgrade_status",
@@ -238,6 +247,7 @@ class GatewayAsyncEventHandlersTest(TestCase):
         handle_evt.assert_called_once_with("node-u", {"phase": "downloading", "progress": 50}, "downloading")
 
     def test_action_failed_resolves_pending_result(self):
+        """action_failed 子类型以失败结果核销待处理请求。"""
         with patch("src.apps.core.realtime.pending_result.pending_result_store.resolve") as resolve_fn:
             dispatched = dispatch_async_node_event("node-f", {
                 "payload_kind": "action_failed",
@@ -256,6 +266,7 @@ class GatewayAsyncEventHandlersTest(TestCase):
         })
 
     def test_drift_probe_result_routes_baseline_and_drift(self):
+        """drift_probe_result 按 request_type 分别路由基线与漂移服务。"""
         node = Node.objects.create(
             name=f"drift-node-{uuid.uuid4().hex[:6]}",
             token_hash=f"hash_{uuid.uuid4().hex[:8]}",

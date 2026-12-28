@@ -1,8 +1,10 @@
+"""插件 secret 设置项的宿主层存储与引用迁移测试。"""
 import pytest
 
 
 @pytest.fixture
 def secret_plugin(db):
+    """创建带 secret 设置项定义的已启用插件。"""
     from src.apps.plugin.models import Plugin, PluginSettingDefinition
     from src.apps.setting.models import Settings
 
@@ -29,6 +31,7 @@ def secret_plugin(db):
 
 @pytest.mark.django_db
 def test_secret_setting_persists_reference_and_never_returns_value_to_settings_schema(secret_plugin, monkeypatch):
+    """secret 值以引用落库，schema 与读取接口不返回明文。"""
     from src.apps.plugin.core import definitions
     from src.apps.setting.models import Settings
 
@@ -54,6 +57,7 @@ def test_secret_setting_persists_reference_and_never_returns_value_to_settings_s
 
 @pytest.mark.django_db
 def test_register_secret_setting_migrates_existing_plaintext_in_host_layer(monkeypatch):
+    """注册 secret 设置项时宿主层既有明文自动迁移为引用。"""
     from src.apps.plugin.core import definitions
     from src.apps.plugin.models import Plugin
     from src.apps.setting.models import Settings
@@ -83,6 +87,7 @@ def test_register_secret_setting_migrates_existing_plaintext_in_host_layer(monke
 
 @pytest.mark.django_db
 def test_explicit_secret_setting_clear_revokes_the_old_secret(secret_plugin, monkeypatch):
+    """显式清除 secret 设置项时旧密钥引用被吊销。"""
     from src.apps.plugin.core import definitions
     from src.apps.setting.models import Settings
 

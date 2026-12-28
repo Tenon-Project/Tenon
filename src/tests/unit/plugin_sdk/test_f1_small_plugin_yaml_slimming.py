@@ -1,3 +1,8 @@
+"""F1 小插件 YAML 瘦身迁移的契约测试。
+
+验证已迁移到代码声明的 plugin_hooks / plugin_apis / database_models
+等段不再残留在 plugin.yaml 中，且仍可通过 Hook 注册表暴露。
+"""
 from pathlib import Path
 import importlib.util
 import sys
@@ -118,11 +123,13 @@ F1_SMALL_PLUGIN_EXPECTATIONS = {
 
 
 def _load_raw_manifest(plugin_id: str) -> dict:
+    """读取插件未经加载器处理的原始 YAML 清单。"""
     plugin_dir = _plugin_dir(plugin_id)
     return yaml.safe_load((plugin_dir / "plugin.yaml").read_text(encoding="utf-8")) or {}
 
 
 def _effective_hook_manifest(plugin_id: str) -> tuple[dict, dict]:
+    """返回插件类的 Hook 声明清单与合并后的生效清单。"""
     loader = PluginLoader()
     plugin_dir = _plugin_dir(plugin_id)
     manifest = loader.load_manifest(str(plugin_dir))
@@ -141,6 +148,7 @@ def _effective_hook_manifest(plugin_id: str) -> tuple[dict, dict]:
 
 
 def _load_backend_as_standalone_test_module(plugin_id: str):
+    """以独立模块方式加载插件 backend 包，验证可脱离宿主导入。"""
     backend_path = _plugin_dir(plugin_id) / "backend" / "__init__.py"
     module_name = f"{plugin_id.replace('-', '_')}_backend_for_f1_tests"
     sys.modules.pop(module_name, None)
@@ -152,6 +160,7 @@ def _load_backend_as_standalone_test_module(plugin_id: str):
 
 @pytest.mark.parametrize("plugin_id,expectation", F1_SMALL_PLUGIN_EXPECTATIONS.items())
 def test_f1_small_plugins_keep_migrated_sections_out_of_yaml(plugin_id, expectation):
+    """已迁移段不残留于 YAML（api_version 2 的加载期声明除外）。"""
     raw = _load_raw_manifest(plugin_id)
 
     for key in expectation["migrated_keys"]:
@@ -163,6 +172,7 @@ def test_f1_small_plugins_keep_migrated_sections_out_of_yaml(plugin_id, expectat
 
 @pytest.mark.parametrize("plugin_id,expectation", F1_SMALL_PLUGIN_EXPECTATIONS.items())
 def test_f1_small_plugins_expose_migrated_sections_through_hooks(plugin_id, expectation, monkeypatch):
+    """迁移段经 Hook 注册表完整暴露：名称、描述与可调用 handler。"""
     monkeypatch.setenv("PLUGIN_SECRET_MASTER_KEY", "test-f1-plugin-cache-key")
     hook_manifest, effective = _effective_hook_manifest(plugin_id)
 
@@ -220,6 +230,7 @@ def test_f1_small_plugins_expose_migrated_sections_through_hooks(plugin_id, expe
 
 @pytest.mark.parametrize("plugin_id", F1_SMALL_PLUGIN_EXPECTATIONS)
 def test_f1_small_plugins_still_support_standalone_backend_imports(plugin_id):
+    """插件 backend 仍可作为独立模块导入。"""
     module = _load_backend_as_standalone_test_module(plugin_id)
 
     assert module is not None

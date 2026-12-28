@@ -18,7 +18,10 @@ from src.util.cache_keys import (
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class RuntimeHandshakeCacheTests(BaseTestCase):
+    """验证节点上线握手元数据写入缓存并携带 TTL。"""
+
     def test_handshake_metadata_cache_has_ttl(self):
+        """握手元数据落库并以约定 TTL 写入缓存。"""
         node = self.create_node("handshake-node")
 
         with patch("src.apps.node_manager.workers.gateway_presence_handlers.cache.set") as cache_set, \

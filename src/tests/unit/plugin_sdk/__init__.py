@@ -1,1 +1,1 @@
-"""Plugin SDK unit test package namespace."""
+"""插件 SDK 单元测试包命名空间。"""

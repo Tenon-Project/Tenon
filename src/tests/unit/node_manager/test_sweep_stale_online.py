@@ -26,6 +26,7 @@ from src.util.cache_keys import (
 
 
 def _make_node(name: str = "test-node", online: bool = True) -> Node:
+    """创建带基础信息的测试节点。"""
     node = Node.objects.create(
         name=name,
         token_hash=f"hash-{_uuid.uuid4().hex[:12]}",
@@ -36,6 +37,7 @@ def _make_node(name: str = "test-node", online: bool = True) -> Node:
 
 
 def _route_key(node: Node) -> str:
+    """返回节点网关路由的缓存键。"""
     return f"{CACHE_PREFIX_NODE_ROUTE}{str(node.uuid).lower()}"
 
 
@@ -43,6 +45,7 @@ class SweepStaleOnlineNodesTests(TestCase):
     """sweep_stale_online_nodes 行为测试"""
 
     def setUp(self):
+        """清空缓存并强制路由查询走 Django cache 分支。"""
         cache.clear()
         # 单元测试不依赖真实 Redis：强制 get_node_gateway_route 走 Django cache 分支。
         raw_redis_patcher = patch(
@@ -53,6 +56,7 @@ class SweepStaleOnlineNodesTests(TestCase):
         self.addCleanup(raw_redis_patcher.stop)
 
     def tearDown(self):
+        """清空缓存，避免影响其他测试。"""
         cache.clear()
 
     def test_node_with_live_route_stays_online(self):
@@ -187,6 +191,7 @@ class SweepSelfHealOnlineTests(TestCase):
     """online=False 但网关路由恢复的节点应自愈回在线（长任务心跳中断场景）"""
 
     def setUp(self):
+        """清空缓存并强制路由查询走 Django cache 分支。"""
         cache.clear()
         raw_redis_patcher = patch(
             "src.apps.node_manager.utils.node_cache._raw_redis",
@@ -196,6 +201,7 @@ class SweepSelfHealOnlineTests(TestCase):
         self.addCleanup(raw_redis_patcher.stop)
 
     def tearDown(self):
+        """清空缓存，避免影响其他测试。"""
         cache.clear()
 
     def test_offline_node_with_live_route_self_heals_to_online(self):

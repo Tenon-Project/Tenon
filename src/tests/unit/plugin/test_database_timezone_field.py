@@ -1,3 +1,4 @@
+"""动态 datetime 字段的时区归一化测试。"""
 from __future__ import annotations
 
 import warnings
@@ -12,6 +13,7 @@ from src.apps.plugin.core.database import _field_from_definition
 
 @override_settings(USE_TZ=True, TIME_ZONE='Asia/Shanghai')
 def test_dynamic_datetime_field_converts_naive_values_without_runtime_warning():
+    """naive datetime 入库前按站点时区补全且无 RuntimeWarning。"""
     field = _field_from_definition('scheduled_at', {'type': 'datetime'})
 
     with warnings.catch_warnings():

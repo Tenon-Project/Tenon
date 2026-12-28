@@ -1,3 +1,8 @@
+"""磁盘分区更新的事务性与去重单元测试。
+
+验证 ``update_disk_partition`` 失败整体回滚、bind mount 按设备去重、
+refresh_info 处理中基础信息与分区更新的原子提交。
+"""
 import asyncio
 
 from django.test import TransactionTestCase
@@ -8,7 +13,10 @@ from src.apps.node_manager.utils.nodeUtil import update_disk_partition
 
 
 class DiskPartitionTransactionTests(TransactionTestCase):
+    """验证磁盘分区更新的数据库事务行为。"""
+
     def setUp(self):
+        """准备节点、基础信息与初始磁盘分区数据。"""
         self.node = Node.objects.create(name='transaction-node', token_hash='hash', token_salt='salt')
         self.base_info = Node_BaseInfo.objects.create(node=self.node)
         self.original = Node_DiskPartition.objects.create(
@@ -22,6 +30,7 @@ class DiskPartitionTransactionTests(TransactionTestCase):
         self.base_info.disk_list.add(self.original)
 
     def test_long_bind_mount_does_not_block_inventory(self):
+        """超长 bind mount 挂载点不应阻断清单上报，超长字段被截断入库。"""
         from src.apps.node_manager.workers.gateway_presence_handlers import handle_node_inventory_reported
 
         disk = dict(device="/dev/loop1", mount_point="/" + "x" * 100, fs_type="ext4", total=100, used=10)
@@ -36,6 +45,7 @@ class DiskPartitionTransactionTests(TransactionTestCase):
                          {"/dev/loop1": None, "/dev/root": "/"})
 
     def test_invalid_later_partition_rolls_back_all_partition_changes(self):
+        """后续分区非法时整体回滚，先前合法的分区变更也不应落库。"""
         partitions = [
             {
                 'device': '/dev/new',
@@ -59,6 +69,7 @@ class DiskPartitionTransactionTests(TransactionTestCase):
         self.assertFalse(Node_DiskPartition.objects.filter(node=self.node, device='/dev/new').exists())
 
     def test_refresh_service_commits_base_info_and_partitions_together(self):
+        """refresh_info 处理应在同一事务内提交基础信息与分区更新。"""
         from types import SimpleNamespace
 
         consumer = SimpleNamespace(
@@ -136,11 +147,15 @@ class DiskPartitionTransactionTests(TransactionTestCase):
 
 
 class DiskPartitionDedupeTests(TransactionTestCase):
+    """验证磁盘分区去重辅助函数的行为。"""
+
     def setUp(self):
+        """准备节点与基础信息数据。"""
         self.node = Node.objects.create(name='dedupe-node', token_hash='hash', token_salt='salt')
         self.base_info = Node_BaseInfo.objects.create(node=self.node)
 
     def test_dedupe_keeps_one_row_per_device(self):
+        """去重后每个设备只保留一行，根挂载点优先于 bind mount 路径。"""
         from src.apps.node_manager.utils.nodeUtil import dedupe_disk_partitions
 
         deduped = dedupe_disk_partitions([

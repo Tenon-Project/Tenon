@@ -1,3 +1,8 @@
+"""内部 Docker registry 同步 RPC 的单元测试。
+
+验证 ``default_docker_rpc.registry_sync`` 走 RPC 通道且不经
+control 组广播通道发送消息。
+"""
 from unittest.mock import patch
 
 from src.apps.core.realtime import node_command_bus as bus_module
@@ -7,6 +12,7 @@ from src.gen.tenon_proto.tenon.node.v1 import docker_pb2
 
 
 def test_internal_docker_registry_sync_uses_rpc_without_broadcasting_to_control_group():
+    """registry_sync 应调用 RPC 且不向 control 组与通道事件总线发消息。"""
     resp = docker_pb2.DockerResultResponse(ok=True, message="ok")
     call_result = GatewayRpcResult(
         ok=True,

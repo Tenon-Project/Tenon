@@ -1,8 +1,7 @@
-"""Tests for `decimal` field-type support in apps/plugin/core/database.
+"""插件数据库 ``decimal`` 字段类型支持的测试。
 
-Locks in storing GPU-hour / quota values as `decimal` so ORM
-filters use numeric semantics, not lexicographic string comparison
-(`'10.0' < '9.5'` was the original scheduler-correctness bug).
+锁定 GPU 时长 / 配额值以 ``decimal`` 存储，使 ORM 过滤走数值语义
+而非字典序字符串比较（``'10.0' < '9.5'`` 是原调度器正确性缺陷）。
 """
 from __future__ import annotations
 
@@ -25,11 +24,13 @@ from src.apps.plugin.core.database import (
 
 
 def test_decimal_field_registered_in_FIELD_TYPES():
+    """decimal 类型已注册到字段类型表并映射为 DecimalField。"""
     assert 'decimal' in FIELD_TYPES
     assert FIELD_TYPES['decimal'] is models.DecimalField
 
 
 def test_decimal_field_with_max_digits_decimal_places_creates_correct_django_field():
+    """显式精度声明生成正确 max_digits/decimal_places 的字段。"""
     field = _field_from_definition(
         'value',
         {'type': 'decimal', 'max_digits': 18, 'decimal_places': 6},
@@ -40,6 +41,7 @@ def test_decimal_field_with_max_digits_decimal_places_creates_correct_django_fie
 
 
 def test_decimal_field_defaults_max_digits_and_decimal_places_when_missing():
+    """未声明精度时使用默认 max_digits 与 decimal_places。"""
     field = _field_from_definition('value', {'type': 'decimal'})
     assert isinstance(field, models.DecimalField)
     assert field.max_digits == DECIMAL_DEFAULT_MAX_DIGITS
@@ -47,6 +49,7 @@ def test_decimal_field_defaults_max_digits_and_decimal_places_when_missing():
 
 
 def test_decimal_field_respects_null_flag():
+    """null 声明透传到 Django 字段的 null 属性。"""
     field = _field_from_definition(
         'value',
         {'type': 'decimal', 'max_digits': 18, 'decimal_places': 6, 'null': True},
@@ -56,6 +59,7 @@ def test_decimal_field_respects_null_flag():
 
 
 def test_string_field_with_empty_default_allows_blank_values():
+    """空字符串默认值的字符串字段允许空值通过校验。"""
     field = _field_from_definition(
         'error_code',
         {'type': 'str', 'max_length': 64, 'default': ''},
@@ -92,16 +96,18 @@ _TEST_MODEL_DEFINITION = {
 
 
 class DecimalFieldIntegrationTests(TransactionTestCase):
-    """End-to-end ORM tests against a dynamically-built plugin model."""
+    """针对动态构建插件模型的端到端 ORM 测试。"""
 
     @classmethod
     def setUpClass(cls):
+        """动态建表并注册测试模型。"""
         super().setUpClass()
         cls.model_class = _create_dynamic_model(_TEST_PLUGIN_ID, _TEST_MODEL_DEFINITION)
         ensure_model_table(cls.model_class)
 
     @classmethod
     def tearDownClass(cls):
+        """删除动态表并从注册表移除模型。"""
         table_name = cls.model_class._meta.db_table
         try:
             with connection.schema_editor() as schema_editor:
@@ -119,10 +125,12 @@ class DecimalFieldIntegrationTests(TransactionTestCase):
         super().tearDownClass()
 
     def setUp(self):
+        """清空测试表数据。"""
         super().setUp()
         self.model_class.objects.all().delete()
 
     def test_decimal_field_gte_query_numeric_semantics(self):
+        """gte 过滤按数值语义比较，10.0 命中而 9.5 不命中 9.6。"""
         small = self.model_class.objects.create(value=Decimal('9.5'))
         large = self.model_class.objects.create(value=Decimal('10.0'))
 
@@ -139,6 +147,7 @@ class DecimalFieldIntegrationTests(TransactionTestCase):
         )
 
     def test_decimal_field_ordering_numeric(self):
+        """order_by 按数值排序而非字典序。"""
         self.model_class.objects.create(value=Decimal('10.0'))
         self.model_class.objects.create(value=Decimal('9.5'))
         self.model_class.objects.create(value=Decimal('100.25'))
@@ -150,11 +159,13 @@ class DecimalFieldIntegrationTests(TransactionTestCase):
         )
 
     def test_decimal_field_null_allowed_when_declared(self):
+        """声明 null 的字段可存 None 并原样读回。"""
         instance = self.model_class.objects.create(value=Decimal('1'), optional_value=None)
         instance.refresh_from_db()
         assert instance.optional_value is None
 
     def test_decimal_field_arithmetic_via_F_expression(self):
+        """F 表达式 arithmetic 在 decimal 字段上按数值计算。"""
         instance = self.model_class.objects.create(value=Decimal('10.000000'))
         self.model_class.objects.filter(pk=instance.pk).update(value=F('value') - Decimal('1.5'))
         instance.refresh_from_db()
@@ -182,14 +193,14 @@ _SAMPLE_PLUGIN_PROJECT_DEFINITION = {
 
 
 class SamplePluginProjectDecimalFilterTests(TransactionTestCase):
-    """Anti-regression: sample-plugin Project pool_* filters must use numeric semantics.
+    """防回归：sample-plugin Project 的 pool_* 过滤必须走数值语义。
 
-    Reproduces the scheduler bug Oracle identified: comparing GPU hours as
-    strings makes ``'10.0' < '9.5'`` true.
+    复现调度器缺陷：GPU 时长按字符串比较会让 ``'10.0' < '9.5'`` 成立。
     """
 
     @classmethod
     def setUpClass(cls):
+        """动态建表并注册 Project 测试模型。"""
         super().setUpClass()
         cls.model_class = _create_dynamic_model(
             'tests_sample_plugin_decimal',
@@ -199,6 +210,7 @@ class SamplePluginProjectDecimalFilterTests(TransactionTestCase):
 
     @classmethod
     def tearDownClass(cls):
+        """删除动态表并从注册表移除模型。"""
         try:
             with connection.schema_editor() as schema_editor:
                 original_managed = cls.model_class._meta.managed
@@ -215,10 +227,12 @@ class SamplePluginProjectDecimalFilterTests(TransactionTestCase):
         super().tearDownClass()
 
     def setUp(self):
+        """清空测试表数据。"""
         super().setUp()
         self.model_class.objects.all().delete()
 
     def test_pool_remaining_numeric_filter_correct(self):
+        """pool_total_gpu_hours 的 gte 过滤按数值语义正确命中。"""
         import uuid as _uuid
 
         project_ten = self.model_class.objects.create(

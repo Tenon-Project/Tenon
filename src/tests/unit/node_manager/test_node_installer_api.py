@@ -1,3 +1,8 @@
+"""节点安装器 API 与提权部署流程的单元测试。
+
+覆盖安装配置渲染、安装任务创建与 OTP 校验、凭据加密暂存、批量安装、
+自动提权探测、sudo 密码状态机与提交端点的安全契约。
+"""
 from __future__ import annotations
 
 import tomllib
@@ -8,7 +13,10 @@ from src.tests.base import BaseTestCase
 
 
 class QuotaMountCheckTests(unittest.IsolatedAsyncioTestCase):
+    """quota 挂载检查步骤的告警行为测试。"""
+
     async def test_service_capability_warning_does_not_fail_installation(self):
+        """服务能力探测告警只记录警告，不导致安装步骤失败。"""
         from unittest.mock import AsyncMock
         from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
         from src.apps.node_manager.services.node_installer.platform_linux import _check_quota_mount
@@ -23,7 +31,10 @@ class QuotaMountCheckTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NodeInstallerApiTests(BaseTestCase):
+    """节点安装 API 的配置渲染、任务创建与权限校验测试。"""
+
     def test_render_config_rejects_display_name_as_uuid(self):
+        """节点显示名不是合法 UUID 时配置渲染必须拒绝。"""
         from src.apps.node_manager.services.node_installer.config_writer import render_config_toml
 
         with self.assertRaises(ValueError):
@@ -87,6 +98,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertEqual(safe["file_manager_root"], "data/file_manager")
 
     def _ssh_payload(self, *, password: str = "ssh-secret") -> dict:
+        """构造安装请求使用的 SSH 凭据载荷。"""
         return {
             "host": "192.0.2.10",
             "port": 22,
@@ -96,6 +108,7 @@ class NodeInstallerApiTests(BaseTestCase):
         }
 
     def _post_start(self, node_uuid: str, payload: dict | None = None):
+        """向安装启动端点发送请求，可覆盖默认载荷字段。"""
         body = {
             "action": "install",
             "code": "123456",
@@ -107,6 +120,7 @@ class NodeInstallerApiTests(BaseTestCase):
         return self.client.post(f"/api/nodes/{node_uuid}/install", body, format="json")
 
     def test_create_node_response_includes_uuid_for_auto_install_flow(self):
+        """创建节点响应必须携带 node_uuid 供后续自动安装流程使用。"""
         self.auth_client()
 
         response = self.client.post("/api/nodes/", {
@@ -124,6 +138,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertEqual(payload["data"]["node_name"], "auto-install-node")
 
     def test_start_install_creates_encrypted_credential_task_and_worker_job(self):
+        """启动安装应创建任务与 worker 作业，凭据仅加密暂存待验证后落库。"""
         from src.apps.node_manager.models import NodeInstallTask, NodeInstallTaskLog, NodeSshCredential
         from src.apps.node_manager.services.node_installer.credential_store import (
             load_ephemeral_ssh_credential,
@@ -171,6 +186,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertNotIn("secret", credential_payload["data"])
 
     def test_start_install_rejects_invalid_otp_before_creating_task(self):
+        """OTP 校验失败时拒绝安装且不创建任务、不 enqueue。"""
         from src.apps.node_manager.models import NodeInstallTask
 
         node = self.create_node("otp-denied-node")
@@ -188,6 +204,7 @@ class NodeInstallerApiTests(BaseTestCase):
         enqueue.assert_not_called()
 
     def test_start_install_accepts_blank_otp_when_account_has_no_two_factor(self):
+        """账户未绑定二次验证时空验证码应原样交给免验判定。"""
         from src.apps.node_manager.models import NodeInstallTask
 
         node = self.create_node("no-two-factor-node")
@@ -213,6 +230,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertTrue(NodeInstallTask.objects.filter(node=node).exists())
 
     def test_start_install_rejects_blank_otp_when_account_requires_two_factor(self):
+        """账户要求二次验证时空验证码应被拒绝。"""
         from src.apps.node_manager.models import NodeInstallTask
 
         node = self.create_node("two-factor-required-node")
@@ -233,6 +251,7 @@ class NodeInstallerApiTests(BaseTestCase):
         enqueue.assert_not_called()
 
     def test_regular_user_cannot_start_install(self):
+        """普通用户无权限启动节点安装。"""
         from src.apps.node_manager.models import NodeInstallTask
 
         node = self.create_node("regular-denied-node")
@@ -269,6 +288,7 @@ class NodeInstallerApiTests(BaseTestCase):
         enqueue.assert_not_called()
 
     def test_list_detail_cancel_and_delete_credential_endpoints(self):
+        """安装任务列表、详情、取消与凭据删除端点的完整流程。"""
         from src.apps.node_manager.models import NodeInstallTask, NodeInstallTaskLog, NodeSshCredential
         from src.apps.node_manager.services.node_installer.contracts import SshCredentialInput
         from src.apps.node_manager.services.node_installer.credential_store import upsert_credential
@@ -315,6 +335,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertFalse(NodeSshCredential.objects.filter(node=node).exists())
 
     def test_batch_install_creates_nodes_and_tasks(self):
+        """批量安装应创建节点、安装任务与暂存凭据。"""
         from src.apps.node_manager.models import Node, NodeInstallTask, NodeSshCredential
 
         self.auth_client()
@@ -350,6 +371,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertFalse(NodeSshCredential.objects.filter(node=node).exists())
 
     def test_start_install_persists_auto_elevate_root_flag_and_detail_response(self):
+        """auto_elevate_root 标志应持久化并在任务详情中返回。"""
         from src.apps.node_manager.models import NodeInstallTask
 
         node = self.create_node("elevate-node")
@@ -370,6 +392,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertEqual(detail["data"]["auto_elevate_root"], True)
 
     def test_start_install_defaults_auto_elevate_root_off(self):
+        """显式传 auto_elevate_root=False 时任务应保持关闭。"""
         from src.apps.node_manager.models import NodeInstallTask
 
         node = self.create_node("elevate-off-node")
@@ -401,6 +424,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertFalse(task.auto_elevate_root)
 
     def test_start_install_rejects_unknown_fields(self):
+        """安装启动端点应拒绝未知字段。"""
         from src.apps.node_manager.models import NodeInstallTask
 
         node = self.create_node("elevate-unknown-node")
@@ -412,6 +436,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertFalse(NodeInstallTask.objects.filter(node=node).exists())
 
     def test_batch_install_persists_auto_elevate_root_flag(self):
+        """批量安装应持久化 auto_elevate_root 标志。"""
         from src.apps.node_manager.models import Node, NodeInstallTask
 
         self.auth_client()
@@ -435,6 +460,7 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertTrue(task.auto_elevate_root)
 
     def test_worker_handler_delegates_and_task_error_is_redacted(self):
+        """worker handler 应委托服务执行，任务错误信息必须脱敏。"""
         from src.apps.node_manager.models import NodeInstallTask, NodeInstallTaskLog
         from src.apps.node_manager.services.node_installer.installer_service import _update_task_error
         from src.apps.workers.task_queue import get_handler
@@ -478,6 +504,7 @@ class NodeInstallerWebsiteUrlTests(unittest.TestCase):
     """
 
     def test_config_value_accepts_bare_value_and_config_item(self) -> None:
+        """配置读取同时接受裸值与配置项两种形态。"""
         from src.apps.node_manager.services.node_installer.installer_service import _config_value
 
         class _Item:
@@ -488,6 +515,7 @@ class NodeInstallerWebsiteUrlTests(unittest.TestCase):
         self.assertEqual(_config_value(_Item()), "https://panel.example.com")
 
     def test_website_url_uses_bare_value_from_config_proxy(self) -> None:
+        """配置代理返回裸字符串时站点地址应直接采用。"""
         from src.apps.node_manager.services.node_installer import installer_service
 
         class _Base:
@@ -554,6 +582,7 @@ class NodeInstallerWebsiteUrlTests(unittest.TestCase):
         self.assertIsNotNone(_AppConfig.updated, "重载结果必须回写到 AppConfig")
 
     def test_website_url_warns_and_falls_back_when_reload_also_empty(self) -> None:
+        """重载后仍为空时告警并回退到本地默认地址。"""
         from src.apps.node_manager.services.node_installer import installer_service
         from src.apps.setting.util import ConfigService as config_service_module
 
@@ -586,7 +615,10 @@ class NodeInstallerWebsiteUrlTests(unittest.TestCase):
 
 
 class _FakeConnResult:
+    """模拟异步 SSH 连接执行结果的测试替身。"""
+
     def __init__(self, stdout: str = "", stderr: str = "", exit_status: int = 0):
+        """保存标准输出、标准错误与退出状态。"""
         self.stdout = stdout
         self.stderr = stderr
         self.exit_status = exit_status
@@ -596,6 +628,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
     """自动提权探测与 sudo 前缀行为。"""
 
     def _session(self) -> tuple:
+        """构造绑定 mock 连接的 SSH 会话。"""
         from unittest.mock import AsyncMock
         from src.apps.node_manager.services.node_installer.ssh_executor import SshSession
 
@@ -603,14 +636,17 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         return SshSession(conn), conn
 
     def _linux(self):
+        """构造 Linux x86_64 目标平台。"""
         from src.apps.node_manager.services.node_installer.contracts import TargetPlatform
         return TargetPlatform(os_name="linux", arch="x86_64")
 
     def _windows(self):
+        """构造 Windows amd64 目标平台。"""
         from src.apps.node_manager.services.node_installer.contracts import TargetPlatform
         return TargetPlatform(os_name="windows", arch="amd64")
 
     async def test_run_prefixes_sudo_only_when_elevated(self):
+        """仅在已提权状态下命令才附加 sudo 前缀。"""
         from src.apps.node_manager.services.node_installer.ssh_executor import SUDO_ELEVATE_PREFIX
 
         session, conn = self._session()
@@ -622,6 +658,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conn.run.call_args.args[0], SUDO_ELEVATE_PREFIX + "sh -c 'id -u'")
 
     async def test_linux_root_user_needs_no_elevation(self):
+        """Linux root 用户无需提权。"""
         from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
 
         session, conn = self._session()
@@ -631,6 +668,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conn.run.call_count, 1)
 
     async def test_linux_non_root_with_passwordless_sudo_elevates(self):
+        """非 root 且免密 sudo 可用时自动提权。"""
         from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
 
         session, conn = self._session()
@@ -640,6 +678,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conn.run.call_args.args[0], "sudo -n true")
 
     async def test_linux_non_root_without_passwordless_sudo_fails_fast(self):
+        """非 root 且免密 sudo 不可用时快速失败并给出可诊断错误。"""
         from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
 
         session, conn = self._session()
@@ -651,6 +690,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.elevated)
 
     async def test_windows_non_admin_fails_with_clear_error(self):
+        """Windows 非管理员账户提权失败并给出明确错误。"""
         from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
 
         session, conn = self._session()
@@ -661,6 +701,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.elevated)
 
     async def test_windows_admin_passes_without_elevation(self):
+        """Windows 管理员账户无需额外提权步骤。"""
         from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
 
         session, conn = self._session()
@@ -750,6 +791,7 @@ class LinuxElevatedDeployTests(unittest.IsolatedAsyncioTestCase):
     """提权模式下 Linux 部署：文件经临时路径 + sudo install，CA 变量经 env 注入。"""
 
     def _plan(self, *, with_ca: bool):
+        """构造含或不含面板 CA 的安装计划。"""
         from src.apps.node_manager.services.node_installer.contracts import (
             InstallArtifact,
             InstallArtifactBundle,
@@ -784,13 +826,16 @@ class LinuxElevatedDeployTests(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def _run_commands(session) -> dict:
+        """提取会话执行过的命令映射（步骤名到命令）。"""
         return {call.args[0]: call.args[1] for call in session.run.call_args_list}
 
     @staticmethod
     async def _no_op_emit(result) -> None:
+        """空进度回调，忽略安装步骤事件。"""
         return None
 
     async def test_elevated_mode_deploys_files_via_tmp_and_sudo_install(self):
+        """提权模式经临时路径与 sudo install 部署文件，禁止 SFTP 直写系统目录。"""
         from unittest.mock import AsyncMock
         from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
         from src.apps.node_manager.services.node_installer.platform_linux import install as install_linux
@@ -815,6 +860,7 @@ class LinuxElevatedDeployTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("env env", run_script)
 
     async def test_non_elevated_mode_writes_final_paths_directly(self):
+        """非提权模式直接写最终路径，不走 sudo install。"""
         from unittest.mock import AsyncMock
         from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
         from src.apps.node_manager.services.node_installer.platform_linux import install as install_linux
@@ -876,6 +922,7 @@ class SudoPasswordStoreTests(BaseTestCase):
     """sudo 密码短时效暂存的加密、归属与一次性消费契约。"""
 
     def test_store_consume_roundtrip_and_consume_once(self):
+        """存入后可消费一次，二次消费返回 None。"""
         from src.apps.node_manager.services.node_installer.sudo_password_store import (
             consume_sudo_password,
             store_sudo_password,
@@ -887,6 +934,7 @@ class SudoPasswordStoreTests(BaseTestCase):
         self.assertIsNone(consume_sudo_password("task-1"))
 
     def test_consume_isolated_per_task(self):
+        """密码暂存按任务隔离，跨任务消费不误删他人票据。"""
         from src.apps.node_manager.services.node_installer.sudo_password_store import (
             consume_sudo_password,
             store_sudo_password,
@@ -898,11 +946,13 @@ class SudoPasswordStoreTests(BaseTestCase):
         self.assertEqual(consume_sudo_password("task-a"), "pw-a")
 
     def test_missing_task_returns_none(self):
+        """未存入过密码的任务消费时返回 None。"""
         from src.apps.node_manager.services.node_installer.sudo_password_store import consume_sudo_password
 
         self.assertIsNone(consume_sudo_password("never-stored"))
 
     def test_store_rejects_blank_and_overlong(self):
+        """空白密码、超长密码与空任务 ID 均被拒绝。"""
         from src.apps.node_manager.services.node_installer.sudo_password_store import store_sudo_password
 
         with self.assertRaises(ValueError):
@@ -917,12 +967,14 @@ class SudoStateTransitionTests(BaseTestCase):
     """WAITING_SUDO_PASSWORD 状态机的原子转换与序列化标记。"""
 
     def _task(self, status):
+        """创建指定状态的节点安装任务。"""
         from src.apps.node_manager.models import NodeInstallTask
 
         node = self.create_node()
         return NodeInstallTask.objects.create(node=node, action=NodeInstallTask.Action.INSTALL, status=status)
 
     def test_mark_waiting_sudo_only_from_running(self):
+        """仅 RUNNING 状态可转入等待 sudo 密码，其他状态拒绝。"""
         from src.apps.node_manager.models import NodeInstallTask
         from src.apps.node_manager.services.node_installer.installer_service import _mark_task_waiting_sudo
 
@@ -938,6 +990,7 @@ class SudoStateTransitionTests(BaseTestCase):
         self.assertEqual(canceled.status, NodeInstallTask.Status.CANCELED)
 
     def test_mark_running_resume_keeps_started_at(self):
+        """从等待 sudo 恢复运行时保留原开始时间并记录日志。"""
         from django.utils import timezone
 
         from src.apps.node_manager.models import NodeInstallTask
@@ -954,6 +1007,7 @@ class SudoStateTransitionTests(BaseTestCase):
         self.assertTrue(waiting.logs.filter(message__contains="sudo 密码已接收").exists())
 
     def test_mark_running_from_pending_sets_started_at(self):
+        """从 PENDING 转入运行时设置开始时间。"""
         from src.apps.node_manager.models import NodeInstallTask
         from src.apps.node_manager.services.node_installer.installer_service import _mark_task_running
 
@@ -963,6 +1017,7 @@ class SudoStateTransitionTests(BaseTestCase):
         self.assertIsNotNone(pending.started_at)
 
     def test_mark_running_rejects_terminal(self):
+        """终态任务不允许再转入运行状态。"""
         from src.apps.node_manager.models import NodeInstallTask
         from src.apps.node_manager.services.node_installer.installer_service import _mark_task_running
 
@@ -972,6 +1027,7 @@ class SudoStateTransitionTests(BaseTestCase):
         self.assertEqual(finished.status, NodeInstallTask.Status.SUCCESS)
 
     def test_serialize_task_marks_needs_sudo_password(self):
+        """序列化时仅等待 sudo 密码状态标记 needs_sudo_password。"""
         from src.apps.node_manager.models import NodeInstallTask
         from src.apps.node_manager.services.node_installer.installer_service import _serialize_task
 
@@ -985,6 +1041,7 @@ class NodeInstallSudoPasswordApiTests(BaseTestCase):
     """提交 sudo 密码端点的权限、状态守卫、幂等与密码安全。"""
 
     def _waiting_task(self, name="sudo-api-node"):
+        """创建节点与等待 sudo 密码的安装任务。"""
         from src.apps.node_manager.models import NodeInstallTask
 
         node = self.create_node(name)
@@ -998,11 +1055,13 @@ class NodeInstallSudoPasswordApiTests(BaseTestCase):
         return node, task
 
     def _post_sudo(self, node_uuid, task_id, body):
+        """向 sudo 密码提交端点发送请求。"""
         return self.client.post(
             f"/api/nodes/{node_uuid}/install/tasks/{task_id}/sudo-password", body, format="json"
         )
 
     def test_submit_happy_path_stores_password_and_requeues(self):
+        """正常提交 sudo 密码应暂存密码并重新入队任务。"""
         from unittest.mock import patch
 
         from src.apps.node_manager.models import NodeInstallTask
@@ -1030,6 +1089,7 @@ class NodeInstallSudoPasswordApiTests(BaseTestCase):
         self.assertEqual(consume_sudo_password(task.task_id), "sudo-pw")
 
     def test_submit_rejects_non_waiting_status(self):
+        """非等待 sudo 密码状态的任务拒绝提交密码。"""
         from unittest.mock import patch
 
         from src.apps.node_manager.models import NodeInstallTask
@@ -1050,6 +1110,7 @@ class NodeInstallSudoPasswordApiTests(BaseTestCase):
         enqueue.assert_not_called()
 
     def test_submit_rejects_unknown_field(self):
+        """sudo 密码提交端点拒绝未知字段。"""
         node, task = self._waiting_task()
         self.auth_client()
 
@@ -1058,6 +1119,7 @@ class NodeInstallSudoPasswordApiTests(BaseTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_submit_requires_otp(self):
+        """提交 sudo 密码必须通过 OTP 校验。"""
         from unittest.mock import patch
 
         node, task = self._waiting_task()
@@ -1073,6 +1135,7 @@ class NodeInstallSudoPasswordApiTests(BaseTestCase):
         enqueue.assert_not_called()
 
     def test_submit_rejects_blank_password(self):
+        """空白 sudo 密码被拒绝。"""
         from unittest.mock import patch
 
         node, task = self._waiting_task()
@@ -1088,6 +1151,7 @@ class NodeInstallSudoPasswordApiTests(BaseTestCase):
         enqueue.assert_not_called()
 
     def test_regular_user_cannot_submit_sudo_password(self):
+        """普通用户无权限提交 sudo 密码。"""
         node, task = self._waiting_task()
         self.auth_client(self.regular_token)
 
@@ -1096,6 +1160,7 @@ class NodeInstallSudoPasswordApiTests(BaseTestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_task_not_found(self):
+        """任务不存在时返回 INVALID_PARAMS。"""
         node, _ = self._waiting_task()
         self.auth_client()
 

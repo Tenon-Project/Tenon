@@ -16,6 +16,7 @@ from src.gen.tenon_proto.tenon.node.v1 import process_pb2
 
 
 def _chunk(grpc_code: int, error_message: str, message: object | None) -> GatewayStreamChunk:
+    """构造指定错误码与载荷的流式响应帧。"""
     return GatewayStreamChunk(
         seq=1,
         response_protobuf=b"",
@@ -27,7 +28,10 @@ def _chunk(grpc_code: int, error_message: str, message: object | None) -> Gatewa
 
 
 class ProcessRpcErrorFrameTest(SimpleTestCase):
+    """验证进程 RPC 客户端对错误帧的类型化处理。"""
+
     def test_error_frame_raises_typed_error_instead_of_empty_snapshot(self):
+        """错误帧应抛出类型化错误而非返回空快照。"""
         client = MagicMock()
         client.invoke_server_stream_sync.return_value = [
             _chunk(7, "Operation disabled by safe flag: process_list", None)
@@ -40,6 +44,7 @@ class ProcessRpcErrorFrameTest(SimpleTestCase):
         self.assertEqual(ctx.exception.grpc_code, 7)
 
     def test_unavailable_error_frame_maps_to_node_offline(self):
+        """UNAVAILABLE 错误帧映射为 NODE_OFFLINE。"""
         client = MagicMock()
         client.invoke_server_stream_sync.return_value = [_chunk(14, "unavailable", None)]
         rpc = ProcessRpcClient(client)
@@ -48,6 +53,7 @@ class ProcessRpcErrorFrameTest(SimpleTestCase):
         self.assertEqual(ctx.exception.code, "NODE_OFFLINE")
 
     def test_success_frame_still_maps_snapshot_rows(self):
+        """成功帧的进程快照仍正确映射为字典行。"""
         snapshot = process_pb2.ProcessListSnapshot()
         entry = snapshot.process_list.add()
         entry.pid = 4321

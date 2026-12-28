@@ -29,7 +29,10 @@ from src.util.jwtUtils import generate_access_token
     },
 )
 class NodeControlRestApisTests(BaseTestCase):
+    """验证 6 组节点控制同步 REST API 的成功、离线与 RBAC 行为。"""
+
     def _create_online_node(self, name: str = "rest-ctrl-node"):
+        """创建带完整基础信息的在线节点。"""
         node = self.create_node(name)
         Node_BaseInfo.objects.create(
             node=node,
@@ -45,6 +48,7 @@ class NodeControlRestApisTests(BaseTestCase):
         return node
 
     def test_overview_endpoint_returns_base_info_and_usage_and_enforces_rbac(self):
+        """overview 返回基础信息与用量缓存，并执行 RBAC 校验。"""
         node = self._create_online_node("overview-node")
         cache.set(f"{CACHE_KEY_NODE_USAGE}_{node.uuid}", json.dumps({"cpu": {"usage": 21.5}}), timeout=60)
 
@@ -56,11 +60,11 @@ class NodeControlRestApisTests(BaseTestCase):
         self.assertTrue(data["base_info"]["node_online"])
         self.assertEqual(data["usage"], {"cpu": {"usage": 21.5}})
 
-        # 404 on unknown node
+        # 未知节点返回 404
         missing = self.client.get("/api/nodes/00000000-0000-0000-0000-000000000000/overview")
         self.assertEqual(missing.status_code, 404)
 
-        # 403 for unprivileged user
+        # 无权限用户返回 403
         self.auth_client(self.regular_token)
         denied = self.client.get(f"/api/nodes/{node.uuid}/overview")
         self.assertEqual(denied.status_code, 403)
@@ -84,6 +88,7 @@ class NodeControlRestApisTests(BaseTestCase):
         self.assertEqual(resp2.json()["data"]["base_info"]["safe_flags"], {})
 
     def test_docker_action_endpoint_sync_rpc_success_offline_and_rbac(self):
+        """Docker 动作端点同步 RPC：成功透传结果、节点离线返回 503、无权限 403。"""
         node = self._create_online_node("docker-rest-node")
         self.auth_client()
 
@@ -117,6 +122,7 @@ class NodeControlRestApisTests(BaseTestCase):
         self.assertEqual(denied.status_code, 403)
 
     def test_file_action_endpoint_validation_rbac_and_rpc(self):
+        """文件动作端点校验参数、拒绝未知字段与路径穿越，并隔离细粒度权限。"""
         node = self._create_online_node("files-rest-node")
         self.auth_client()
 
@@ -161,6 +167,7 @@ class NodeControlRestApisTests(BaseTestCase):
         self.assertEqual(del_denied.status_code, 403)
 
     def test_process_list_and_kill_endpoints(self):
+        """进程列表与终止端点：快照缓存、失败回退、审计与 RBAC 校验。"""
         node = self._create_online_node("proc-rest-node")
         self.auth_client()
         snapshot_rows = [{"pid": 1234, "name": "python3"}]
@@ -282,6 +289,7 @@ class NodeControlRestApisTests(BaseTestCase):
         self.assertEqual(kill_resp.json()["code"], "NODE_FEATURE_DISABLED")
 
     def test_performance_records_endpoint(self):
+        """性能记录端点返回 TDengine 查询结果并拒绝非法设备名。"""
         node = self._create_online_node("perf-rest-node")
         self.auth_client()
 
@@ -303,6 +311,7 @@ class NodeControlRestApisTests(BaseTestCase):
         self.assertEqual(bad.status_code, 400)
 
     def test_remote_desktop_session_endpoint(self):
+        """远程桌面会话端点准备会话并对普通用户拒绝。"""
         node = self._create_online_node("rdp-rest-node")
         self.auth_client()
 

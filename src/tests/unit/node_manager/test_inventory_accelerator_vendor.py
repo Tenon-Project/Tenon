@@ -22,6 +22,7 @@ def _gpu(**overrides: object) -> dict[str, object]:
 
 
 def _normalize(gpus: list[object]) -> dict[str, object] | None:
+    """调用清单归一化函数校验给定加速器条目列表。"""
     from src.apps.node_manager.services.inventory import _normalize_inventory
 
     return _normalize_inventory({"gpus": gpus})

@@ -24,11 +24,15 @@ from src.tests.base import BaseTestCase
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class TerminalSessionEventRegistryTests(BaseTestCase):
+    """终端会话创建/关闭事件的注册、重试与审计持久化测试。"""
+
     def tearDown(self):
+        """清空事件总线订阅者，避免测试间相互干扰。"""
         EventBus()._subscribers.clear()
         super().tearDown()
 
     def test_terminal_close_replay_reuses_archive_idempotency_key(self) -> None:
+        """关闭事件重放复用同一幂等归档键，审计只写一次。"""
         node = self.create_node("term-rec-node")
         session_id = str(uuid.uuid4())
         events: list[tuple[str, dict]] = []
@@ -84,6 +88,7 @@ class TerminalSessionEventRegistryTests(BaseTestCase):
         )
 
     def test_terminal_close_retries_when_plugin_delivery_fails(self) -> None:
+        """插件投递失败后关闭事件可重试成功，派发标记与审计补齐。"""
         node = self.create_node("term-retry-node")
         session_id = str(uuid.uuid4())
         payload = {"session_id": session_id, "user_id": self.admin_user.id}
@@ -124,6 +129,7 @@ class TerminalSessionEventRegistryTests(BaseTestCase):
         )
 
     def test_terminal_close_with_active_claim_is_not_acknowledged(self) -> None:
+        """存在进行中派发声明的关闭条目不 ACK，等待重试。"""
         node = self.create_node("term-active-claim-node")
         session_id = str(uuid.uuid4())
         Node_TerminalRecord.objects.create(
@@ -147,6 +153,7 @@ class TerminalSessionEventRegistryTests(BaseTestCase):
         client.xack.assert_not_called()
 
     def test_command_blocked_records_node_event_and_audit(self) -> None:
+        """高危命令拦截记录节点事件与审计日志。"""
         node = self.create_node("term-block-node")
         session_id = str(uuid.uuid4())
 

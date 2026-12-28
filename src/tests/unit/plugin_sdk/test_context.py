@@ -1,3 +1,4 @@
+"""插件 SDK 上下文、运行时绑定与能力网关的单元测试。"""
 import asyncio
 import os
 import secrets
@@ -16,6 +17,7 @@ from src.plugin_sdk.response import api_success
 
 
 def test_service_data_path_uses_context_storage_and_rejects_escape(tmp_path):
+    """data_path 使用上下文存储根目录并拒绝路径逃逸。"""
     gateway = RecordingGateway()
     gateway.storage_root = str(tmp_path / "owned")
     service = PluginService("sample")
@@ -27,7 +29,10 @@ def test_service_data_path_uses_context_storage_and_rejects_escape(tmp_path):
 
 
 class RecordingGateway:
+    """记录全部网关调用的测试替身，可按操作返回预设结果。"""
+
     def __init__(self):
+        """初始化调用记录与存储根目录。"""
         self.calls = []
         self.storage_root = ""
         self.presigned_get_url = "https://example.invalid/object"
@@ -35,6 +40,7 @@ class RecordingGateway:
         self.plugin_dir = ""
 
     def call(self, operation, *args, **kwargs):
+        """同步记录调用并按操作名分发预设行为。"""
         self.calls.append((operation, args, kwargs))
         if operation == "storage.ensure_dir":
             root = self.storage_root
@@ -54,20 +60,26 @@ class RecordingGateway:
         return {"operation": operation, "args": args, "kwargs": kwargs}
 
     async def call_async(self, operation, *args, **kwargs):
+        """异步记录调用并返回通用回显结果。"""
         self.calls.append((operation, args, kwargs))
         return {"operation": operation, "args": args, "kwargs": kwargs}
 
 
 class PermissionGateway(RecordingGateway):
+    """按白名单判权的能力网关替身。"""
+
     def __init__(self, permissions):
+        """初始化权限白名单。"""
         super().__init__()
         self.permissions = set(permissions)
 
     def has_permission(self, permission):
+        """判断权限是否在白名单内。"""
         return permission in self.permissions
 
 
 def _host_plugin_context(plugin_id: str, *, permissions: tuple[str, ...] = ()):
+    """构造宿主侧插件上下文（含事件总线与注册表）。"""
     from src.apps.plugin.base import PluginContext as HostPluginContext
     from src.apps.plugin.core.event_bus import EventBus
 
@@ -81,14 +93,19 @@ def _host_plugin_context(plugin_id: str, *, permissions: tuple[str, ...] = ()):
 
 
 class RecordingLog:
+    """记录 exception 调用的日志替身。"""
+
     def __init__(self):
+        """初始化调用记录列表。"""
         self.calls = []
 
     def exception(self, message, **fields):
+        """记录异常日志调用。"""
         self.calls.append(("exception", message, fields))
 
 
 def test_log_exception_uses_bound_context_logger():
+    """Log.exception 走绑定的上下文日志器。"""
     ctx = type("ContextWithLog", (), {"log": RecordingLog()})()
 
     with bind_context(ctx):
@@ -101,6 +118,7 @@ def test_log_exception_uses_bound_context_logger():
 
 
 def test_runtime_bind_plugin_exposes_current_plugin_only_during_call():
+    """bind_plugin 仅在上下文期间暴露当前插件。"""
     plugin = SimpleNamespace(plugin_id="sample")
 
     with bind_plugin(plugin):
@@ -113,6 +131,7 @@ def test_runtime_bind_plugin_exposes_current_plugin_only_during_call():
 
 
 def test_runtime_get_plugin_unwraps_bound_plugin_service_adapter():
+    """get_plugin 解包绑定的 PluginService 适配器返回服务本体。"""
     service = PluginService('sample')
     adapter = SimpleNamespace(plugin_id='sample', sdk_service=service)
 
@@ -121,6 +140,7 @@ def test_runtime_get_plugin_unwraps_bound_plugin_service_adapter():
 
 
 def test_plugins_delegated_call_keeps_reference_and_purpose_out_of_payload():
+    """委托调用把引用与用途作为独立参数传递，不混入 payload。"""
     gateway = RecordingGateway()
     ctx = PluginContext("scheduler", gateway)
 
@@ -147,6 +167,7 @@ def test_plugins_delegated_call_keeps_reference_and_purpose_out_of_payload():
 
 
 def test_public_get_plugin_unwraps_registered_plugin_service_adapter(monkeypatch):
+    """公共 get_plugin 同样解包注册表中的服务适配器。"""
     service = PluginService('sample')
     adapter = SimpleNamespace(plugin_id='sample', sdk_service=service)
     monkeypatch.setattr(PluginRegistry, 'get_plugin', lambda self, plugin_id: adapter)
@@ -155,6 +176,7 @@ def test_public_get_plugin_unwraps_registered_plugin_service_adapter(monkeypatch
 
 
 def test_legacy_transaction_module_is_absent():
+    """旧事务模块已从 SDK 移除，导入应失败。"""
     import importlib
 
     with pytest.raises(ModuleNotFoundError):
@@ -162,6 +184,7 @@ def test_legacy_transaction_module_is_absent():
 
 
 def test_plugin_service_uses_declared_cache_facade():
+    """插件通过声明的缓存命名空间门面读写缓存。"""
     from src.plugin_sdk.cache_namespace import CacheKey
     from src.plugin_sdk.testing import FakeHost
 
@@ -187,6 +210,7 @@ def test_plugin_service_uses_declared_cache_facade():
 
 
 def test_plugin_service_package_port_delegates_to_declared_host_gateway(tmp_path):
+    """包构建 port 委托给声明了权限的宿主网关。"""
     plugin = PluginService("sample")
     gateway = PermissionGateway(["package.install"])
     plugin.set_context(PluginContext("sample", gateway))
@@ -203,6 +227,7 @@ def test_plugin_service_package_port_delegates_to_declared_host_gateway(tmp_path
 
 
 def test_plugin_service_package_port_requires_declared_permission():
+    """未声明包安装权限时包构建被拒绝。"""
     plugin = PluginService("sample")
     plugin.set_context(PluginContext("sample", PermissionGateway([])))
 
@@ -216,6 +241,7 @@ def test_plugin_service_package_port_requires_declared_permission():
 
 
 def test_plugin_service_secret_store_uses_declared_host_gateway():
+    """密钥存储走声明的宿主网关操作。"""
     plugin = PluginService("sample")
     gateway = PermissionGateway(["plugin.secret.write"])
     plugin.set_context(PluginContext("sample", gateway))
@@ -227,6 +253,7 @@ def test_plugin_service_secret_store_uses_declared_host_gateway():
 
 
 def test_plugin_service_secret_claim_and_compare_delete_use_declared_host_gateway():
+    """密钥认领与比对删除走声明的宿主网关操作。"""
     plugin = PluginService("sample")
     gateway = PermissionGateway(["plugin.secret.write"])
     plugin.set_context(PluginContext("sample", gateway))
@@ -252,6 +279,7 @@ def test_plugin_service_secret_claim_and_compare_delete_use_declared_host_gatewa
 
 
 def test_plugin_service_uses_reserved_system_actor_for_background_audit():
+    """后台审计使用保留的系统 actor，不产生网关调用。"""
     plugin = PluginService("sample")
     gateway = PermissionGateway(["audit.write"])
     plugin.set_context(PluginContext("sample", gateway))
@@ -261,6 +289,7 @@ def test_plugin_service_uses_reserved_system_actor_for_background_audit():
 
 
 def test_log_exception_without_context_falls_back_to_host_logger():
+    """无绑定上下文时 Log.exception 回退到宿主日志器。"""
     try:
         raise RuntimeError("boom")
     except RuntimeError:
@@ -268,6 +297,7 @@ def test_log_exception_without_context_falls_back_to_host_logger():
 
 
 def test_context_plugins_facade_uses_target_plugin_id_argument():
+    """plugins 门面以目标插件 ID 作为首参调用。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
 
@@ -280,6 +310,7 @@ def test_context_plugins_facade_uses_target_plugin_id_argument():
 
 
 def test_context_help_facade_uses_final_user_context():
+    """help 门面以最终用户 ID 与查询词调用检索。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
 
@@ -295,6 +326,7 @@ def test_context_help_facade_uses_final_user_context():
 
 
 def test_context_events_facade_exposes_subscribe_and_unsubscribe():
+    """events 门面暴露订阅与退订并返回订阅对象。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
 
@@ -310,6 +342,7 @@ def test_context_events_facade_exposes_subscribe_and_unsubscribe():
 
 
 def test_context_temp_storage_creates_and_cleans_directory(tmp_path):
+    """temp_storage 在插件数据目录下创建并事后清理临时目录。"""
     gateway = RecordingGateway()
     gateway.storage_root = str(tmp_path / "plugin-data")
     ctx = PluginContext("sample", gateway)
@@ -325,6 +358,7 @@ def test_context_temp_storage_creates_and_cleans_directory(tmp_path):
 
 
 def test_context_object_storage_upload_file_uses_host_write(tmp_path):
+    """upload_file 经宿主 object_storage.write 上传文件内容。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
     source = tmp_path / "payload.txt"
@@ -340,6 +374,7 @@ def test_context_object_storage_upload_file_uses_host_write(tmp_path):
 
 
 def test_context_object_storage_read_forwards_max_bytes():
+    """read 把 max_bytes 上限转发给宿主网关。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
 
@@ -351,6 +386,7 @@ def test_context_object_storage_read_forwards_max_bytes():
 
 
 def test_context_object_storage_download_to_tempfile_uses_workspace(tmp_path, monkeypatch):
+    """download_to_tempfile 先确保临时目录再以绝对预签名地址下载。"""
     gateway = RecordingGateway()
     gateway.storage_root = str(tmp_path / "plugin-data")
     gateway.presigned_get_url = "https://example.invalid/download/demo.txt"
@@ -397,6 +433,7 @@ def test_context_object_storage_download_to_tempfile_uses_workspace(tmp_path, mo
 
 
 def test_fake_host_async_publish_waits_for_subscribers():
+    """FakeHost 的异步发布等待订阅者处理完成。"""
     from src.plugin_sdk.testing import FakeHost
 
     ctx = FakeHost(plugin_id="sample").context()
@@ -412,6 +449,7 @@ def test_fake_host_async_publish_waits_for_subscribers():
 
 
 def test_context_events_facade_normalizes_event_objects():
+    """events 门面把宿主原始载荷归一化为 PluginEvent。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
     received = []
@@ -453,6 +491,7 @@ def test_context_events_facade_normalizes_event_objects():
 
 
 def test_plugin_capability_gateway_exposes_nodes_list_and_usage(monkeypatch):
+    """能力网关暴露节点列表、详情与用量查询。"""
     dummy_context = SimpleNamespace(
         permissions=["node.info"],
         capability_set=None,
@@ -498,6 +537,7 @@ def test_plugin_capability_gateway_exposes_nodes_list_and_usage(monkeypatch):
 
 
 def test_plugin_capability_gateway_exposes_complete_node_operation_lifecycle(monkeypatch):
+    """能力网关暴露节点操作的派发、结果查询与完成闭环。"""
     dummy_context = SimpleNamespace(
         permissions=["node.command"],
         has_permission=lambda permission: permission == "node.command",
@@ -548,6 +588,7 @@ def test_plugin_capability_gateway_exposes_complete_node_operation_lifecycle(mon
 
 
 def test_plugin_capability_gateway_node_operation_result_requires_node_command():
+    """查询节点操作结果需要 node.command 权限。"""
     dummy_context = SimpleNamespace(
         permissions=[],
         has_permission=lambda _permission: False,
@@ -562,6 +603,7 @@ def test_plugin_capability_gateway_node_operation_result_requires_node_command()
 
 
 def test_plugin_capability_gateway_allows_symmetric_event_cleanup():
+    """事件订阅与退订操作对称可用。"""
     dummy_context = SimpleNamespace(
         permissions=["event.subscribe"],
         has_permission=lambda permission: permission == "event.subscribe",
@@ -582,6 +624,7 @@ def test_plugin_capability_gateway_allows_symmetric_event_cleanup():
 
 
 def test_plugin_capability_gateway_resolves_only_loaded_runner_kind(monkeypatch):
+    """runner 解析只命中已加载且 KIND 匹配的插件。"""
     dummy_context = SimpleNamespace(
         permissions=["plugin.api"],
         has_permission=lambda permission: permission == "plugin.api",
@@ -609,6 +652,7 @@ def test_plugin_capability_gateway_resolves_only_loaded_runner_kind(monkeypatch)
 
 @pytest.mark.django_db(transaction=True)
 def test_plugin_capability_gateway_serializes_secret_reference(monkeypatch):
+    """密钥操作序列化为引用返回并记录审计 actor。"""
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
     from src.apps.plugin.ports.secrets import (
         SecretClaimReference,
@@ -718,6 +762,7 @@ def test_plugin_capability_gateway_serializes_secret_reference(monkeypatch):
 
 @pytest.mark.django_db
 def test_node_port_adapter_reads_node_baseinfo_relation():
+    """节点 port 适配器读取节点与基础信息关联字段。"""
     from src.apps.node_manager.models import Node, Node_BaseInfo
     from src.apps.plugin.core.port_adapters import NodePortAdapter
 
@@ -795,6 +840,7 @@ def test_node_port_adapter_prefers_live_gateway_route_over_stale_database_flag(m
 
 
 def test_sdk_adapter_binds_plain_handlers_without_event_normalization():
+    """普通 handler 绑定不做事件归一化，原样透传参数。"""
     received = []
 
     class DummyAdapter:
@@ -818,6 +864,7 @@ def test_sdk_adapter_binds_plain_handlers_without_event_normalization():
 
 
 def test_sdk_adapter_normalizes_event_handlers():
+    """事件 handler 绑定后收到归一化的 PluginEvent。"""
     received = []
 
     class DummyAdapter:
@@ -849,6 +896,7 @@ def test_sdk_adapter_normalizes_event_handlers():
 
 
 def test_sdk_adapter_passes_context_and_normalizes_host_events():
+    """事件 handler 收到 SDK 上下文与归一化宿主事件。"""
     from src.apps.plugin.core.event_bus import Event
     received = []
     class Adapter:
@@ -865,6 +913,7 @@ def test_sdk_adapter_passes_context_and_normalizes_host_events():
 
 
 def test_plugin_service_adapter_normalizes_host_event_handlers():
+    """PluginServiceAdapter 归一化宿主事件并在调用线程同步执行。"""
     import inspect
     import threading
 
@@ -910,6 +959,7 @@ def test_plugin_service_adapter_normalizes_host_event_handlers():
 
 
 def test_plugin_service_event_handler_rebinds_target_plugin_over_publisher_context():
+    """事件处理期间绑定目标插件而非发布者上下文。"""
     from types import SimpleNamespace
 
     from src.apps.plugin.core.event_bus import Event
@@ -937,6 +987,7 @@ def test_plugin_service_event_handler_rebinds_target_plugin_over_publisher_conte
 
 
 def test_context_events_subscribe_once_without_handler_closes_after_first_event():
+    """无 handler 的 subscribe_once 在首个事件后自动关闭并退订。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
 
@@ -950,6 +1001,7 @@ def test_context_events_subscribe_once_without_handler_closes_after_first_event(
 
 
 def test_plugin_service_event_decorator_registers_declared_events():
+    """event_handlers 声明进入 SDK 定义并可取回绑定 handler。"""
     class SamplePlugin(PluginService):
         plugin_id = "sample"
 
@@ -967,6 +1019,7 @@ def test_plugin_service_event_decorator_registers_declared_events():
 
 
 def test_plugin_service_cleanup_stack_runs_once():
+    """清理栈重复调用 cleanup 只执行一次。"""
     class SamplePlugin(PluginService):
         plugin_id = "sample"
 
@@ -981,6 +1034,7 @@ def test_plugin_service_cleanup_stack_runs_once():
 
 
 def test_plugin_service_subscribe_event_tracks_runtime_event_names():
+    """subscribe_event 跟踪运行时事件名并在关闭后退订。"""
     gateway = PermissionGateway(["event.subscribe"])
     ctx = PluginContext("sample", gateway)
     received = []
@@ -1011,6 +1065,7 @@ def test_plugin_service_subscribe_event_tracks_runtime_event_names():
 
 
 def test_plugin_service_subscribe_once_closes_after_first_event():
+    """subscribe_once 收到首个事件后关闭并退订。"""
     gateway = PermissionGateway(["event.subscribe"])
     ctx = PluginContext("sample", gateway)
     received = []
@@ -1036,6 +1091,7 @@ def test_plugin_service_subscribe_once_closes_after_first_event():
 
 
 def test_plugin_service_subscribe_once_uses_declared_event_port():
+    """subscribe_once 经声明的事件 port 完成订阅与退订。"""
     class SamplePlugin(PluginService):
         plugin_id = "sample"
 
@@ -1059,6 +1115,7 @@ def test_plugin_service_subscribe_once_uses_declared_event_port():
 
 
 def test_context_exposes_core_facades():
+    """上下文暴露 settings/messages/object_storage/scheduler/auth 核心门面。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
     gateway.presigned_get_url = "https://example.invalid/artifact.bin"
@@ -1074,6 +1131,7 @@ def test_context_exposes_core_facades():
 
 @pytest.mark.asyncio
 async def test_context_exposes_async_realtime_facade():
+    """realtime 门面支持异步组播发送。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
 
@@ -1084,6 +1142,7 @@ async def test_context_exposes_async_realtime_facade():
 
 
 def test_bind_context_scopes_current_context():
+    """未绑定上下文时 get_context 抛出 RuntimeError。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
 
@@ -1092,6 +1151,7 @@ def test_bind_context_scopes_current_context():
 
 
 def test_response_helpers_delegate_to_current_context():
+    """响应辅助函数委托当前上下文并在绑定结束后失效。"""
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
 
@@ -1111,6 +1171,7 @@ def test_response_helpers_delegate_to_current_context():
 
 
 def test_plugin_service_host_methods_require_sdk_gateway_permissions():
+    """宿主方法按 SDK 网关权限放行或拒绝。"""
     class SamplePlugin(PluginService):
         plugin_id = "sample"
 
@@ -1189,6 +1250,7 @@ def test_plugin_service_adapter_injects_scm_facade_into_wrapped_host_context():
 
 
 def test_plugin_service_adapter_api_v2_binds_the_complete_sdk_context():
+    """api_version 2 适配器绑定完整 SDK 上下文（含 data/network）。"""
     class SamplePlugin(PluginService):
         plugin_id = "sample"
 
@@ -1208,6 +1270,7 @@ def test_plugin_service_adapter_api_v2_binds_the_complete_sdk_context():
 
 
 def test_plugin_service_adapter_api_v2_workers_facade_uses_host_worker_port():
+    """api_version 2 的 worker 门面使用宿主 worker port 注册处理器。"""
     from src.apps.workers.task_queue import get_handler, unregister_handler
 
     class SamplePlugin(PluginService):
@@ -1233,6 +1296,7 @@ def test_plugin_service_adapter_api_v2_workers_facade_uses_host_worker_port():
 
 
 def test_plugin_service_raw_redis_client_requires_cache_permission(monkeypatch):
+    """裸 Redis 客户端按 cache.read/cache.write 权限区分放行。"""
     class SamplePlugin(PluginService):
         plugin_id = "sample"
 
@@ -1252,6 +1316,7 @@ def test_plugin_service_raw_redis_client_requires_cache_permission(monkeypatch):
 
 
 def test_plugin_service_high_risk_host_ops_require_permissions():
+    """节点命令与制品上传等高危宿主操作按权限放行。"""
     class SamplePlugin(PluginService):
         plugin_id = "sample"
 
@@ -1272,6 +1337,7 @@ def test_plugin_service_high_risk_host_ops_require_permissions():
 
 
 def test_sdk_adapter_api_v2_keeps_declared_data_client_separate_from_v1_models():
+    """api_version 2 保留声明的数据客户端，与 v1 模型隔离。"""
     class SamplePlugin(PluginService):
         plugin_id = "sample"
 
@@ -1309,12 +1375,14 @@ def test_sdk_adapter_exposes_injected_plugin_dir(monkeypatch, plugin_object):
 
 
 def _declarative_plugin(plugin_id: str):
+    """构造声明式 SDK 插件定义对象。"""
     from src.plugin_sdk.definition import Plugin as SdkPluginDefinition
 
     return SdkPluginDefinition(plugin_id)
 
 
 def _service_plugin(plugin_id: str):
+    """构造带指定 ID 的 PluginService 实例。"""
     class ServicePlugin(PluginService):
         pass
 

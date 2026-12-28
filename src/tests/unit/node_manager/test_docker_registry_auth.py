@@ -1,3 +1,8 @@
+"""容器创建时镜像仓库认证凭据替换的单元测试。
+
+验证 ``prepare_container_create_payload`` 签发服务端拉取会话凭据、
+剥离客户端传入的 registry 认证信息，以及无内部镜像时忽略客户端认证。
+"""
 from __future__ import annotations
 
 import uuid
@@ -11,7 +16,10 @@ from src.apps.node_manager.services.docker_registry_auth import prepare_containe
 
 
 class DockerRegistryAuthPayloadTests(TestCase):
+    """验证容器创建 payload 中镜像仓库认证的处理。"""
+
     def setUp(self):
+        """同步权限表并创建超级管理员用户。"""
         from src.apps.permission_manager.services import PermissionSeedService
         from src.apps.user_manager.models import User
         from src.tests.security.fixtures import make_user_super_admin
@@ -33,6 +41,7 @@ class DockerRegistryAuthPayloadTests(TestCase):
         make_user_super_admin(self.admin_user)
 
     def _create_ready_image(self) -> ContainerImage:
+        """创建一个状态为 ready 的手动上传容器镜像。"""
         return ContainerImage.objects.create(
             name='backend-nginx',
             repository='library/nginx',
@@ -45,6 +54,7 @@ class DockerRegistryAuthPayloadTests(TestCase):
         )
 
     def test_prepare_container_create_payload_issues_registry_auth_and_strips_client_auth(self):
+        """存在内部镜像时签发服务端拉取凭据并剥离客户端认证与内部镜像 ID。"""
         image = self._create_ready_image()
         with patch(
             'src.apps.node_manager.services.docker_registry_auth.issue_pull_session_for_image',
@@ -75,6 +85,7 @@ class DockerRegistryAuthPayloadTests(TestCase):
         )
 
     def test_prepare_container_create_payload_ignores_client_auth_without_internal_image(self):
+        """无内部镜像关联时忽略客户端认证，payload 中不含认证与镜像 ID。"""
         payload = prepare_container_create_payload(
             {
                 'image': 'nginx:latest',

@@ -1,3 +1,4 @@
+"""插件 SDK v3 数据访问契约与动态属性防护测试。"""
 import ast
 from pathlib import Path
 import json
@@ -13,15 +14,20 @@ from src.plugin_sdk.testing import FakeHost
 
 
 class Gateway:
+    """记录系统服务调用的测试网关替身。"""
+
     def __init__(self):
+        """初始化调用记录列表。"""
         self.calls = []
 
     def call_system(self, service, operation, request):
+        """记录系统服务调用并返回空用户列表。"""
         self.calls.append((service, operation, request))
         return {"users": []}
 
 
 def test_users_client_exposes_only_fixed_operation():
+    """UsersClient 只暴露固定的 summaries.read 操作。"""
     gateway = Gateway()
     client = UsersClient(gateway)
 
@@ -32,6 +38,7 @@ def test_users_client_exposes_only_fixed_operation():
 
 
 def test_data_query_accepts_a_runtime_selected_declared_relation_path():
+    """DataQuery 接受运行时选定的已声明关联路径。"""
     query = DataQuery(filters=(DataFilter("status", "eq", "ready"),))
 
     assert query.filters[0].field == "status"
@@ -40,6 +47,7 @@ def test_data_query_accepts_a_runtime_selected_declared_relation_path():
 
 
 def _declared_data_access_source_paths(project_root: Path) -> tuple[Path, ...]:
+    """返回受动态属性防护约束的数据访问源码路径集合。"""
     src_root = project_root / "src"
     fixed_paths = (
         src_root / "plugin_sdk" / "data.py",
@@ -60,6 +68,7 @@ def _declared_data_access_source_paths(project_root: Path) -> tuple[Path, ...]:
 
 
 def _dynamic_attribute_violations(source_path: Path) -> list[str]:
+    """静态扫描源码中的动态属性访问违规项。"""
     tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
     builtin_calls = frozenset({"getattr", "setattr", "hasattr"})
     magic_methods = frozenset({"__getattr__", "__setattr__", "__getattribute__"})
@@ -106,6 +115,7 @@ def _dynamic_attribute_violations(source_path: Path) -> list[str]:
 
 
 def test_declared_data_access_does_not_use_dynamic_attribute_access():
+    """已声明数据访问路径不使用 getattr/setattr/hasattr 等动态访问。"""
     project_root = Path(__file__).resolve().parents[4]
     violations = [
         violation
@@ -117,6 +127,7 @@ def test_declared_data_access_does_not_use_dynamic_attribute_access():
 
 
 def test_dynamic_attribute_guard_covers_the_complete_declared_data_api_surface():
+    """防护范围覆盖全部已声明数据 API 源码面。"""
     project_root = Path(__file__).resolve().parents[4]
     guarded_paths = set(_declared_data_access_source_paths(project_root))
     src_root = project_root / "src"
@@ -130,6 +141,7 @@ def test_dynamic_attribute_guard_covers_the_complete_declared_data_api_surface()
 
 
 def test_dynamic_attribute_guard_reports_each_forbidden_call_and_definition(tmp_path):
+    """守卫逐条报告每个被禁的调用、定义与导入别名。"""
     source_path = tmp_path / "forbidden_dynamic_access.py"
     source_path.write_text(
         "getattr(target, 'field')\n"
@@ -182,12 +194,14 @@ def test_dynamic_attribute_guard_reports_each_forbidden_call_and_definition(tmp_
 
 
 def test_fake_request_body_matches_json_http_payload():
+    """FakeHost 请求体与 JSON HTTP 载荷一致。"""
     request = FakeHost().request(method="POST", data={"name": "example", "count": 1})
 
     assert json.loads(request.body.decode("utf-8")) == {"name": "example", "count": 1}
 
 
 def test_boolean_predicate_is_explicit_and_frozen():
+    """布尔谓词显式携带操作符与子条件。"""
     predicate = DataPredicate.any_of(
         DataFilter("status", "eq", "queued"),
         DataFilter("status", "eq", "running"),
@@ -198,6 +212,7 @@ def test_boolean_predicate_is_explicit_and_frozen():
 
 
 def test_plugin_data_inputs_copy_and_freeze_mapping_values():
+    """数据输入拷贝并冻结映射值，防外部篡改。"""
     values = {"status": "queued"}
     record = CreateRecord(values)
     values["status"] = "tampered"
@@ -208,6 +223,7 @@ def test_plugin_data_inputs_copy_and_freeze_mapping_values():
 
 
 def test_declared_data_and_cache_dtos_reject_attribute_reassignment():
+    """数据与缓存 DTO 冻结属性，重新赋值抛 AttributeError。"""
     data_filter = DataFilter("status", "eq", "queued")
     query = DataQuery(filters=(data_filter,))
     record = CreateRecord({"status": "queued"})
@@ -224,6 +240,7 @@ def test_declared_data_and_cache_dtos_reject_attribute_reassignment():
 
 
 def test_declared_data_dto_equality_is_limited_to_its_own_type():
+    """DTO 相等性仅在同类型实例间成立。"""
     data_filter = DataFilter("status", "eq", "queued")
 
     assert data_filter == DataFilter("status", "eq", "queued")
@@ -231,6 +248,7 @@ def test_declared_data_dto_equality_is_limited_to_its_own_type():
 
 
 def test_namedtuple_helpers_reuse_declared_dto_validation_and_freezing():
+    """_make/_replace 复用 DTO 的校验与冻结语义。"""
     source_values = {"status": "queued"}
     record = CreateRecord._make((source_values,))
     source_values["status"] = "tampered"
@@ -250,6 +268,7 @@ def test_namedtuple_helpers_reuse_declared_dto_validation_and_freezing():
 
 
 def test_cache_client_uses_logical_namespace_and_typed_key_only():
+    """CacheClient 只接受逻辑命名空间与类型化键，TTL 必须为正。"""
     class CacheGateway:
         def __init__(self):
             self.calls = []
@@ -269,6 +288,7 @@ def test_cache_client_uses_logical_namespace_and_typed_key_only():
 
 
 def test_created_flag_distinguishes_new_create_from_idempotent_replay():
+    """created 标志区分新建与幂等重放。"""
     host = FakeHost(plugin_id="test-plugin").declare_model(
         "WorkItem",
         fields={"id": "uuid", "name": "str", "idempotency_key": "str", "version": "int"},
@@ -296,6 +316,7 @@ def test_created_flag_distinguishes_new_create_from_idempotent_replay():
     ),
 )
 def test_stable_sdk_errors_include_safe_request_identifier(error_type, code):
+    """稳定 SDK 错误携带安全的请求标识与错误码。"""
     error = error_type(request_id="req-1")
 
     assert error.to_dict()["code"] == code

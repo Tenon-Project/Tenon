@@ -1,10 +1,17 @@
+"""节点列表与详情 API 字段别名契约测试。
+
+验证列表与详情接口返回一致的字段别名（uuid/node_uuid、name/node_name 等）。
+"""
 from __future__ import annotations
 
 from src.tests.base import BaseTestCase
 
 
 class NodeApiContractTests(BaseTestCase):
+    """验证节点 API 的字段别名契约一致性。"""
+
     def test_node_list_and_detail_return_consistent_field_aliases(self):
+        """节点列表与详情返回一致的多套字段别名。"""
         from src.apps.group.manager.models import NodeGroupMembership
         from src.apps.node_manager.models import Node_Tag
 

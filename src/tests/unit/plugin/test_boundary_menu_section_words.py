@@ -18,6 +18,7 @@ from src.apps.plugin.core.menu_policy import MENU_SECTION_WHITELIST
 
 
 def _pattern(word: str) -> re.Pattern[str]:
+    """构造忽略大小写的词面匹配正则。"""
     return re.compile(re.escape(word), re.IGNORECASE)
 
 

@@ -147,6 +147,7 @@ def test_publish_uses_manager_resolved_plugin_directory(tmp_path: Path) -> None:
 def test_production_refuses_to_sign_when_no_key_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """生产环境未配置发布签名私钥时拒绝启动签名器。"""
     from src.apps.install.api.config_manager import InstallConfig
 
     monkeypatch.setattr(
@@ -164,6 +165,7 @@ def test_install_config_signing_key_is_used(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    """安装配置中的签名私钥被签名器采用。"""
     from src.apps.install.api.config_manager import (
         InstallConfig,
         SecurityConfig,
@@ -192,6 +194,7 @@ def test_install_config_signing_key_is_used(
 def test_install_config_signing_key_read_failure_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """安装配置读取失败时给出可诊断错误而非静默降级。"""
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY", raising=False)
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY_FILE", raising=False)
     def broken_config():

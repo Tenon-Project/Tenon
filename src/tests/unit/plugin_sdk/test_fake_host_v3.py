@@ -1,3 +1,7 @@
+"""FakeHost v3 测试替身的行为契约测试。
+
+覆盖投影、幂等、乐观锁、命名查询、关联过滤、TTL 冻结与消息幂等快照。
+"""
 import pytest
 
 from src.plugin_sdk.cache_namespace import CacheKey
@@ -24,6 +28,7 @@ from src.plugin_sdk.testing import FakeHost
 
 
 def test_fake_host_enforces_projection_for_reads_and_write_results():
+    """读写结果按 select 投影裁剪，越界投影字段被拒绝。"""
     host = FakeHost(plugin_id="sample").declare_model(
         "Item",
         fields={
@@ -73,6 +78,7 @@ def test_fake_host_enforces_projection_for_reads_and_write_results():
 
 
 def test_fake_host_exercises_declared_repository_and_namespace_without_django():
+    """FakeHost 在不依赖 Django 的情况下运行仓储与缓存命名空间。"""
     host = FakeHost(plugin_id="sample")
     host.declare_model(
         "Item",
@@ -103,6 +109,7 @@ def test_fake_host_exercises_declared_repository_and_namespace_without_django():
 
 
 def test_fake_host_enforces_declared_scope_predicates_relations_and_ttl():
+    """FakeHost 执行声明的 scope、谓词、关联与 TTL 过期语义。"""
     host = FakeHost(plugin_id="sample").with_user(7)
     host.declare_model(
         "Record",
@@ -166,6 +173,7 @@ def test_fake_host_enforces_declared_scope_predicates_relations_and_ttl():
 
 
 def test_fake_host_cache_add_reclaims_expired_namespace_key():
+    """过期键可被 add 重新抢占（锁语义）。"""
     host = FakeHost(plugin_id="sample").declare_cache_namespace(
         "locks",
         operations=("add",),
@@ -184,6 +192,7 @@ def test_fake_host_cache_add_reclaims_expired_namespace_key():
 
 
 def test_fake_host_delete_keeps_idempotency_indexes_and_integer_keys_monotonic():
+    """删除记录后幂等索引仍生效，整型主键保持单调递增。"""
     host = FakeHost(plugin_id="sample")
     host.declare_model(
         "Item",
@@ -214,6 +223,7 @@ def test_fake_host_delete_keeps_idempotency_indexes_and_integer_keys_monotonic()
 
 
 def test_fake_host_keeps_business_version_separate_from_optimistic_version():
+    """业务 version 字段与乐观锁版本相互独立。"""
     host = FakeHost(plugin_id="sample").declare_model(
         "EnvPresetVersion",
         fields={"id": "int", "version": "int", "kind": "str"},
@@ -235,6 +245,7 @@ def test_fake_host_keeps_business_version_separate_from_optimistic_version():
 
 
 def test_fake_host_applies_declared_defaults_and_auto_timestamps():
+    """声明的默认值与自动时间戳在创建和更新时正确生效。"""
     host = FakeHost(plugin_id="sample").declare_model(
         "DeliveryClaim",
         fields={
@@ -283,6 +294,7 @@ def test_fake_host_applies_declared_defaults_and_auto_timestamps():
 
 
 def test_fake_host_message_idempotency_owns_a_deep_request_snapshot():
+    """消息幂等持有深拷贝请求快照，外部修改不影响已投递内容。"""
     host = FakeHost(plugin_id="sample")
     context = host.context()
     payload = {
@@ -320,6 +332,7 @@ def test_fake_host_message_idempotency_owns_a_deep_request_snapshot():
 
 
 def test_fake_host_executes_declared_named_scalar_query_with_its_own_filter_grant():
+    """命名标量查询按自身过滤授权执行，越权过滤字段被拒绝。"""
     host = FakeHost(plugin_id="sample").declare_model(
         "Report",
         fields={"id": "int", "project_id": "str", "title": "str"},
@@ -357,6 +370,7 @@ def test_fake_host_executes_declared_named_scalar_query_with_its_own_filter_gran
 
 
 def test_fake_host_enforces_declared_group_limit_for_named_aggregate():
+    """命名聚合查询超出声明的分组上限时抛出配额错误。"""
     host = FakeHost(plugin_id="sample").declare_model(
         "Metric",
         fields={"id": "int", "project_id": "str", "value": "int"},
@@ -392,6 +406,7 @@ def test_fake_host_enforces_declared_group_limit_for_named_aggregate():
 
 
 def test_fake_host_auth_two_factor_state_is_bound_to_current_user():
+    """二次验证状态查询绑定当前用户，跨用户与非法类型被拒绝。"""
     host = FakeHost(plugin_id="agent-core").with_user(7, username="operator")
     host.gateway.current_user["has_two_factor"] = True
 
@@ -403,6 +418,7 @@ def test_fake_host_auth_two_factor_state_is_bound_to_current_user():
 
 
 def test_fake_host_applies_declared_relation_before_named_aggregation():
+    """命名聚合先应用声明的关联过滤，关联过滤字段越权被拒绝。"""
     host = FakeHost(plugin_id='sample').declare_model('Owner',
         fields={'id': 'uuid', 'project_id': 'str'}, operations=('create', 'get', 'list'),
         readable_fields=('id', 'project_id'), writable_fields=('project_id',),
