@@ -37,7 +37,7 @@ def declared_registry(monkeypatch):
                                                registered_api_names=frozenset({API}))
     monkeypatch.setattr(registry, "get_stream_authorization", lambda owner: pinned if owner == PLUGIN else None)
     monkeypatch.setattr(registry, "get_context", lambda owner: ctx if owner == PLUGIN else None)
-    monkeypatch.setattr(registry, "get_all_plugin_apis", lambda: {PLUGIN: {API: {"name": API}}})
+    monkeypatch.setattr(registry, "get_plugin_api_names", lambda owner: frozenset({API}) if owner == PLUGIN else frozenset())
     return registry, ctx
 
 
@@ -60,6 +60,13 @@ def test_actual_declared_authorizer_uses_system_actor_and_exact_route(declared_r
     assert len(seen) == 1
 
 
+@pytest.mark.parametrize("invalid", [1, "true", None])
+def test_declared_stream_requires_boolean_grant(declared_registry, monkeypatch, invalid):
+    registry, _ = declared_registry
+    monkeypatch.setattr(registry, "call_plugin_api", Mock(return_value={"allowed": invalid}))
+    assert not authorize_declared_stream(current_declared_stream_match(PLUGIN, PATH), PATH, 19)
+
+
 def test_bound_stream_checks_exact_owner_and_rechecks_revocation(declared_registry, monkeypatch):
     """验证绑定流逐批重核租约有效性，租约失效后授权立即停止。"""
     registry, _ = declared_registry
@@ -80,11 +87,11 @@ def test_missing_handler_or_modified_manifest_cannot_use_pinned_policy(declared_
     """验证 handler 缺失或清单被改动后，钉住的旧策略不可再用。"""
     registry, ctx = declared_registry
     match = current_declared_stream_match(PLUGIN, PATH)
-    monkeypatch.setattr(registry, "get_all_plugin_apis", lambda: {})
+    monkeypatch.setattr(registry, "get_plugin_api_names", lambda owner: frozenset())
     with pytest.raises(StreamPolicyError):
         current_declared_stream_match(PLUGIN, PATH)
     assert not authorize_declared_stream(match, PATH, 19)
-    monkeypatch.setattr(registry, "get_all_plugin_apis", lambda: {PLUGIN: {API: {"name": API}}})
+    monkeypatch.setattr(registry, "get_plugin_api_names", lambda owner: frozenset({API}))
     ctx.manifest["stream_authorization"].clear()
     with pytest.raises(StreamPolicyError):
         current_declared_stream_match(PLUGIN, PATH)

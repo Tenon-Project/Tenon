@@ -34,6 +34,7 @@ from src.util.logger import Log
 BATCH_SIZE = 128
 QUEUE_SIZE = 512
 BATCH_WINDOW = 0.005
+MATERIALIZE_WINDOW = 0.25
 ACK_TIMEOUT = 15.0
 MAX_QUEUED_RECORD_BYTES = 128 * 1024
 
@@ -252,9 +253,11 @@ class AuditDeliveryRuntime:
             while not self.stop_event.is_set():
                 try:
                     count = consume_batch()
-                    if not count:
-                        self.wake.wait(1.0)
+                    if count < BATCH_SIZE:
+                        if not count:
+                            self.wake.wait(1.0)
                         self.wake.clear()
+                        self.stop_event.wait(MATERIALIZE_WINDOW)
                 except (DataError, IntegrityError, TypeError, ValueError) as exc:
                     # A deterministic bad record must not block all healthy
                     # records. Limit to one after a failed batch, then defer it.

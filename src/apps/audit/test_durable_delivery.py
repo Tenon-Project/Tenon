@@ -134,6 +134,37 @@ def test_concurrent_ack_does_not_wait_for_audit_materialization(monkeypatch):
         runtime.stop()
 
 
+def test_serial_receipts_share_materialization_commits(monkeypatch):
+    ready = threading.Event()
+    drained = threading.Event()
+    batches = []
+    consume = delivery.consume_batch
+    events = [_event() for _ in range(8)]
+
+    def measured():
+        count = consume()
+        if count:
+            batches.append(count)
+            if sum(batches) == len(events):
+                drained.set()
+        ready.set()
+        return count
+
+    monkeypatch.setattr(delivery, "consume_batch", measured)
+    runtime = delivery.AuditDeliveryRuntime()
+    runtime.start()
+    try:
+        assert ready.wait(5)
+        for event in events:
+            runtime.submit(delivery.envelope(event))
+        assert drained.wait(10)
+        assert len(batches) < len(events)
+        assert Audit.objects.filter(delivery_id__in=[e.event_id for e in events]).count() == len(events)
+        print("serial materialization batches", batches)
+    finally:
+        runtime.stop()
+
+
 def test_real_process_death_before_ack_replays_atomic_pg_transaction():
     event = _event()
     delivery.persist([delivery.envelope(event)])

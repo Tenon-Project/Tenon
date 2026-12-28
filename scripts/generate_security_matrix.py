@@ -463,6 +463,20 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": ["单项保持64KiB及批次8MiB边界", "批量写入与审计原子回滚", "不得指定其他owner", "缺少权限或身份不匹配时拒绝", "重复写入和删除不增加资源", "明文不进入数据库及审计"],
     },
     {
+        "id": "users.self_service_access_log",
+        "area": "user_manager",
+        "surface": "authenticated account refresh, avatar and unread count",
+        "required_permissions": ["authenticated"],
+        "must_cover": ["本人资料、头像与未读计数刷新不写访问日志", "登录设备读取保留访问日志", "禁用及已删除账户拒绝访问"],
+    },
+    {
+        "id": "plugin_users.live_permission",
+        "area": "plugin_system_service",
+        "surface": "live permission and final user privilege check",
+        "required_permissions": ["system:users:permissions.check"],
+        "must_cover": ["仅本人且权限通过时返回超管标记", "拒绝空权限与无效权限码", "撤权和禁用后实时拒绝", "仅本人精简身份和成功自检免写操作日志", "完整资料、跨用户、拒绝结果、委托和写入保留审计", "流授权只读取所属插件的接口名称并严格校验布尔授权结果"],
+    },
+    {
         "id": "plugin_users.project_display_names",
         "area": "plugin_system_service",
         "surface": "approved display-name lookup for project member and author labels",
@@ -994,6 +1008,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
             "Runtime Agent CSR identity, local private-key ownership, immutable Agent digest allowlist, architecture and hostile multi-tenant hard capabilities fail closed",
             "certificate rotation first blocks the old trust identity; revocation closes the active tunnel and remains revoked after Gateway restart",
             "signed Gateway heartbeat refreshes only the current Host instance, Agent version/digest and active certificate without exposing physical endpoints",
+            "coalesced heartbeats still reject revoked certificates and persist changed capabilities immediately",
             "Panel-local bootstrap validates the CA chain, clientAuth SPIFFE identity, static trust fingerprint and serial before one idempotent Host/certificate/Pool transaction",
             "remote Agent host-network is limited to reaching Runtime host loopback IDE ports; the pinned Agent image digest must exactly match enrollment and mutable images fail closed",
         ],

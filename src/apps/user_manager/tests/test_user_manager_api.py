@@ -627,6 +627,28 @@ class UserMeTests(BaseTestCase):
         self.assertIn('enableOTP', data['data'])
         self.assertIn('maxLoginDevices', data['data'])
 
+    def test_self_service_refresh_does_not_create_access_logs(self):
+        from src.apps.audit.models import Access_Log
+
+        self.auth_client()
+        before = Access_Log.objects.count()
+        with patch("src.apps.user_manager.api.userInfo.get_two_factor_state", return_value={
+            "bound": True, "methods": ["totp"],
+        }) as state:
+            response = self.client.get("/api/users/me")
+            self.assertEqual(response.status_code, 200)
+            data = response.json()["data"]
+            self.assertTrue(data["enableOTP"] and data["enable2FA"])
+            self.assertEqual(data["twoFactorMethods"], ["totp"])
+            state.assert_called_once()
+        for path in ("/api/users/me/avatar", "/api/messages/unread"):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200)
+            response.close()
+        self.assertEqual(Access_Log.objects.count(), before)
+        self.assertEqual(self.client.get("/api/users/me/login-devices").status_code, 200)
+        self.assertEqual(Access_Log.objects.count(), before + 1)
+
     def test_get_me_deleted_user_redirects_to_login(self):
         """验证已删除用户的令牌返回 HTTP 401 与 NOT_AUTHENTICATED。"""
         user = self.create_user('missing_me', email='missing_me@test.com')

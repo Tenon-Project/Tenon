@@ -547,6 +547,9 @@ class PluginRegistry:
         api = self._plugin_apis.get(plugin_id, {}).get(api_name)
         return dict(api) if api else None
 
+    def get_plugin_api_names(self, plugin_id: str) -> frozenset[str]:
+        return frozenset(self._plugin_apis.get(plugin_id, ()))
+
     def get_all_plugin_apis(self) -> Dict[str, Dict[str, Dict]]:
         return {
             plugin_id: {

@@ -43,7 +43,7 @@ def current_declared_stream_match(plugin_id: str, local: str, *, has_binding: bo
     try:
         current = compile_effective_stream_policies(
             plugin_id, context.manifest, effective_permissions=frozenset(context.permissions),
-            registered_api_names=frozenset(registry.get_all_plugin_apis().get(plugin_id, {})),
+            registered_api_names=registry.get_plugin_api_names(plugin_id),
         )
     except Exception as exc:
         raise StreamPolicyError("stream authorization policy unavailable") from exc
@@ -121,11 +121,11 @@ def authorize_declared_stream(match: StreamAuthorizationMatch, local: str,
             return False
         if match.host_superuser:
             from src.apps.core.authz.service import default_authorization_service as authz
-            from src.apps.user_manager.models import User
+            from src.apps.user_manager.plugin_services import active_plugin_principal
 
-            user = User.objects.filter(pk=user_id, disable=False).first()
-            return bool(user is not None and authz.is_superuser(user)
-                        and authz.check_user_permission(user, "plugin.manage"))
+            principal = active_plugin_principal(user_id)
+            return bool(principal is not None and principal.is_superuser
+                        and authz.check_principal(principal, "plugin.manage").allowed)
         from src.apps.plugin.core.invocation import create_invocation_context, InvocationContextManager
         from src.apps.plugin.core.manager import plugin_manager
 
@@ -138,7 +138,7 @@ def authorize_declared_stream(match: StreamAuthorizationMatch, local: str,
             outcome = plugin_manager.registry.call_plugin_api(
                 "system", match.plugin_id, match.api_name, **dict(match.api_kwargs)
             )
-        return type(outcome) is dict and outcome == {"allowed": True}
+        return type(outcome) is dict and len(outcome) == 1 and outcome.get("allowed") is True
     except Exception:
         return False
 

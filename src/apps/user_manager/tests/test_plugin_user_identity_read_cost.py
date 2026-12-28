@@ -77,8 +77,42 @@ def test_profile_self_summaries_and_permissions_one_current_account_query(users)
         permission, permission_n = counts(lambda: call(dispatch,"permissions.check",UserPermissionCheckRequest(actor.id,("user.manage","node.view","plugin.manage"))))
         assert permission.allowed
     print("select-counts", {"profile":profile_n,"self":self_n,"mixed":mixed_n,"permissions":permission_n})
-    assert len(records)==4 and all(r.level=="sensitive_read" for r in records)
+    assert [r.operation for r in records] == ["profile.read", "summaries.read", "summaries.read"]
+    assert all(r.level=="sensitive_read" for r in records)
     assert (profile_n,self_n,mixed_n,permission_n)==(1,1,2,1)
+
+
+def test_routine_reads_never_enqueue_but_sensitive_reads_remain_durable(users, settings):
+    from src.apps.audit.models import AuditDelivery
+    from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
+
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL audit delivery")
+    settings.TENON_AUDIT_DURABLE_DELIVERY = True
+    actor, other, membership = users
+    User.objects.filter(pk=actor.id).update(email="private@example.org", realName="private", avatar="avatar")
+    dispatch = SystemServiceDispatcher(
+        SystemServiceRegistry((USERS_PLUGIN_SERVICE,)), audit_sink=PluginCapabilityGateway._audit_system_service_call,
+    )
+    receipts = AuditDelivery.objects.filter(record__action_id="plugin.system_service.invoke")
+    with InvocationContextManager(invoke(actor)):
+        with CaptureQueriesContext(connection) as queries:
+            for _ in range(10):
+                result = call(dispatch, "profile.read", CurrentUserProfileRequest(identity_only=True))
+                assert result.user_id == actor.id and result.is_superuser and result.username == actor.userName
+                assert (result.email, result.real_name, result.avatar, result.role_id) == ("", "", "", None)
+                assert call(dispatch, "permissions.check", UserPermissionCheckRequest(actor.id, ("user.manage",))).allowed
+        assert not [q for q in queries if q["sql"].startswith(("INSERT", "UPDATE", "DELETE"))]
+        assert not receipts.exists()
+        assert call(dispatch, "profile.read", CurrentUserProfileRequest()).email == "private@example.org"
+        assert call(dispatch, "permissions.check", UserPermissionCheckRequest(other.id, ("user.manage",))).allowed is False
+        membership.delete()
+        assert not call(dispatch, "profile.read", CurrentUserProfileRequest(identity_only=True)).is_superuser
+        assert not call(dispatch, "permissions.check", UserPermissionCheckRequest(actor.id, ("user.manage",))).allowed
+        assert receipts.count() == 3
+    with InvocationContextManager(invoke(actor, delegation="approved")):
+        call(dispatch, "profile.read", CurrentUserProfileRequest(identity_only=True))
+        assert receipts.count() == 4
 
 
 def test_same_invocation_revocation_and_role_revocation(users):

@@ -97,6 +97,10 @@ class SystemServiceDispatcher:
         if not isinstance(response, spec.response_type):
             raise PluginUnavailableError("系统服务返回不符合契约", retryable=False)
         if spec.audit != "none" and self._audit_sink is not None:
+            if (spec.effect == "read" and spec.audit == "sensitive_read"
+                    and not identity.delegation_id and spec.is_routine_read is not None
+                    and spec.is_routine_read(identity, request, response) is True):
+                return response
             self._audit_sink(
                 SystemServiceAuditRecord(
                     identity=identity,

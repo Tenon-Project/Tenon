@@ -14,6 +14,7 @@ from src.apps.core.plugin_services.contracts import (
 )
 from src.apps.core.modules import registry as module_registry
 from src.apps.core.plugin_services.registry import SystemServiceRegistry
+from src.apps.core.plugin_services.dispatcher import SystemServiceDispatcher
 from src.apps.plugin.core import plugin_data
 from src.apps.plugin.core.invocation import (
     ApprovedExecutionBinding,
@@ -90,6 +91,52 @@ def test_current_user_profile_exposes_only_the_final_users_role_reference():
     """角色引用只能随宿主固定的当前用户资料返回，不能作为选择器传入。"""
     assert "role_id" in CurrentUserProfile.__dataclass_fields__
     assert "is_superuser" in CurrentUserProfile.__dataclass_fields__
+
+
+@pytest.mark.django_db
+def test_live_permission_discloses_superuser_only_for_authorized_self():
+    from src.apps.permission_manager.models import PermissionGroup, UserGroupMembership
+    from src.apps.user_manager.models import User
+    from src.apps.user_manager.plugin_services import USERS_PLUGIN_SERVICE
+    from src.plugin_sdk.system.users import UserPermissionCheckRequest, UserPermissionCheckResponse
+    from src.plugin_sdk.errors import PluginPermissionError
+
+    group, _ = PermissionGroup.objects.get_or_create(key="super_admin", defaults={"name": "super_admin"})
+    actor, other = [
+        User.objects.create(userName=name, passwordSalt=name, password="unused")
+        for name in ("live-actor", "live-other")
+    ]
+    for user in (actor, other):
+        UserGroupMembership.objects.create(user=user, group=group)
+    audits = []
+    dispatcher = SystemServiceDispatcher(SystemServiceRegistry((USERS_PLUGIN_SERVICE,)), audit_sink=audits.append)
+    identity = PluginInvocationIdentity("sample-plugin", actor.id, (), "test-live", "http")
+    grants = (SystemOperationGrant("users", "permissions.check", "live"),)
+
+    def check(uid, codes=("user.manage",)):
+        return dispatcher.dispatch(identity, grants, "users", "permissions.check", UserPermissionCheckRequest(uid, codes))
+
+    assert check(actor.id) == UserPermissionCheckResponse(True, True)
+    assert not audits
+    assert check(other.id) == UserPermissionCheckResponse(True, False)
+    assert len(audits) == 1 and audits[0].level == "sensitive_read"
+    for codes in ((), ("",), (None,)):
+        assert check(actor.id, codes) == UserPermissionCheckResponse(False)
+    UserGroupMembership.objects.filter(user=actor).delete()
+    assert check(actor.id) == UserPermissionCheckResponse(False)
+    assert len(audits) == 5
+    User.objects.filter(pk=actor.pk).update(disable=True)
+    with pytest.raises(PluginPermissionError):
+        check(actor.id)
+
+
+def test_write_operation_cannot_opt_out_of_audit():
+    with pytest.raises(ValueError, match="仅敏感读取"):
+        SystemOperationSpec(
+            name="update", request_type=dict, response_type=dict,
+            effect="write", audit="write", handler=lambda *_: {},
+            is_routine_read=lambda *_: True,
+        )
 
 
 def test_gateway_uses_trusted_invocation_actor_for_system_service():

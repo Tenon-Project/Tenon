@@ -89,6 +89,29 @@ def test_authenticated_host_heartbeat_refreshes_liveness_without_changing_identi
 
 
 @pytest.mark.django_db(transaction=True)
+def test_frequent_heartbeats_coalesce_writes_but_recheck_certificate():
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from src.apps.core.runtime_control.heartbeat import RuntimeHostHeartbeatService
+
+    host = _ready_host()
+    with CaptureQueriesContext(connection) as queries:
+        for second in range(0, 60, 5):
+            now = NOW + dt.timedelta(seconds=second)
+            service = RuntimeHostHeartbeatService(clock=lambda: now)
+            service.touch(_payload(host, observed_at=int(now.timestamp())))
+    sql = [query["sql"].upper() for query in queries]
+    assert sum(statement.startswith("UPDATE") for statement in sql) == 2
+    if connection.features.has_select_for_update:
+        assert sum("FOR UPDATE" in statement for statement in sql) == 2
+    host.refresh_from_db()
+    assert host.last_seen_at == NOW + dt.timedelta(seconds=30)
+    host.runtime_certificates.update(state="revoked")
+    with pytest.raises(ValueError, match="certificate"):
+        service.touch(_payload(host, observed_at=int(now.timestamp())))
+
+
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "override",
     (

@@ -88,6 +88,7 @@ class SystemOperationSpec:
     max_calls: int = 60
     window_seconds: int = 10
     requires_delegation: bool = False
+    is_routine_read: Callable[[PluginInvocationIdentity, object, object], bool] | None = None
 
     def __post_init__(self):
         """校验操作规格各字段并归一化速率限制为整数。"""
@@ -102,6 +103,10 @@ class SystemOperationSpec:
             raise ValueError("系统服务 audit 无效")
         if self.effect == "write" and self.audit != "write":
             raise ValueError("系统服务写入操作必须声明 write 审计")
+        if self.is_routine_read is not None and (
+            self.effect != "read" or self.audit != "sensitive_read" or not callable(self.is_routine_read)
+        ):
+            raise ValueError("仅敏感读取操作可区分常规读取")
         if int(self.max_calls) < 1 or int(self.window_seconds) < 1:
             raise ValueError("系统服务速率限制必须为正数")
         if type(self.requires_delegation) is not bool:

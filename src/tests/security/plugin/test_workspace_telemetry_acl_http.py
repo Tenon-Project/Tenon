@@ -57,7 +57,7 @@ def _install_workspace_policy(monkeypatch, *, persist=True):
     context = SimpleNamespace(manifest=manifest, permissions=permissions)
     monkeypatch.setattr(registry, "get_context", lambda owner: context if owner == plugin_id else None)
     monkeypatch.setattr(registry, "get_stream_authorization", lambda owner: policy if owner == plugin_id else None)
-    monkeypatch.setattr(registry, "get_all_plugin_apis", lambda: {})
+    monkeypatch.setattr(registry, "get_plugin_api_names", lambda owner: frozenset())
     monkeypatch.setattr(startup, "_plugins_loaded", True)
     return context
 

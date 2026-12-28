@@ -11,7 +11,7 @@ from src.apps.user_manager.models import User as Users
 from src.apps.user_manager.util.userUtils import write_user_new_password_to_database, \
     verify_username_and_password, username_exists, normalize_phone, phone_exists, mask_phone
 from src.apps.auth.models import UserLoginDevice, UserSessionRevocationEvent
-from src.apps.auth.services.two_factor import get_two_factor_state, user_has_two_factor, verify_two_factor
+from src.apps.auth.services.two_factor import get_two_factor_state, verify_two_factor
 from src.apps.auth.services.login_devices import list_user_login_devices, revoke_all_user_sessions, revoke_user_login_device
 from src.apps.auth.services.session_revocation_events import record_user_sessions_revoked
 from src.apps.user_manager.api._current_user import resolve_current_user
@@ -134,10 +134,11 @@ def getUserInfo(req):
     if error:
         return error
     uid = user.id
-    from src.apps.auth.service import get_permission_snapshot, get_permissions, get_primary_role
+    from src.apps.auth.service import get_permission_snapshot, get_permissions
     perms = get_permissions(uid) if uid else ()
     snapshot = get_permission_snapshot(uid) if uid else None
-    primary_group = get_primary_role(uid) if uid else None
+    two_factor = get_two_factor_state(user)
+    bound = bool(two_factor.get("bound"))
     groups = [
         {
             "id": m.group_id,
@@ -151,18 +152,17 @@ def getUserInfo(req):
         }
         for m in (snapshot.memberships if snapshot else ())
     ]
-    default_audit_publisher.write_access_log(user, req, "用户信息", "获取用户信息")
     return api_success(data={
         "id": user.id,
         "userName": user.userName,
         "realName": user.realName,
-        'enableOTP': user_has_two_factor(user),
-        'enable2FA': user_has_two_factor(user),
-        'twoFactorMethods': get_two_factor_state(user).get("methods", []),
+        'enableOTP': bound,
+        'enable2FA': bound,
+        'twoFactorMethods': two_factor.get("methods", []),
         "email": user.email,
         "phone": user.phone,
         "avatar": user.avatar,
-        "group": primary_group.name if primary_group else None,
+        "group": groups[0]["name"] if groups else None,
         "groups": groups,
         "groupIds": [g["id"] for g in groups],
         "isSuperuser": bool(snapshot.is_superuser) if snapshot else False,
@@ -375,7 +375,6 @@ def getAvatar(req):
     user, error = resolve_current_user(req)
     if error:
         return error
-    default_audit_publisher.write_access_log(user, req, "用户信息", "获取用户头像")
     if not user.avatar:
         return get_file_response('public/avatar.png')
     if _valid_stored_avatar_hash(user.avatar) and os.path.exists(os.path.join(avatar_save_path, user.avatar)):

@@ -179,10 +179,8 @@ def get_unread(request):
     Returns:
         包含未读消息数量的 API 响应。
     """
-    user = get_user_by_id(get_user_id_from_request(request))
-    default_audit_publisher.write_access_log(user, request, "站内信", "获取未读消息数量")
     return api_success(
-        data=NotificationService.get_unread_count(user_id=user.id),
+        data=NotificationService.get_unread_count(user_id=get_user_id_from_request(request)),
         message=i18n_text(MSG_SUCCESS, fallback="获取成功"),
     )
 

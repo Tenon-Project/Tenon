@@ -333,12 +333,12 @@ class FakeHostGateway:
             return CurrentUserProfile(
                 user_id=int(self.current_user.get("id") or 1),
                 username=str(self.current_user.get("username") or "tester"),
-                real_name=str(self.current_user.get("real_name") or ""),
-                email=str(self.current_user.get("email") or ""),
-                avatar=str(self.current_user.get("avatar") or ""),
+                real_name="" if request.identity_only else str(self.current_user.get("real_name") or ""),
+                email="" if request.identity_only else str(self.current_user.get("email") or ""),
+                avatar="" if request.identity_only else str(self.current_user.get("avatar") or ""),
                 role_id=(
                     None
-                    if self.current_user.get("role_id") is None
+                    if request.identity_only or self.current_user.get("role_id") is None
                     else int(self.current_user["role_id"])
                 ),
                 is_superuser=bool(self.current_user.get("is_superuser")),
@@ -393,11 +393,13 @@ class FakeHostGateway:
 
             if not isinstance(request, UserPermissionCheckRequest):
                 raise PluginValidationError("FakeHost 用户权限请求无效")
-            allowed = int(request.user_id) == int(self.current_user.get("id") or 0) and all(
-                permission in set(self.current_user.get("permissions") or ())
+            admin = self.current_user.get("is_superuser") is True
+            allowed = bool(request.permissions) and int(request.user_id) == int(self.current_user.get("id") or 0) and all(
+                type(permission) is str and bool(permission.strip())
+                and (admin or permission in set(self.current_user.get("permissions") or ()))
                 for permission in request.permissions
             )
-            return UserPermissionCheckResponse(allowed=allowed)
+            return UserPermissionCheckResponse(allowed=allowed, self_is_superuser=allowed and admin)
         if service == "smtp" and operation in {"send", "connection.test"}:
             from src.plugin_sdk.system.smtp import SmtpResult
 

@@ -93,6 +93,8 @@ class UserAccountStatusResponse:
 class CurrentUserProfileRequest:
     """读取由宿主身份上下文确定的当前用户资料，不接受插件提供的用户 ID。"""
 
+    identity_only: bool = False
+
 
 @dataclass(frozen=True)
 class CurrentUserProfile:
@@ -136,6 +138,7 @@ class UserPermissionCheckResponse:
     """权限检查结果：是否放行。"""
 
     allowed: bool
+    self_is_superuser: bool = False
 
 
 class UsersClient(FixedSystemClient):
@@ -228,9 +231,11 @@ class UsersClient(FixedSystemClient):
             users=tuple(UserDisplayName(int(item["user_id"]), str(item["display_name"])) for item in raw["users"])
         )
 
-    def get_current_profile(self) -> CurrentUserProfile:
+    def get_current_profile(self, *, identity_only: bool = False) -> CurrentUserProfile:
         """读取当前最终用户自己的资料，身份由宿主 invocation 固定。"""
-        raw = self._dispatch("users", "profile.read", CurrentUserProfileRequest())
+        if type(identity_only) is not bool:
+            raise TypeError("身份读取范围无效")
+        raw = self._dispatch("users", "profile.read", CurrentUserProfileRequest(identity_only))
         if isinstance(raw, CurrentUserProfile):
             return raw
         if not isinstance(raw, dict):
@@ -291,16 +296,21 @@ class UsersClient(FixedSystemClient):
         Raises:
             TypeError: 宿主返回的权限结果不符合契约时抛出。
         """
-        request = UserPermissionCheckRequest(
-            user_id=int(user_id),
-            permissions=tuple(str(item) for item in permissions),
-        )
+        if type(permissions) is not tuple or not permissions or any(
+            type(item) is not str or not item.strip() for item in permissions
+        ):
+            raise ValueError("权限码列表无效")
+        request = UserPermissionCheckRequest(user_id=_normalise_user_ids((user_id,))[0], permissions=permissions)
         raw = self._dispatch("users", "permissions.check", request)
         if isinstance(raw, UserPermissionCheckResponse):
             return raw
         if not isinstance(raw, dict):
             raise TypeError("宿主返回的权限结果不符合契约")
-        return UserPermissionCheckResponse(allowed=bool(raw.get("allowed")))
+        if type(raw.get("allowed")) is not bool or type(raw.get("self_is_superuser", False)) is not bool:
+            raise TypeError("宿主返回的权限结果不符合契约")
+        return UserPermissionCheckResponse(
+            allowed=raw["allowed"], self_is_superuser=raw.get("self_is_superuser", False),
+        )
 
 
 __all__ = [

@@ -9,7 +9,7 @@ from collections.abc import Mapping
 
 from django.db import transaction
 
-from .contracts import parse_runtime_host_capability
+from .contracts import RuntimeHostCapability, parse_runtime_host_capability
 from .models import (
     RuntimeHostStatus,
     RuntimeHost,
@@ -64,7 +64,6 @@ class RuntimeHostHeartbeatService:
         self._clock = clock
         self._liveness_seconds = liveness_seconds
 
-    @transaction.atomic
     def touch(self, value: Mapping[str, object]) -> dict[str, object]:
         """处理一次主机心跳：校验身份与证书后刷新存活时间，可选吸收能力报告。
 
@@ -83,11 +82,61 @@ class RuntimeHostHeartbeatService:
         now = self._now()
         if abs(payload["observed_at"] - int(now.timestamp())) > 30:
             raise ValueError("Runtime Host heartbeat timestamp is stale")
-        host = RuntimeHost.objects.select_for_update().filter(
-            pk=payload["host_id"]
+        refresh_interval = dt.timedelta(seconds=self._liveness_seconds // 3)
+        reserve = dt.timedelta(seconds=self._liveness_seconds) - refresh_interval
+        recent = RuntimeHost.objects.filter(
+            pk=payload["host_id"],
+            last_seen_at__gt=now - refresh_interval,
+            probe_expires_at__gt=now + reserve,
+            runtime_certificates__host_instance_id=payload["host_instance_id"],
+            runtime_certificates__fingerprint_sha256=payload["certificate_fingerprint_sha256"],
+            runtime_certificates__certificate_serial=payload["certificate_serial"],
+            runtime_certificates__state="active",
+            runtime_certificates__expires_at__gt=now,
         ).first()
-        if host is None:
-            raise ValueError("Runtime Host heartbeat identity is unknown")
+        if recent is not None and self._validate(recent, payload, now) is None:
+            return {"accepted": True}
+        with transaction.atomic():
+            host = RuntimeHost.objects.select_for_update().filter(pk=payload["host_id"]).first()
+            now = self._now()
+            if abs(payload["observed_at"] - int(now.timestamp())) > 30:
+                raise ValueError("Runtime Host heartbeat timestamp is stale")
+            if host is None:
+                raise ValueError("Runtime Host heartbeat identity is unknown")
+            if not RuntimeHostCertificate.objects.filter(
+                host=host,
+                host_instance_id=host.host_instance_id,
+                fingerprint_sha256=payload["certificate_fingerprint_sha256"],
+                certificate_serial=payload["certificate_serial"],
+                state="active",
+                expires_at__gt=now,
+            ).exists():
+                raise ValueError("Runtime Host heartbeat certificate is not active")
+            capability = self._validate(host, payload, now)
+            if capability is None and host.last_seen_at and host.probe_expires_at and (
+                host.last_seen_at > now - refresh_interval and host.probe_expires_at > now + reserve
+            ):
+                return {"accepted": True}
+            host.last_seen_at = now
+            host.probe_expires_at = now + dt.timedelta(seconds=self._liveness_seconds)
+            fields = ["last_seen_at", "probe_expires_at", "updated_at"]
+            if capability is not None:
+                prior = host.capabilities if isinstance(host.capabilities, dict) else {}
+                same_storage_epoch = (
+                    prior.get("storage_backend") == capability.storage_backend
+                    and prior.get("disk_quota_metric") == capability.disk_quota_metric
+                    and prior.get("disk_hard_quota") == capability.disk_hard_quota
+                    and prior.get("agent_digest") == capability.agent_digest
+                    and host.capability_verified_at is not None)
+                host.capabilities = capability.to_dict()
+                if not same_storage_epoch:
+                    host.capability_verified_at = dt.datetime.fromtimestamp(capability.reported_at, tz=dt.UTC)
+                fields += ["capabilities", "capability_verified_at"]
+            host.save(update_fields=fields)
+        return {"accepted": True}
+
+    @staticmethod
+    def _validate(host: RuntimeHost, payload: Mapping[str, object], now: dt.datetime) -> RuntimeHostCapability | None:
         if host.status not in {RuntimeHostStatus.READY, RuntimeHostStatus.DRAINING}:
             raise ValueError("Runtime Host status rejects heartbeat")
         expected = (
@@ -106,19 +155,6 @@ class RuntimeHostHeartbeatService:
         )
         if supplied != expected:
             raise ValueError("Runtime Host heartbeat identity differs")
-        certificate = RuntimeHostCertificate.objects.filter(
-            host=host,
-            host_instance_id=host.host_instance_id,
-            fingerprint_sha256=payload["certificate_fingerprint_sha256"],
-            certificate_serial=payload["certificate_serial"],
-            state="active",
-            expires_at__gt=now,
-        ).first()
-        if certificate is None:
-            raise ValueError("Runtime Host heartbeat certificate is not active")
-        host.last_seen_at = now
-        host.probe_expires_at = now + dt.timedelta(seconds=self._liveness_seconds)
-        fields = ["last_seen_at", "probe_expires_at", "updated_at"]
         if "capability" in payload:
             capability = parse_runtime_host_capability(payload["capability"])
             from .registry import _canonical_architecture
@@ -144,19 +180,8 @@ class RuntimeHostHeartbeatService:
                             and host.capabilities.get("challenge") != "panel_local_bootstrap_verified_v1" else None)
                 if type(previous) is int and previous > capability.reported_at:
                     raise ValueError("Runtime Host heartbeat capability report is superseded")
-                prior = host.capabilities if isinstance(host.capabilities, dict) else {}
-                same_storage_epoch = (capability.storage_backend is not None
-                    and prior.get("storage_backend") == capability.storage_backend
-                    and prior.get("disk_quota_metric") == capability.disk_quota_metric
-                    and prior.get("disk_hard_quota") == capability.disk_hard_quota
-                    and prior.get("agent_digest") == capability.agent_digest
-                    and host.capability_verified_at is not None)
-                host.capabilities = capability.to_dict()
-                if not same_storage_epoch:
-                    host.capability_verified_at = dt.datetime.fromtimestamp(capability.reported_at, tz=dt.UTC)
-                fields += ["capabilities", "capability_verified_at"]
-        host.save(update_fields=fields)
-        return {"accepted": True}
+                return capability
+        return None
 
     @staticmethod
     def _parse(value: Mapping[str, object]) -> dict[str, object]:

@@ -80,7 +80,7 @@ class AuditDelivery(models.Model):
     event_id = models.UUIDField(primary_key=True, editable=False)
     occurred_at = models.DateTimeField()
     record = models.JSONField(encoder=DjangoJSONEncoder)
-    next_attempt_at = models.DateTimeField(default=timezone.now, db_index=True)
+    next_attempt_at = models.DateTimeField(default=timezone.now)
     attempts = models.PositiveIntegerField(default=0)
 
     class Meta:

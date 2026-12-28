@@ -84,10 +84,7 @@ def get_user_by_id(uid) -> User | None:
     Returns:
         匹配的 User 实例；不存在时返回 None。
     """
-    if not uid_exists(uid):
-        Log.debug(f'User ID {uid} does not exist')
-        return None
-    return User.objects.get(id=uid)
+    return User.objects.filter(id=uid).first()
 
 async def aget_user_by_id(uid) -> User:
     """按主键异步查询用户实例。

@@ -26,15 +26,16 @@ from src.plugin_sdk.system.users import (
 )
 
 
-def _active_user(user_id: int, *, permission_versions=False, primary_role=False):
+def _active_user(user_id: int, *, permission_versions=False, primary_role=False, include_profile=True):
     """单次主库读取活跃账户、最小资料与可选权威权限版本，不跨操作缓存账户。"""
     from django.db.models import OuterRef, Q, Subquery
     from django.utils import timezone
     from src.apps.user_manager.models import User
 
-    queryset = User.objects.filter(id=user_id, disable=False).only(
-        "id", "disable", "userName", "realName", "avatar", "email",
-    )
+    fields = ("id", "disable", "userName")
+    if include_profile:
+        fields += ("realName", "avatar", "email")
+    queryset = User.objects.filter(id=user_id, disable=False).only(*fields)
     if permission_versions:
         from src.apps.auth.service import CACHE_STATE_KEY
         from src.apps.permission_manager.models import PermissionCacheState, UserPermissionRevision
@@ -88,6 +89,11 @@ def _principal_for_active_user(user):
     )
 
 
+def active_plugin_principal(user_id: int):
+    user = _active_user(user_id, permission_versions=True, include_profile=False)
+    return None if user is None else _principal_for_active_user(user)
+
+
 def _can_manage_users(user) -> bool:
     """按本次账户及权限快照执行原有 user.manage/超管 ACL。"""
     from src.apps.core.authz.service import default_authorization_service
@@ -131,8 +137,18 @@ def read_current_user_profile(
         ValueError: ``request`` 不是 ``CurrentUserProfileRequest`` 实例时抛出。
         PluginPermissionError: 最终用户身份缺失或不可用时抛出。
     """
-    if not isinstance(request, CurrentUserProfileRequest):
+    if type(request) is not CurrentUserProfileRequest or type(request.identity_only) is not bool:
         raise ValueError("当前用户资料请求无效")
+    if request.identity_only:
+        if identity.final_user_id is None:
+            raise PluginPermissionError("系统服务调用缺少最终用户身份")
+        principal = active_plugin_principal(identity.final_user_id)
+        if principal is None:
+            raise PluginPermissionError("最终用户不可用")
+        return CurrentUserProfile(
+            user_id=principal.user_id, username=principal.username, is_superuser=principal.is_superuser,
+            real_name="", email="", avatar="", role_id=None,
+        )
     user = _actor(identity, permission_versions=True, primary_role=True)
     principal = _principal_for_active_user(user)
     snapshot = principal.permission_snapshot
@@ -306,26 +322,47 @@ def check_user_permission(
     Raises:
         PluginPermissionError: 最终用户身份缺失或不可用时抛出。
     """
-    actor = _actor(identity, permission_versions=True)
-    target_user_id = int(request.user_id)
-    if target_user_id == actor.id:
-        target = actor
-    else:
-        if not _can_manage_users(actor):
-            return UserPermissionCheckResponse(allowed=False)
-        target = _active_user(target_user_id, permission_versions=True)
-    if target is None:
-        return UserPermissionCheckResponse(allowed=False)
-    if not request.permissions:
-        return UserPermissionCheckResponse(allowed=True)
     from src.apps.core.authz.service import default_authorization_service
 
-    principal = _principal_for_active_user(target)
+    if identity.final_user_id is None:
+        raise PluginPermissionError("系统服务调用缺少最终用户身份")
+    actor = active_plugin_principal(identity.final_user_id)
+    if actor is None:
+        raise PluginPermissionError("最终用户不可用")
+    if (type(request.user_id) is not int or request.user_id <= 0
+            or type(request.permissions) is not tuple or not request.permissions
+            or any(type(code) is not str or not code.strip() for code in request.permissions)):
+        return UserPermissionCheckResponse(allowed=False)
+    own = request.user_id == actor.user_id
+    principal = actor
+    if not own:
+        if not default_authorization_service.check_principal(actor, "user.manage").allowed:
+            return UserPermissionCheckResponse(allowed=False)
+        principal = active_plugin_principal(request.user_id)
+        if principal is None:
+            return UserPermissionCheckResponse(allowed=False)
+    allowed = all(
+        default_authorization_service.check_principal(principal, permission).allowed
+        for permission in request.permissions
+    )
     return UserPermissionCheckResponse(
-        allowed=all(
-            permission is None or default_authorization_service.check_principal(principal, permission).allowed
-            for permission in request.permissions
-        )
+        allowed=allowed,
+        self_is_superuser=allowed and own and principal.is_superuser,
+    )
+
+
+def _is_identity_check(identity, request, response):
+    return (
+        type(request) is CurrentUserProfileRequest and request.identity_only is True
+        and type(response) is CurrentUserProfile and response.user_id == identity.final_user_id
+        and response.real_name == response.email == response.avatar == "" and response.role_id is None
+    )
+
+
+def _is_self_permission_granted(identity, request, response):
+    return (
+        type(request) is UserPermissionCheckRequest and request.user_id == identity.final_user_id
+        and type(response) is UserPermissionCheckResponse and response.allowed is True
     )
 
 
@@ -337,6 +374,7 @@ USERS_PLUGIN_SERVICE = SystemServiceSpec(
             request_type=CurrentUserProfileRequest,
             response_type=CurrentUserProfile,
             handler=read_current_user_profile,
+            is_routine_read=_is_identity_check,
             effect="read",
             audit="sensitive_read",
         ),
@@ -377,6 +415,7 @@ USERS_PLUGIN_SERVICE = SystemServiceSpec(
             request_type=UserPermissionCheckRequest,
             response_type=UserPermissionCheckResponse,
             handler=check_user_permission,
+            is_routine_read=_is_self_permission_granted,
             effect="read",
             audit="sensitive_read",
         ),
