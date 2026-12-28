@@ -3999,18 +3999,23 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(result, [])
         self.manager.refresh_plugin_records.assert_called_once_with()
 
-    def test_plugin_detail_refreshes_manifest_once_per_window(self):
-        """详情窗口内清单刷新只执行一次。"""
+    def test_plugin_detail_does_not_scan_or_rewrite_manifests(self):
+        """首次与重复 GET 详情都只读当前持久状态；不触发全局清单同步。"""
         self.manager.refresh_plugin_records = MagicMock()
-        self.manager.get_plugin_info = MagicMock(return_value={'id': 'detail-plugin'})
-        self.manager._decorate_runtime_status = MagicMock(side_effect=lambda info, db_plugin=None: info)
+        self.manager.get_plugin_info = MagicMock(return_value=None)
+        self.create_plugin(
+            name='detail-plugin', status='disabled',
+            manifest={'id': 'detail-plugin', 'name': 'Detail', 'version': '1.0.0', 'dependencies': []},
+        )
 
         first = self.manager.get_plugin_detail_info('detail-plugin')
         second = self.manager.get_plugin_detail_info('detail-plugin')
 
         self.assertEqual(first['id'], 'detail-plugin')
         self.assertEqual(second['id'], 'detail-plugin')
-        self.manager.refresh_plugin_records.assert_called_once_with()
+        self.assertEqual(first['desired_status'], 'disabled')
+        self.assertEqual(second['desired_status'], 'disabled')
+        self.manager.refresh_plugin_records.assert_not_called()
 
     def test_get_all_plugin_info_multiple(self):
         """存在多个已加载插件时应全部返回。"""

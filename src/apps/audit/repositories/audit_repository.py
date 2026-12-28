@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from django.db import transaction
+
 from src.apps.audit.models import Audit, AuditExtension
 from src.apps.core.contracts.audit import AuditRecord
 
@@ -12,8 +14,11 @@ class AuditRepository:
     """封装操作审计表及扩展表的持久化写入。"""
 
     @staticmethod
+    @transaction.atomic
     def create_operation(record: AuditRecord) -> Audit:
-        """持久化一条操作审计记录及其可选扩展行。
+        """在同一事务内持久化操作审计记录及其可选扩展行。
+
+        基础审计与结构化扩展一起提交，避免额外的 WAL 同步及部分审计落库。
 
         Args:
             record: 描述操作事件的类型化 ``AuditRecord`` 对象。

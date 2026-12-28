@@ -363,7 +363,6 @@ class PluginManager:
                     cls._instance._runtime_errors = OrderedDict()
                     cls._instance._runtime_capabilities = OrderedDict()
                     cls._instance._node_bundle_service = None
-                    cls._instance._last_manifest_refresh = 0.0
         return cls._instance
 
     @classmethod
@@ -1969,14 +1968,11 @@ class PluginManager:
         return result
 
     def get_plugin_detail_info(self, plugin_id: str) -> Optional[Dict]:
-        """返回单个插件的详情信息（带 manifest 刷新节流）。"""
-        # 详情页会频繁打开，manifest 扫描按 60 秒节流，避免每次请求都遍历插件目录
-        import time as _time
-        now = _time.monotonic()
-        last = self._last_manifest_refresh
-        if now - last > 60:
-            self.refresh_plugin_records()
-            self._last_manifest_refresh = now
+        """只读返回单个插件的运行状态和已同步清单。
+
+        清单同步由启动、插件安装/启用/升级及显式列表刷新负责；详情轮询不应
+        扫描其他插件、写数据库或触发生命周期状态变化。运行时恢复仍由协调器处理。
+        """
         info = self.get_plugin_info(plugin_id)
         try:
             from src.apps.plugin.models import Plugin as PluginModel
