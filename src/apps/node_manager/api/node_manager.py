@@ -160,6 +160,9 @@ def _node_list_summary(result) -> dict:
 @api_permission(PERM_NODE_CREATE)
 def add_node(req):
     """添加节点"""
+    from rest_framework import serializers as drf_serializers
+
+    from src.apps.node_manager.serializers import validate_auth_restriction_values
     from src.apps.node_manager.services.node_installer.artifacts import list_available_agent_releases
     from src.apps.node_manager.services.node_installer.manual_guide import issue_node_deploy_ticket
     from src.apps.node_manager.services.node_lifecycle import NodeLifecycleService, CreateNodeCommand
@@ -167,12 +170,22 @@ def add_node(req):
     auth: dict = req_json.get('node_auth_restrictions', {}) or {}
     if not req_json.get('node_name') and not auth:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
-    auth_enable = auth.get('enable', False)
+    auth_enable = bool(auth.get('enable', False))
+    auth_method = auth.get('method')
+    auth_value = auth.get('value')
     if auth_enable:
-        if not auth.get('method'):
+        if not auth_method:
             return api_fail(message=i18n_text(MSG_NODE_AUTH_RESTRICTION_METHOD, fallback="认证限制类型未填写"))
-        if not auth.get('value'):
+        if not auth_value:
             return api_fail(message=i18n_text(MSG_NODE_AUTH_RESTRICTION_VALUE, fallback="认证限制值未填写"))
+        try:
+            auth_enable, auth_method, auth_value = validate_auth_restriction_values(
+                enable=True,
+                method=auth_method,
+                value=auth_value,
+            )
+        except drf_serializers.ValidationError as exc:
+            return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback=_format_validation_error(exc)))
     creator = get_user_by_id(get_user_id_from_request(req))
     try:
         result = NodeLifecycleService.create_node(
@@ -182,8 +195,8 @@ def add_node(req):
                 tags=req_json.get('node_tags', []),
                 group_id=req_json.get('node_group'),
                 auth_enable=auth_enable,
-                auth_method=auth.get('method'),
-                auth_value=auth.get('value'),
+                auth_method=auth_method,
+                auth_value=auth_value,
                 tls_client_cert_sha256=str(req_json.get('node_tls_client_cert_sha256') or '').lower(),
             ),
             creator=creator,

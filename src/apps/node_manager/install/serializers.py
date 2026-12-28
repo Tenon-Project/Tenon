@@ -339,6 +339,7 @@ class NodeManualGuideDataSerializer(PassthroughRepresentationMixin, serializers.
     available_targets = serializers.ListField(child=serializers.DictField(), required=False)
     commands = serializers.DictField(required=False)
     warnings = serializers.ListField(child=serializers.CharField(), required=False)
+    deploy_ticket = serializers.CharField(required=False, allow_blank=True)
 
 
 class NodeSafeConfigSchemaDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):

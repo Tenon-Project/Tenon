@@ -44,6 +44,7 @@ from src.apps.node_manager.services.node_installer.config_writer import render_c
 from src.apps.node_manager.services.node_installer.contracts import panel_ca_path
 from src.apps.node_manager.services.node_installer.manual_guide import (
     build_manual_deploy_guide,
+    issue_node_deploy_ticket,
     verify_node_deploy_ticket,
 )
 from src.apps.node_manager.services.node_installer.panel_trust import panel_trust_pem
@@ -1346,6 +1347,12 @@ class NodeInstallerService:
             install_dir=install_dir,
             target_version=target_version,
             python_version=python_version,
+        )
+        # OTP 路径首次鉴权通过后签发短期非破坏性票据，避免前端切平台/调预设时重复发送一次性验证码
+        guide["deploy_ticket"] = (
+            str(deploy_ticket).strip()
+            if ticket_valid
+            else issue_node_deploy_ticket(node_uuid=str(node.uuid), user_id=actor.id)
         )
         _audit(
             "node_manager.node.install.manual_guide",

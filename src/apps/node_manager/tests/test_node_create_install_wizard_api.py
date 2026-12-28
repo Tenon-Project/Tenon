@@ -796,3 +796,65 @@ class NodeWizardApiTests(BaseTestCase):
         self.assertTrue(valid_node.auth_restrictions_enable)
         self.assertEqual(valid_node.auth_restrictions_method, 2)
         self.assertEqual(valid_node.auth_restrictions_value, "10.0.0.9")
+
+    def test_add_node_rejects_malformed_auth_restriction_method_or_value(self) -> None:
+        """POST /api/nodes/ 启用认证限制时拒绝非法 method 或不合法 CIDR/IP/MAC 值。"""
+        self.auth_client()
+        for bad_auth in (
+            {"enable": True, "method": 99, "value": "10.0.0.1"},
+            {"enable": True, "method": 1, "value": "not-a-cidr"},
+            {"enable": True, "method": 2, "value": "not-an-ip"},
+            {"enable": True, "method": 3, "value": "ZZ:ZZ:ZZ:ZZ:ZZ:ZZ"},
+        ):
+            resp = self.client.post(
+                "/api/nodes/",
+                data=json.dumps({
+                    "node_name": "bad-single-auth-node",
+                    "node_auth_restrictions": bad_auth,
+                }),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json()["status"], 0, f"POST /api/nodes/ 应拒绝 {bad_auth!r}")
+
+        self.assertFalse(Node.objects.filter(name="bad-single-auth-node").exists())
+
+    def test_manual_guide_otp_issues_reusable_deploy_ticket_for_platform_switches(self) -> None:
+        """手动部署引导在 OTP 鉴权通过后返回短期 deploy_ticket，后续切平台无需重放一次性 OTP。"""
+        self.auth_client()
+        create_resp = self.client.post(
+            "/api/nodes/",
+            data=json.dumps({"node_name": "manual-ticket-refresh-node"}),
+            content_type="application/json",
+        )
+        self.assertEqual(create_resp.status_code, 200)
+        node_uuid = create_resp.json()["data"]["node_uuid"]
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=True) as mock_otp:
+            first_resp = self.client.post(
+                f"/api/nodes/{node_uuid}/install/manual-guide",
+                data=json.dumps({"target_os": "linux", "target_arch": "x86_64", "code": "654321"}),
+                content_type="application/json",
+            )
+            self.assertEqual(first_resp.status_code, 200)
+            self.assertEqual(first_resp.json()["status"], 1)
+            session_ticket = first_resp.json()["data"].get("deploy_ticket", "")
+            self.assertTrue(session_ticket)
+            self.assertEqual(mock_otp.call_count, 1)
+
+        # 后续切平台携带返回的 deploy_ticket，即使单次 OTP 已消费也不再要求重新验 OTP
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=False) as mock_otp_second:
+            second_resp = self.client.post(
+                f"/api/nodes/{node_uuid}/install/manual-guide",
+                data=json.dumps({
+                    "target_os": "windows",
+                    "target_arch": "x86_64",
+                    "deploy_ticket": session_ticket,
+                }),
+                content_type="application/json",
+            )
+            self.assertEqual(second_resp.status_code, 200)
+            self.assertEqual(second_resp.json()["status"], 1)
+            self.assertEqual(second_resp.json()["data"]["target_os"], "windows")
+            self.assertEqual(second_resp.json()["data"]["deploy_ticket"], session_ticket)
+            mock_otp_second.assert_not_called()
