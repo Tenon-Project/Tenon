@@ -29,6 +29,19 @@ class RepositoryRefError(ValueError):
 
 
 def _positive_int(value: object, field: str, *, maximum: int) -> int:
+    """校验整数在 1~maximum 范围内。
+
+    Args:
+        value: 待校验的原始值。
+        field: 用于错误提示的字段名。
+        maximum: 允许的最大值。
+
+    Returns:
+        合法的整数。
+
+    Raises:
+        RepositoryRefError: 值不是整数或超出范围。
+    """
     if isinstance(value, bool) or not isinstance(value, int):
         raise RepositoryRefError(f"{field} must be an integer")
     if not 1 <= value <= maximum:
@@ -37,7 +50,17 @@ def _positive_int(value: object, field: str, *, maximum: int) -> int:
 
 
 def page_number(value: object) -> int:
-    """归一化页码，缺省为第 1 页。"""
+    """归一化页码，缺省为第 1 页。
+
+    Args:
+        value: 待归一化的页码原始值，``None``/空串表示缺省。
+
+    Returns:
+        1~``MAX_PAGE`` 范围内的页码。
+
+    Raises:
+        RepositoryRefError: 值不是整数或超出范围。
+    """
     if value is None or value == "":
         return 1
     try:
@@ -48,7 +71,17 @@ def page_number(value: object) -> int:
 
 
 def page_size(value: object) -> int:
-    """归一化页大小，缺省 30，上限 50。"""
+    """归一化页大小，缺省 30，上限 50。
+
+    Args:
+        value: 待归一化的页大小原始值，``None``/空串表示缺省。
+
+    Returns:
+        1~``MAX_PAGE_SIZE`` 范围内的页大小。
+
+    Raises:
+        RepositoryRefError: 值不是整数或超出范围。
+    """
     if value is None or value == "":
         return DEFAULT_PAGE_SIZE
     try:
@@ -59,7 +92,17 @@ def page_size(value: object) -> int:
 
 
 def commit_sha(value: object) -> str:
-    """校验完整 commit SHA；短 SHA 与分支名一律拒绝。"""
+    """校验完整 commit SHA；短 SHA 与分支名一律拒绝。
+
+    Args:
+        value: 待校验的 commit SHA 原始值。
+
+    Returns:
+        小写规范化的完整 SHA（40 或 64 位十六进制）。
+
+    Raises:
+        RepositoryRefError: 值不是完整 commit SHA。
+    """
     text = str(value or "").strip().lower()
     if not _COMMIT_SHA.fullmatch(text):
         raise RepositoryRefError("commit must be a full commit SHA")
@@ -67,7 +110,19 @@ def commit_sha(value: object) -> str:
 
 
 def ref_name(value: object, *, default: str) -> str:
-    """校验分支或 tag 名；缺省回退到仓库默认分支。"""
+    """校验分支或 tag 名；缺省回退到仓库默认分支。
+
+    Args:
+        value: 待校验的引用名原始值，空值时使用 default。
+        default: 回退用的默认分支名。
+
+    Returns:
+        合法的引用名。
+
+    Raises:
+        RepositoryRefError: 引用名含 ``..``、以 ``.lock`` 结尾或
+            不符合字符集。
+    """
     text = str(value or "").strip()
     if not text:
         text = str(default or "").strip()
@@ -77,7 +132,18 @@ def ref_name(value: object, *, default: str) -> str:
 
 
 def archive_path(value: object) -> str:
-    """校验仓库内相对路径，拒绝绝对路径与任何 `..` 段。"""
+    """校验仓库内相对路径，拒绝绝对路径与任何 `..` 段。
+
+    Args:
+        value: 待校验的相对路径原始值，空值表示仓库根。
+
+    Returns:
+        合法的相对路径；空输入返回空串。
+
+    Raises:
+        RepositoryRefError: 路径超长、以 ``/`` 开头、含反斜杠或
+            空/``.``/``..`` 路径段。
+    """
     text = str(value or "").strip()
     if not text:
         return ""
@@ -90,17 +156,43 @@ def archive_path(value: object) -> str:
 
 
 def _content_path(path: str) -> str:
-    """把相对路径转成 Gitea contents API 的路径段。"""
+    """把相对路径转成 Gitea contents API 的路径段。
+
+    Args:
+        path: 仓库内相对路径，空串表示仓库根。
+
+    Returns:
+        逐段 URL 编码后的路径；空输入返回空串。
+    """
     return "/".join(_quote_segment(part) for part in path.split("/")) if path else ""
 
 
 def _quote_segment(segment: str) -> str:
+    """对单个路径段做百分号编码。
+
+    Args:
+        segment: 待编码的路径段。
+
+    Returns:
+        编码后的路径段。
+    """
     from urllib.parse import quote
 
     return quote(segment, safe="")
 
 
 def _branch_name(value: object) -> str:
+    """校验分支名。
+
+    Args:
+        value: 待校验的分支名原始值。
+
+    Returns:
+        去除首尾空白后的分支名。
+
+    Raises:
+        RepositoryRefError: 分支名为空或超过 255 字符。
+    """
     name = str(value or "").strip()
     if not name or len(name) > 255:
         raise RepositoryRefError("branch name is invalid")
@@ -108,7 +200,18 @@ def _branch_name(value: object) -> str:
 
 
 def _commit_entry(item: object) -> dict:
-    """从 Gitea 提交对象抽出面板需要的稳定字段。"""
+    """从 Gitea 提交对象抽出面板需要的稳定字段。
+
+    Args:
+        item: Gitea 提交对象映射。
+
+    Returns:
+        含 sha/subject/message/author_name/author_email/committed_at/
+        url 的稳定字段字典（各字段已截断到安全长度）。
+
+    Raises:
+        RepositoryRefError: 提交对象、commit 明细缺失或 sha 非法。
+    """
     if not isinstance(item, Mapping):
         raise RepositoryRefError("commit entry is invalid")
     commit = item.get("commit")
@@ -132,7 +235,17 @@ def _commit_entry(item: object) -> dict:
 
 
 def _tree_entry(item: object) -> dict:
-    """从 Gitea contents 条目抽出树节点字段。"""
+    """从 Gitea contents 条目抽出树节点字段。
+
+    Args:
+        item: Gitea contents 条目映射。
+
+    Returns:
+        含 name/path/kind/size_bytes 的树节点字典。
+
+    Raises:
+        RepositoryRefError: 条目缺失 name 或 path。
+    """
     if not isinstance(item, Mapping):
         raise RepositoryRefError("tree entry is invalid")
     kind = str(item.get("type") or "")
@@ -154,11 +267,29 @@ class RepositoryRefService:
     """按调用方绑定的只读仓库引用浏览。"""
 
     def __init__(self, *, client: GiteaClient, bindings):
+        """初始化服务依赖。
+
+        Args:
+            client: Gitea API 客户端。
+            bindings: 用户映射仓储，用于提交作者的账号关联。
+        """
         self._client = client
         self._bindings = bindings
 
     def branches(self, binding: Mapping[str, object], *, page: int = 1, limit: int = DEFAULT_PAGE_SIZE) -> dict:
-        """列出仓库分支；返回分页结果与默认分支。"""
+        """列出仓库分支；返回分页结果与默认分支。
+
+        Args:
+            binding: 仓库绑定映射，提供组织名与仓库名。
+            page: 页码。
+            limit: 页大小。
+
+        Returns:
+            含 list/page/limit/has_more/default_branch 的分页字典。
+
+        Raises:
+            RepositoryRefError: 分支列表响应非法或分支名非法。
+        """
         organization, repository = self._coordinates(binding)
         payload = self._client.request(
             "GET",
@@ -184,7 +315,24 @@ class RepositoryRefService:
         page: int = 1,
         limit: int = DEFAULT_PAGE_SIZE,
     ) -> dict:
-        """列出指定引用上的提交历史。"""
+        """列出指定引用上的提交历史。
+
+        提交作者仅在与本地用户映射（active 状态、用户名与 Gitea
+        用户 ID 双重匹配）一致时才关联 ``author_user_id``；系统账号
+        ``sm-scm-service`` 标记为 system。
+
+        Args:
+            binding: 仓库绑定映射。
+            ref: 分支/tag/SHA 引用名。
+            page: 页码。
+            limit: 页大小。
+
+        Returns:
+            含 list/page/limit/has_more/ref 的分页字典。
+
+        Raises:
+            RepositoryRefError: 提交列表响应非法或提交条目非法。
+        """
         organization, repository = self._coordinates(binding)
         payload = self._client.request(
             "GET",
@@ -197,7 +345,7 @@ class RepositoryRefService:
         mappings: dict[int, object] = {}
         for item in payload:
             entry = _commit_entry(item)
-            # Native account association is not inferred from the commit email or raw name.
+            # 不从提交邮箱或裸名字推断原生账号关联。
             account = item.get("author")
             if isinstance(account, Mapping):
                 remote_id = account.get("id")
@@ -234,7 +382,19 @@ class RepositoryRefService:
         commit: str,
         path: str = "",
     ) -> dict:
-        """列出某个提交下指定目录的内容；文件则返回空目录加自身条目。"""
+        """列出某个提交下指定目录的内容；文件则返回空目录加自身条目。
+
+        Args:
+            binding: 仓库绑定映射。
+            commit: 完整 commit SHA。
+            path: 目录相对路径，空串表示仓库根。
+
+        Returns:
+            含 commit/path/entries 的目录字典（目录优先排序）。
+
+        Raises:
+            RepositoryRefError: 目录响应非法或条目路径非法。
+        """
         organization, repository = self._coordinates(binding)
         suffix = _content_path(path)
         endpoint = f"/repos/{organization}/{repository}/contents"
@@ -255,7 +415,20 @@ class RepositoryRefService:
         }
 
     def tree_index_page(self, binding: Mapping[str, object], *, commit: str, page: int) -> dict:
-        """Return a bounded recursive Git tree page, never blob contents."""
+        """返回有界的递归 Git 树分页，绝不返回 blob 内容。
+
+        Args:
+            binding: 仓库绑定映射。
+            commit: 完整 commit SHA。
+            page: 索引页码（1~``INDEX_MAX_PAGE``）。
+
+        Returns:
+            含 commit/path/entries/page/truncated 的分页字典。
+
+        Raises:
+            RepositoryRefError: 页码越界、索引响应非法、条目路径或
+                size 非法。
+        """
         organization, repository = self._coordinates(binding)
         page = _positive_int(page, "page", maximum=INDEX_MAX_PAGE)
         payload = self._client.request(
@@ -288,7 +461,20 @@ class RepositoryRefService:
         return {"commit": commit, "path": "", "entries": entries, "page": page, "truncated": payload["truncated"]}
 
     def file(self, binding: Mapping[str, object], *, commit: str, path: str) -> dict:
-        """读取单个文件的只读内容；二进制与超限内容不返回正文。"""
+        """读取单个文件的只读内容；二进制与超限内容不返回正文。
+
+        Args:
+            binding: 仓库绑定映射。
+            commit: 完整 commit SHA。
+            path: 文件相对路径（必填）。
+
+        Returns:
+            含 path/size_bytes/encoding/content/kind/mode/editable
+            的文件字典；二进制或超限时 content 为空串。
+
+        Raises:
+            RepositoryRefError: path 为空或文件响应非法。
+        """
         if not path:
             raise RepositoryRefError("path is required")
         organization, repository = self._coordinates(binding)
@@ -324,7 +510,20 @@ class RepositoryRefService:
         }
 
     def _file_mode(self, organization: str, repository: str, commit: str, path: str) -> str:
-        # Traverse immutable Git tree entries; contents can hide symlink/gitlink semantics.
+        """沿路径逐段解析 Git 树条目，返回文件的 mode（不可读时为空串）。
+
+        遍历不可变的 Git 树条目；contents API 会隐藏 symlink/gitlink 语义。
+
+        Args:
+            organization: Gitea 组织名。
+            repository: Gitea 仓库名。
+            commit: 完整 commit SHA。
+            path: 文件相对路径。
+
+        Returns:
+            文件 mode（如 ``100644``）；路径任一段不可解析或中途
+            出现非目录条目时返回空串。
+        """
         sha = commit
         for index, part in enumerate(path.split('/')):
             entry = None
@@ -348,6 +547,17 @@ class RepositoryRefService:
         return ''
 
     def _coordinates(self, binding: Mapping[str, object]) -> tuple[str, str]:
+        """从绑定映射提取（组织名, 仓库名）坐标。
+
+        Args:
+            binding: 仓库绑定映射。
+
+        Returns:
+            组织名与仓库名的二元组。
+
+        Raises:
+            RepositoryRefError: 绑定缺少组织名或仓库名。
+        """
         organization = str(binding.get("organization_name") or "")
         repository = str(binding.get("repository_name") or "")
         if not organization or not repository:

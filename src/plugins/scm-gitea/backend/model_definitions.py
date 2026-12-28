@@ -1,3 +1,10 @@
+"""scm-gitea 插件的数据模型声明。
+
+以声明式字典描述插件全部数据库模型（用户/组织/团队映射、仓库绑定、
+期望成员关系、Webhook 投递、OAuth/PAT 凭据、SSO 票据与断言、Provider
+引导及各 outbox），供插件 SDK 建表与 hooks 注册使用。
+"""
+
 from __future__ import annotations
 
 

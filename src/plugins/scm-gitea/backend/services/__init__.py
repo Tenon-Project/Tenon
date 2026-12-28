@@ -1,1 +1,1 @@
-"""scm-gitea service modules."""
+"""scm-gitea 插件服务模块包。"""

@@ -1,3 +1,10 @@
+"""凭据控制平面。
+
+面向受信任调用插件的凭据签发与撤销入口：签发时校验仓库绑定归属、
+OAuth grant 有效性与 scope，换取 access token 并轮换 refresh token；
+撤销支持 outbox 异步与同步两条路径。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -20,6 +27,7 @@ _ALLOWED_SCOPES = frozenset({"read:repository", "write:repository"})
 _REFRESH_LOCK_TTL_SECONDS = 30
 _REFRESH_LOCK_WAIT_SECONDS = 5
 _REFRESH_LOCK_RETRY_SECONDS = 0.05
+# 签发与撤销请求的必填字段集合（未知字段一律拒绝）。
 _ISSUE_FIELDS = frozenset({
     "actor",
     "project_id",
@@ -39,10 +47,14 @@ _REVOKE_FIELDS = frozenset({
 
 
 class OAuthAuthorizationRequired(PermissionError):
+    """用户尚未完成（或已过期的）Gitea OAuth 授权时抛出。"""
+
     pass
 
 
 class CredentialControlPlane:
+    """凭据控制平面：凭据签发、refresh 轮换与撤销的统一入口。"""
+
     def __init__(
         self,
         *,
@@ -59,6 +71,26 @@ class CredentialControlPlane:
         audit: Callable[[int, str, str], object],
         access_ttl_seconds: int = 600,
     ) -> None:
+        """初始化控制平面并校验调用方与 TTL 配置。
+
+        Args:
+            caller_plugin_id: 调用插件标识，不得为 ``system`` 或 ``scm-gitea``。
+            store: 凭据/grant/仓库绑定存储仓储。
+            resolve_secret: 按引用解析 secret 的回调。
+            store_secret: 持久化 secret 的回调，返回引用。
+            delete_secret: 删除 secret 的回调。
+            exchange_refresh: 用 refresh token 换取新 token 的回调。
+            refresh_lock: 可选的分布式锁，用于串行化 refresh 轮换。
+            revoke_grant: 同步撤销回调（outbox 未启用时使用）。
+            enqueue_revocation: 异步撤销入队回调（outbox 模式）。
+            now: 当前时间提供函数，缺省返回 UTC 当前时间。
+            audit: 审计回调，签名为 (user_id, 动作, 详情)。
+            access_ttl_seconds: access token 存活秒数，必须为 600。
+
+        Raises:
+            PermissionError: 调用插件标识不可信。
+            ValueError: access TTL 不等于 600 秒平台基线。
+        """
         caller = str(caller_plugin_id or "").strip()
         if not _CALLER_RE.fullmatch(caller) or caller in {"system", "scm-gitea"}:
             raise PermissionError("trusted caller plugin is required")
@@ -78,6 +110,28 @@ class CredentialControlPlane:
         self._access_ttl_seconds = int(access_ttl_seconds)
 
     def issue(self, payload: object) -> dict[str, object]:
+        """签发一条共享 OAuth 凭据（access token + grant 记录）。
+
+        Args:
+            payload: 签发请求，须恰含 actor/project_id/workspace_id/
+                repository_ids/scope/fencing_epoch 六个字段。
+
+        Returns:
+            凭据信息字典，含 ``grant_id``、``username``、``password``
+            （access token 明文，仅此一次返回）、``grant_kind``、
+            ``scope``、``expires_at`` 与 ``residual_until``。
+
+        Raises:
+            ValueError: 请求字段非法、scope 不受支持、fencing_epoch
+                非法或仓库 ID 列表非法。
+            LookupError: 任一仓库绑定不可用或非 active。
+            PermissionError: 仓库归属其他调用插件/项目，OAuth grant
+                scope 不足或非法。
+            OAuthAuthorizationRequired: 用户未完成 OAuth 授权、
+                授权已过期或 refresh token 不可用。
+            RuntimeError: 轮换后的 refresh token 未持久化、
+                grant 未持久化或签发过程被并发占用。
+        """
         data = _strict_object(payload, _ISSUE_FIELDS)
         user_id = _actor(data.get("actor"), self._caller)
         project_id = _uuid(data.get("project_id"), "project_id")
@@ -185,6 +239,17 @@ class CredentialControlPlane:
 
     @contextmanager
     def _hold_refresh_lock(self, user_id: int) -> Iterator[None]:
+        """持有按用户维度的 refresh 轮换锁（未配置锁时直接放行）。
+
+        Args:
+            user_id: 用户主键，用于构造锁的 CacheKey。
+
+        Yields:
+            锁持有期间执行主体逻辑。
+
+        Raises:
+            RuntimeError: 在等待窗口内未能获得锁（签发并发冲突）。
+        """
         if self._refresh_lock is None:
             yield
             return
@@ -208,6 +273,24 @@ class CredentialControlPlane:
             self._refresh_lock.delete(key=key)
 
     def revoke(self, payload: object) -> dict[str, object]:
+        """撤销一条凭据 grant，支持 outbox 异步与同步两种路径。
+
+        Args:
+            payload: 撤销请求，须恰含 actor/project_id/workspace_id/
+                grant_id/fencing_epoch/reason 六个字段。
+
+        Returns:
+            撤销结果字典，含 ``grant_id``、``revoked``、``revoked_at``
+            与 ``residual_until``；grant 已撤销时幂等返回既有状态。
+
+        Raises:
+            ValueError: 请求字段非法、reason 非法、grant_kind 不支持
+                或隔离授权缺少 oauth_application_id。
+            LookupError: 凭据 grant 不可用。
+            PermissionError: grant 归属其他调用插件/项目/工作区，
+                或 fencing epoch 不一致。
+            RuntimeError: 撤销服务不可用（同步与 outbox 均未配置）。
+        """
         data = _strict_object(payload, _REVOKE_FIELDS)
         actor_user_id = _actor(data.get("actor"), self._caller)
         project_id = _uuid(data.get("project_id"), "project_id")
@@ -306,6 +389,18 @@ class CredentialControlPlane:
 
 
 def _strict_object(value: object, allowed: frozenset[str] | set[str]) -> dict:
+    """严格校验请求对象：拒绝未知字段并要求字段齐全。
+
+    Args:
+        value: 待校验的请求映射。
+        allowed: 允许的字段集合。
+
+    Returns:
+        转换为普通字典的请求对象。
+
+    Raises:
+        ValueError: 值不是映射、含未知字段或缺少必填字段。
+    """
     if not isinstance(value, Mapping):
         raise ValueError("payload must be an object")
     unknown = set(value) - set(allowed)
@@ -317,6 +412,19 @@ def _strict_object(value: object, allowed: frozenset[str] | set[str]) -> dict:
 
 
 def _actor(value: object, trusted_caller: str) -> int:
+    """校验并提取操作者身份。
+
+    Args:
+        value: actor 映射，字段须为 user_id（可附 caller_plugin_id）。
+        trusted_caller: 受信调用插件标识，用于比对声明的调用方。
+
+    Returns:
+        操作者用户主键（正整数）。
+
+    Raises:
+        ValueError: actor 不是映射、字段集合不符或 user_id 非法。
+        PermissionError: 声明的 caller_plugin_id 与受信调用方不一致。
+    """
     if not isinstance(value, Mapping):
         raise ValueError("actor must be an object")
     actor = dict(value)
@@ -332,6 +440,18 @@ def _actor(value: object, trusted_caller: str) -> int:
 
 
 def _uuid(value: object, field: str) -> str:
+    """校验并返回规范形式的 UUID 字符串。
+
+    Args:
+        value: 待校验的原始值。
+        field: 用于错误提示的字段名。
+
+    Returns:
+        规范形式的 UUID 字符串。
+
+    Raises:
+        ValueError: 值无法解析为 UUID 或未采用规范形式。
+    """
     try:
         normalized = str(uuid.UUID(str(value)))
     except (AttributeError, TypeError, ValueError) as exc:
@@ -342,6 +462,17 @@ def _uuid(value: object, field: str) -> str:
 
 
 def _repository_ids(value: object) -> list[str]:
+    """校验仓库 ID 列表：1~16 个规范 UUID 且不重复。
+
+    Args:
+        value: 待校验的仓库 ID 列表。
+
+    Returns:
+        规范化的仓库 UUID 字符串列表。
+
+    Raises:
+        ValueError: 列表长度越界、含非法 UUID 或存在重复项。
+    """
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise ValueError("repository_ids is invalid")
     result = [_uuid(item, "repository_ids item") for item in value]
@@ -351,6 +482,18 @@ def _repository_ids(value: object) -> list[str]:
 
 
 def _aware(value: object, field: str) -> datetime:
+    """解析时间值并转换为 UTC。
+
+    Args:
+        value: 待解析的时间原始值。
+        field: 用于错误提示的字段名。
+
+    Returns:
+        转换到 UTC 的 ``datetime``。
+
+    Raises:
+        ValueError: 值无法解析为时间。
+    """
     parsed = parse_datetime_value(value)
     if parsed is None:
         raise ValueError(f"{field} must be a datetime")
@@ -358,6 +501,19 @@ def _aware(value: object, field: str) -> datetime:
 
 
 def _token_response(value: object, *, expected_ttl: int) -> dict[str, object]:
+    """校验 OAuth token 响应并提取标准字段。
+
+    Args:
+        value: token 端点返回的映射。
+        expected_ttl: 平台基线要求的 expires_in 秒数。
+
+    Returns:
+        含 access_token/refresh_token/token_type/expires_in 的字典。
+
+    Raises:
+        ValueError: 响应不是映射、含未知字段、token 缺失、
+            token_type 非 bearer 或 expires_in 不等于期望值。
+    """
     allowed = {"access_token", "refresh_token", "token_type", "expires_in", "id_token"}
     if not isinstance(value, Mapping) or set(value) - allowed:
         raise ValueError("OAuth token response is invalid")

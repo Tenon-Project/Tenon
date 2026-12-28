@@ -1,3 +1,9 @@
+"""SCM Gitea 插件后端入口。
+
+本模块承载 ``scm-gitea`` 插件的宿主集成：注册后台 worker 任务、SCM
+Provider 能力路由，并装配仓库、成员、凭据、deploy key 与 SSO 各控制面。
+"""
+
 from __future__ import annotations
 
 import re
@@ -33,6 +39,7 @@ SERVICE_TOKEN_REPAIR_PURPOSE = "gitea_provider_service_token_repair"
 
 
 def _membership_sync_worker(payload=None):
+    """批量处理成员同步 Outbox 条目。"""
     if _plugin_instance is None:
         raise RuntimeError("scm-gitea plugin is not loaded")
     from .services.membership import MembershipService
@@ -78,8 +85,11 @@ def _membership_sync_worker(payload=None):
 def _credential_revocation_worker(payload=None):
     """处理凭据撤销 outbox 条目。
 
-    :param payload: 可选，含 batch_size（默认 20）。
-    :returns: 处理统计。
+    Args:
+        payload: 可选，含 batch_size（默认 20）。
+
+    Returns:
+        处理统计。
     """
     if _plugin_instance is None:
         raise RuntimeError("scm-gitea plugin is not loaded")
@@ -154,8 +164,11 @@ def _workspace_ssh_cleanup_worker(payload=None):
 def _deploy_key_worker(payload=None):
     """处理 deploy key 创建、撤销与到期回收条目。
 
-    :param payload: 可选，含 batch_size（默认 20）。
-    :returns: 处理统计。
+    Args:
+        payload: 可选，含 batch_size（默认 20）。
+
+    Returns:
+        处理统计。
     """
     if _plugin_instance is None:
         raise RuntimeError("scm-gitea plugin is not loaded")
@@ -195,8 +208,11 @@ def _deploy_key_worker(payload=None):
 def _pat_revocation_worker(payload=None):
     """处理 PAT 撤销 outbox 条目。
 
-    :param payload: 可选，含 batch_size（默认 20）。
-    :returns: 处理统计。
+    Args:
+        payload: 可选，含 batch_size（默认 20）。
+
+    Returns:
+        处理统计。
     """
     if _plugin_instance is None:
         raise RuntimeError("scm-gitea plugin is not loaded")
@@ -235,6 +251,7 @@ def _pat_revocation_worker(payload=None):
 
 
 def _sso_cleanup_worker(payload=None):
+    """清理过期 SSO 票据/断言与 OAuth PKCE 状态及其 SecretRef。"""
     import time
     from datetime import datetime, timezone
 
@@ -267,6 +284,7 @@ def _sso_cleanup_worker(payload=None):
 
 
 def _provider_bootstrap_worker(payload=None):
+    """处理 Provider 引导操作；未指定 operation_id 时批量对账。"""
     from datetime import datetime, timezone
 
     if _plugin_instance is None:
@@ -311,6 +329,8 @@ def _provider_bootstrap_worker(payload=None):
 
 
 class ScmGiteaPlugin(PluginService):
+    """SCM Gitea 插件服务：托管仓库、成员、凭据与 SSO 的宿主集成入口。"""
+
     plugin_id = "scm-gitea"
     plugin_name = "Gitea SCM Provider"
     version = "0.1.0"
@@ -318,6 +338,7 @@ class ScmGiteaPlugin(PluginService):
     description = "通过受控 Gitea API 管理代码仓库、成员权限、Webhook 和凭据。"
 
     def on_load(self):
+        """加载时注册 worker 任务与 SCM Provider 能力路由。"""
         global _plugin_instance
         _plugin_instance = self
         self.host_register_worker_handler(
@@ -451,16 +472,19 @@ class ScmGiteaPlugin(PluginService):
         Log.info("scm-gitea provider loaded")
 
     def on_disable(self):
+        """禁用时注销 Provider 路由并清空实例引用。"""
         global _plugin_instance
         self.host_unregister_scm_provider()
         _plugin_instance = None
 
     def on_unload(self):
+        """卸载时注销 Provider 路由并清空实例引用。"""
         global _plugin_instance
         self.host_unregister_scm_provider()
         _plugin_instance = None
 
     def build_client(self) -> GiteaClient:
+        """按设置构造携带服务 token 的 Gitea API 客户端。"""
         return GiteaClient(
             request=self.http_request,
             token_provider=self._service_token,
@@ -468,11 +492,13 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def _data_repository(self):
+        """构造绑定当前上下文的声明式数据仓储。"""
         from .repositories import ScmDataRepository
 
         return ScmDataRepository(self.context.data)
 
     def _service_secret_location(self) -> tuple[str, str]:
+        """读取服务 token 的 Secret 命名空间与键名（含默认值回退）。"""
         return (
             str(
                 self.get_setting(
@@ -491,6 +517,7 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def _latest_completed_bootstrap_operation(self) -> dict[str, object] | None:
+        """读取最近一次已完成的引导操作；异常或未完成时返回 None。"""
         try:
             operation = self._data_repository().latest_bootstrap_operation()
         except (KeyError, LookupError, RuntimeError, ValueError):
@@ -502,6 +529,7 @@ class ScmGiteaPlugin(PluginService):
         return operation
 
     def _clear_bootstrap_service_token_fallback(self, operation: dict[str, object]) -> None:
+        """清理引导操作遗留的临时 service token Secret 与状态行。"""
         secret_ref = str(operation.get("service_token_secret_ref") or "")
         if not secret_ref:
             return
@@ -524,11 +552,13 @@ class ScmGiteaPlugin(PluginService):
             Log.warning("scm-gitea bootstrap 临时 service token 已删除，但状态行清理失败")
 
     def _resolve_named_service_token(self) -> str:
+        """从宿主 Secret 存储解析命名 service token。"""
         namespace, key = self._service_secret_location()
         resolved = self.host_resolve_secret(namespace, key)
         return str(resolved.value or "")
 
     def _repair_service_token_from_bootstrap_fallback(self) -> str:
+        """命名 Secret 缺失时，从引导操作的回退副本修复 service token。"""
         operation = self._latest_completed_bootstrap_operation()
         if operation is None:
             return ""
@@ -561,6 +591,7 @@ class ScmGiteaPlugin(PluginService):
         return token
 
     def _service_token(self) -> str:
+        """客户端 token 提供者：Provider 未就绪返回空串，否则解析或修复 token。"""
         try:
             if not self._data_repository().provider_ready():
                 return ""
@@ -578,9 +609,11 @@ class ScmGiteaPlugin(PluginService):
         return self._repair_service_token_from_bootstrap_fallback()
 
     def _provider_bootstrap_control_plane(self):
+        """装配 Provider 引导控制面（含 worker 派发闭包）。"""
         from .services.bootstrap import ProviderBootstrapControlPlane
 
         def dispatch(payload):
+            """把引导任务派发到宿主 default 队列。"""
             return self.host_enqueue_task(
                 "default",
                 "scm_gitea.provider_bootstrap",
@@ -605,6 +638,7 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def _plugin_secret_parts(self, secret_ref: str) -> tuple[str, str]:
+        """解析 plugin-secret:// 引用为（命名空间, 键）二元组。"""
         from urllib.parse import unquote, urlsplit
 
         parsed = urlsplit(str(secret_ref or ""))
@@ -614,15 +648,18 @@ class ScmGiteaPlugin(PluginService):
         return parts[0], parts[1]
 
     def _resolve_plugin_secret_ref(self, secret_ref: str) -> str:
+        """解析 plugin SecretRef 的明文值。"""
         namespace, key = self._plugin_secret_parts(secret_ref)
         resolved = self.host_resolve_secret(namespace, key)
         return str(resolved.value or "")
 
     def _delete_plugin_secret_ref(self, secret_ref: str):
+        """删除 plugin SecretRef 对应的宿主 Secret。"""
         namespace, key = self._plugin_secret_parts(secret_ref)
         return self.host_delete_secret(namespace, key)
 
     def _provider_bootstrap_worker_service(self):
+        """装配 Provider 引导 worker 服务（Basic/Token 客户端工厂与 Secret 适配）。"""
         from .client import GiteaClient
         from .services.bootstrap import GiteaBasicClient, ProviderBootstrapWorker
 
@@ -654,6 +691,7 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def api_provider_bootstrap(self, request):
+        """Provider 引导 API：GET 查询状态，POST 发起引导（需显式确认）。"""
         normalized = load_request(request)
         try:
             user_id = int(normalized.user_id or 0)
@@ -732,6 +770,7 @@ class ScmGiteaPlugin(PluginService):
         return response
 
     def _repository_webhook_receiver(self):
+        """构造仓库 Webhook 接收器。"""
         from .services.webhook import RepositoryWebhookReceiver
 
         return RepositoryWebhookReceiver(
@@ -750,6 +789,7 @@ class ScmGiteaPlugin(PluginService):
         return True
 
     def api_repository_webhook(self, request):
+        """仓库 Webhook 接收 API：复用前置验签结果或自行验签后落库。"""
         from .repositories import DeliveryConflictError
         from .services.webhook import (
             VerifiedRepositoryWebhook,
@@ -796,6 +836,7 @@ class ScmGiteaPlugin(PluginService):
         return api_success(data=result)
 
     def _repository_control_plane(self, caller_plugin_id: str, *, training_managed: bool = False):
+        """装配仓库控制面（身份、团队、引用、Webhook 与审计）。"""
         from .services.identity import IdentityService
         from .services.membership import TeamService
         from .services.repository import RepositoryService
@@ -842,6 +883,7 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def _deploy_key_control_plane(self, caller_plugin_id: str, *, training_snapshot: bool = False):
+        """装配 deploy key 控制面。"""
         from .services.deploy_key import DeployKeyService
         from .services.deploy_key_control_plane import DeployKeyControlPlane
 
@@ -864,9 +906,10 @@ class ScmGiteaPlugin(PluginService):
     def _enqueue_deploy_key_operation(self, **kwargs) -> None:
         """入队 deploy key 创建/撤销操作到 outbox。
 
-        :param kwargs: owner_plugin_id/project_id/code_repository_id/
-            gitea_repository_id/organization_name/repository_name/title/
-            public_key/read_only/idempotency_key。
+        Args:
+            kwargs: owner_plugin_id/project_id/code_repository_id/
+                gitea_repository_id/organization_name/repository_name/title/
+                public_key/read_only/idempotency_key。
         """
         from datetime import datetime, timezone
 
@@ -919,6 +962,7 @@ class ScmGiteaPlugin(PluginService):
             raise PluginValidationError("仓库开通失败，请检查代码平台配置和权限") from None
 
     def plugin_membership_change(self, payload, *, caller_plugin_id: str, training_managed: bool = False):
+        """成员变更入口：校验后写期望成员关系并入队同步任务。"""
         from .services.identity import IdentityService
         from .services.membership_control_plane import MembershipControlPlane
         from .services.membership_outbox import MembershipOutboxService
@@ -945,10 +989,12 @@ class ScmGiteaPlugin(PluginService):
         ).change(payload)
 
     def plugin_membership_progress(self, payload, *, caller_plugin_id: str, training_managed: bool = False):
+        """成员同步进度查询入口。"""
         from .services.membership_control_plane import membership_progress
         return membership_progress(caller_plugin_id=caller_plugin_id, store=self._data_repository(), payload=payload, training_managed=training_managed)
 
     def plugin_repository_capabilities(self, payload, *, caller_plugin_id: str):
+        """查询项目 SCM 能力可用性（校验调用方、项目范围与服务凭据）。"""
         from .services.repository_control_plane import _object, _uuid, _project_scope, _CALLER
         from .services.public_endpoint import GiteaPublicEndpoint
         from datetime import datetime, timezone
@@ -994,10 +1040,12 @@ class ScmGiteaPlugin(PluginService):
         return project_directory(caller_plugin_id=caller_plugin_id, store=self._data_repository(), payload=payload)
 
     def plugin_membership_directory(self, payload, *, caller_plugin_id: str, training_managed: bool = False):
+        """成员目录查询入口。"""
         from .services.membership_control_plane import membership_directory
         return membership_directory(caller_plugin_id=caller_plugin_id, store=self._data_repository(), payload=payload, training_managed=training_managed)
 
     def plugin_project_web_entry(self, payload, *, caller_plugin_id: str):
+        """解析项目 Gitea Web 入口地址。"""
         from .services.project_entry import ProjectWebEntryService
 
         return ProjectWebEntryService(
@@ -1013,12 +1061,15 @@ class ScmGiteaPlugin(PluginService):
         ).resolve(payload)
 
     def plugin_repository_get(self, payload, *, caller_plugin_id: str):
+        """查询单个仓库详情。"""
         return self._repository_control_plane(caller_plugin_id).get(payload)
 
     def plugin_repository_list(self, payload, *, caller_plugin_id: str):
+        """分页列出项目仓库。"""
         return self._repository_control_plane(caller_plugin_id).list(payload)
 
     def plugin_repository_archive(self, payload, *, caller_plugin_id: str):
+        """归档或恢复仓库。"""
         return self._repository_control_plane(caller_plugin_id).archive(payload)
 
     def plugin_repository_branches(self, payload, *, caller_plugin_id: str):
@@ -1038,12 +1089,15 @@ class ScmGiteaPlugin(PluginService):
         return self._repository_control_plane(caller_plugin_id).file(payload)
 
     def plugin_deploy_key_ensure(self, payload, *, caller_plugin_id: str):
+        """确保 deploy key 存在（幂等创建）。"""
         return self._deploy_key_control_plane(caller_plugin_id).ensure(payload)
 
     def plugin_deploy_key_status(self, payload, *, caller_plugin_id: str):
+        """查询 deploy key 状态。"""
         return self._deploy_key_control_plane(caller_plugin_id).status(payload)
 
     def plugin_deploy_key_revoke(self, payload, *, caller_plugin_id: str):
+        """撤销 deploy key。"""
         return self._deploy_key_control_plane(caller_plugin_id).revoke(payload)
 
     def _workspace_ssh_session_service(self, *, create_secret: bool):
@@ -1104,6 +1158,7 @@ class ScmGiteaPlugin(PluginService):
         return {**result, "ssh_known_hosts": known_hosts}
 
     def plugin_git_author_identity(self, payload, *, caller_plugin_id):
+        """为可信 Training Core 提供当前用户的 Git 作者身份。"""
         from src.plugin_sdk.runtime import get_actor_user_id
         from .services.identity import IdentityService
 
@@ -1120,6 +1175,7 @@ class ScmGiteaPlugin(PluginService):
         return IdentityService(client=self.build_client(), store=self._data_repository()).git_author_identity(user_id)
 
     def plugin_user_ssh_key(self,payload,*,caller_plugin_id,operation):
+        """用户持久 SSH 公钥的确保/撤销/状态查询（仅限可信 Training Core）。"""
         from src.plugin_sdk.runtime import get_actor_user_id
         from .services.user_ssh_keys import PersistentUserSshKeys
         from .services.identity import IdentityService
@@ -1149,6 +1205,7 @@ class ScmGiteaPlugin(PluginService):
         return result
 
     def plugin_editor_ssh_issue(self, payload, *, caller_plugin_id: str):
+        """为代码编辑器签发一次性写权限 SSH 公钥。"""
         from src.plugin_sdk.runtime import get_actor_user_id, get_invocation_project_ids
         from .services.deploy_key_control_plane import _known_hosts
         from .services.identity import IdentityService
@@ -1180,6 +1237,7 @@ class ScmGiteaPlugin(PluginService):
                 "author": identity["name"], "email": identity["email"]}
 
     def plugin_editor_ssh_revoke(self, payload, *, caller_plugin_id: str):
+        """撤销代码编辑器的会话 SSH 公钥。"""
         from src.plugin_sdk.runtime import get_actor_user_id
         if caller_plugin_id != "training-core" or type(payload) is not dict or set(payload) != {"actor", "key_id", "title"}:
             raise PermissionError("trusted code editor required")
@@ -1195,11 +1253,13 @@ class ScmGiteaPlugin(PluginService):
         return {"revoked": True}
 
     def plugin_training_git_access(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
+        """Training Core Git 访问前复验用户仓库权限。"""
         if caller_plugin_id!="training-core":
             raise PermissionError("trusted Training Core Git caller required")
         return self._plugin_git_user_access(payload,caller_plugin_id=caller_plugin_id)
 
     def plugin_workspace_user_access(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
+        """Workspace Git 访问前复验用户仓库权限。"""
         if caller_plugin_id!="training-workspace":
             raise PermissionError("trusted workspace Git caller required")
         return self._plugin_git_user_access(payload,caller_plugin_id=caller_plugin_id)
@@ -1317,9 +1377,11 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def plugin_credential_revoke(self, payload, *, caller_plugin_id: str):
+        """撤销凭据授权。"""
         return self._credential_control_plane(caller_plugin_id).revoke(payload)
 
     def _credential_control_plane(self, caller_plugin_id: str):
+        """装配凭据控制面（Secret 解析/存储/删除与刷新锁适配）。"""
         from urllib.parse import unquote, urlsplit
 
         from .services.credential import CredentialService
@@ -1328,6 +1390,7 @@ class ScmGiteaPlugin(PluginService):
         store = self._data_repository()
 
         def secret_parts(secret_ref: str) -> tuple[str, str]:
+            """解析 OAuth SecretRef 为（命名空间, 键）。"""
             parsed = urlsplit(str(secret_ref or ""))
             parts = tuple(unquote(part) for part in parsed.path.split("/") if part)
             if parsed.scheme != "plugin-secret" or parsed.netloc != self.plugin_id or len(parts) != 2:
@@ -1335,11 +1398,13 @@ class ScmGiteaPlugin(PluginService):
             return parts[0], parts[1]
 
         def resolve_secret(secret_ref: str) -> str:
+            """解析 OAuth SecretRef 的明文值。"""
             namespace, key = secret_parts(secret_ref)
             resolved = self.host_resolve_secret(namespace, key)
             return str(resolved.value or "")
 
         def store_secret(key: str, value: str) -> str:
+            """存储 OAuth refresh Secret 并返回引用。"""
             result = self.host_store_secret(
                 "oauth-refresh",
                 key,
@@ -1351,6 +1416,7 @@ class ScmGiteaPlugin(PluginService):
             return str(result.secret_ref or "")
 
         def delete_secret(secret_ref: str):
+            """删除 OAuth SecretRef 对应的宿主 Secret。"""
             namespace, key = secret_parts(secret_ref)
             return self.host_delete_secret(namespace, key)
 
@@ -1378,8 +1444,9 @@ class ScmGiteaPlugin(PluginService):
     def _enqueue_credential_revocation(self, **kwargs) -> None:
         """入队凭据撤销任务到 outbox 并立即触发 worker。
 
-        :param kwargs: grant_id/owner_plugin_id/project_id/workspace_id/
-            grant_kind/oauth_application_id/expires_at/reason/now。
+        Args:
+            kwargs: grant_id/owner_plugin_id/project_id/workspace_id/
+                grant_kind/oauth_application_id/expires_at/reason/now。
         """
         from .services.credential_outbox import CredentialRevocationOutboxService
 
@@ -1393,6 +1460,7 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def _exchange_oauth_refresh(self, refresh_token: str, scope: str) -> dict[str, object]:
+        """用 refresh token 向 Gitea 换取新的访问令牌。"""
         client_id = str(self.get_setting("oauth_client_id", "") or "").strip()
         namespace = str(self.get_setting("oauth_client_secret_namespace", "oauth") or "oauth")
         key = str(self.get_setting("oauth_client_secret_key", "shared-client-secret") or "")
@@ -1426,12 +1494,14 @@ class ScmGiteaPlugin(PluginService):
         return payload
 
     def _oauth_callback_url(self) -> str:
+        """读取 OAuth 回调地址设置。"""
         return str(self.get_setting(
             "oauth_callback_url",
             "https://panel.example.com/api/plugins/scm-gitea/oauth/callback",
         ) or "")
 
     def _oauth_secret_parts(self, secret_ref: str) -> tuple[str, str]:
+        """解析 OAuth SecretRef 为（命名空间, 键）二元组。"""
         from urllib.parse import unquote, urlsplit
 
         parsed = urlsplit(str(secret_ref or ""))
@@ -1442,30 +1512,36 @@ class ScmGiteaPlugin(PluginService):
 
     @staticmethod
     def _secret_reference(result: object) -> str:
+        """从宿主存储结果中提取 secret_ref 字符串。"""
         if isinstance(result, dict):
             return str(result.get("secret_ref") or "")
         return str(result.secret_ref or "")
 
     def _resolve_oauth_secret_ref(self, secret_ref: str) -> str:
+        """解析 OAuth SecretRef 的明文值。"""
         namespace, key = self._oauth_secret_parts(secret_ref)
         resolved = self.host_resolve_secret(namespace, key)
         return str(resolved.value or "")
 
     def _delete_oauth_secret_ref(self, secret_ref: str):
+        """删除 OAuth SecretRef 对应的宿主 Secret。"""
         namespace, key = self._oauth_secret_parts(secret_ref)
         return self.host_delete_secret(namespace, key)
 
     def _shared_oauth_application_service(self):
+        """装配共享 OAuth 应用服务（客户端 ID/Secret 托管）。"""
         from .services.oauth import SharedOAuthApplicationService
 
         namespace = str(self.get_setting("oauth_client_secret_namespace", "oauth") or "oauth")
         key = str(self.get_setting("oauth_client_secret_key", "shared-client-secret") or "")
 
         def resolve_client_secret() -> str:
+            """解析共享客户端 Secret。"""
             resolved = self.host_resolve_secret(namespace, key)
             return str(resolved.value or "")
 
         def store_client_secret(value: str) -> str:
+            """存储共享客户端 Secret 并返回引用。"""
             result = self.host_store_secret(
                 namespace,
                 key,
@@ -1484,10 +1560,12 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def _oauth_authorization_service(self, *, project_id: object | None = None):
+        """装配 OAuth 授权服务（PKCE、回调与 Secret 适配）。"""
         from .services.oauth import OAuthAuthorizationService
         from .services.public_endpoint import GiteaPublicEndpoint
 
         def store_secret(namespace: str, key: str, value: str, purpose: str) -> str:
+            """按用途存储 OAuth 相关 Secret 并返回引用。"""
             result = self.host_store_secret(
                 namespace,
                 key,
@@ -1525,6 +1603,7 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def _exchange_oauth_code(self, payload: object) -> dict[str, object]:
+        """用授权码向 Gitea 换取访问令牌（校验客户端配置一致）。"""
         required = {
             "grant_type", "client_id", "redirect_uri", "code", "code_verifier",
         }
@@ -1563,6 +1642,7 @@ class ScmGiteaPlugin(PluginService):
         return result
 
     def api_initialize_oauth_application(self, request):
+        """初始化共享 OAuth 应用（需显式确认）。"""
         normalized = load_request(request)
         try:
             user_id = int(normalized.user_id or 0)
@@ -1601,6 +1681,7 @@ class ScmGiteaPlugin(PluginService):
         return api_success(data=result)
 
     def api_begin_oauth_authorization(self, request):
+        """开始 OAuth 授权：生成 PKCE 状态与授权跳转地址。"""
         normalized = load_request(request)
         try:
             user_id = int(normalized.user_id or 0)
@@ -1639,6 +1720,7 @@ class ScmGiteaPlugin(PluginService):
         return response
 
     def api_complete_oauth_authorization(self, request):
+        """完成 OAuth 授权回调：兑换令牌并落库用户授权。"""
         normalized = load_request(request)
         query = normalized.query_dict()
         allowed = {"state", "code", "error", "error_description"}
@@ -1674,6 +1756,7 @@ class ScmGiteaPlugin(PluginService):
         return response
 
     def _sso_service(self):
+        """装配 Gitea SSO 服务（票据签名密钥来自宿主 Secret）。"""
         from .services.sso import GiteaSsoService
 
         namespace = str(self.get_setting("sso_secret_namespace", "sso") or "sso")
@@ -1685,6 +1768,7 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def handle_user_sessions_revoked(self, event):
+        """处理用户会话吊销事件：撤销其 SSO 断言。"""
         from .services.session_revocation import UserSessionsRevokedEvent
 
         revoked = UserSessionsRevokedEvent.parse(event)
@@ -1700,6 +1784,7 @@ class ScmGiteaPlugin(PluginService):
         }
 
     def api_issue_sso_ticket(self, request):
+        """为当前用户签发 Gitea SSO 票据与提交地址。"""
         from .serializers import stable_user_email, stable_user_name
         from .services.public_endpoint import GiteaPublicEndpoint
         from .services.sso import TICKET_TTL_SECONDS
@@ -1733,9 +1818,8 @@ class ScmGiteaPlugin(PluginService):
             public_path = endpoint.path_for(project_id)
             next_path = str(payload.get("next_path") or "/")
             if endpoint.url_style == "base_path":
-                # The Nginx auth fallback passes the original public Gitea
-                # path through the launcher.  It is already scoped to this
-                # configured mount and must not receive the base prefix twice.
+                # Nginx 认证回退把原始 Gitea 公网路径透传给启动器；
+                # 该路径已限定在本次配置的挂载点内，不能再叠加 base 前缀。
                 if not (next_path == public_path or next_path.startswith(f"{public_path}/")):
                     next_path = (
                         f"{public_path}/{next_path.lstrip('/')}"
@@ -1764,6 +1848,7 @@ class ScmGiteaPlugin(PluginService):
         })
 
     def api_rotate_sso_secret(self, request):
+        """轮换 SSO 票据签名密钥（需显式确认；旧会话随之失效）。"""
         import secrets
 
         normalized = load_request(request)
@@ -1796,6 +1881,7 @@ class ScmGiteaPlugin(PluginService):
         return api_success(data={"configured": True, "active_sessions_invalidated": True})
 
     def api_exchange_sso_ticket(self, request):
+        """Gitea 侧用票据兑换 SSO 断言并写入 Host Cookie。"""
         normalized = load_request(request)
         if normalized.method != "POST" or not self._valid_sso_host(normalized.headers):
             return empty_response(status=400)
@@ -1819,6 +1905,7 @@ class ScmGiteaPlugin(PluginService):
         )
 
     def api_authenticate_gitea_ui(self, request):
+        """Gitea UI 反向认证：校验 SSO Cookie 并返回 WEBAUTH 头。"""
         from http.cookies import CookieError, SimpleCookie
 
         normalized = load_request(request)
@@ -1843,6 +1930,7 @@ class ScmGiteaPlugin(PluginService):
         })
 
     def api_logout_gitea_ui(self, request):
+        """Gitea UI 登出：吊销 Cookie 对应的 SSO 会话。"""
         from http.cookies import CookieError, SimpleCookie
 
         normalized = load_request(request)
@@ -1858,6 +1946,7 @@ class ScmGiteaPlugin(PluginService):
         return empty_response(status=204)
 
     def _valid_sso_host(self, headers) -> bool:
+        """校验请求 Host 与配置的公网地址一致。"""
         from urllib.parse import urlsplit
 
         expected = urlsplit(str(self.get_setting("public_url", "") or "")).netloc.lower()
@@ -1865,6 +1954,7 @@ class ScmGiteaPlugin(PluginService):
         return bool(expected and actual == expected)
 
     def _valid_sso_origin(self, origin) -> bool:
+        """校验 Origin 与面板公网地址的规范源一致。"""
         from urllib.parse import urlsplit
         from .services.external_url import normalized_origin, require_public_url_scheme
 
@@ -1888,6 +1978,7 @@ class ScmGiteaPlugin(PluginService):
 
     @staticmethod
     def _expired_sso_cookie_response():
+        """返回清除 SSO Cookie 的 401 响应。"""
         return empty_response(status=401, headers={
             "Set-Cookie": "__Host-sm-gitea-sso=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax",
         })

@@ -1,3 +1,9 @@
+"""用户会话撤销事件的解析与校验。
+
+订阅宿主发布的 ``identity.user_sessions_revoked`` 事件，严格校验事件
+负载后供插件清理该用户在 Gitea 侧派生的 SSO 会话。
+"""
+
 from __future__ import annotations
 
 import uuid
@@ -20,6 +26,15 @@ PAYLOAD_FIELDS = frozenset(
 
 @dataclass(frozen=True)
 class UserSessionsRevokedEvent:
+    """用户会话撤销事件的类型化表示。
+
+    Attributes:
+        event_id: 事件唯一标识（规范化 UUID 字符串）。
+        user_id: 被撤销会话的 Panel 用户主键。
+        reason: 撤销原因，取值见 ``ALLOWED_REASONS``。
+        occurred_at: 事件发生时间（UTC）。
+    """
+
     event_id: str
     user_id: int
     reason: str
@@ -27,6 +42,20 @@ class UserSessionsRevokedEvent:
 
     @classmethod
     def parse(cls, event: PluginEvent) -> "UserSessionsRevokedEvent":
+        """从插件事件总线事件严格解析会话撤销事件。
+
+        Args:
+            event: 待解析的 ``PluginEvent``，事件名与来源必须匹配。
+
+        Returns:
+            校验通过的 ``UserSessionsRevokedEvent`` 实例。
+
+        Raises:
+            TypeError: event 不是 ``PluginEvent`` 实例。
+            ValueError: 事件名、负载字段集合、schema 版本、event_id、
+                user_id、reason 或 occurred_at 不合法。
+            PermissionError: 事件来源插件不是 ``system``。
+        """
         if not isinstance(event, PluginEvent):
             raise TypeError("session revocation event must be PluginEvent")
         if event.name != EVENT_NAME:
@@ -55,6 +84,17 @@ class UserSessionsRevokedEvent:
 
 
 def _canonical_uuid(value: object) -> str:
+    """校验并返回规范形式的 UUID 字符串。
+
+    Args:
+        value: 待校验的 event_id 原始值。
+
+    Returns:
+        与输入完全一致且可被 ``uuid.UUID`` 规范表示的字符串。
+
+    Raises:
+        ValueError: 值不是字符串、无法解析为 UUID 或规范形式与原文不一致。
+    """
     if type(value) is not str:
         raise ValueError("session revocation event_id is invalid")
     text = value
@@ -68,12 +108,35 @@ def _canonical_uuid(value: object) -> str:
 
 
 def _positive_user_id(value: object) -> int:
+    """校验并返回正整数用户 ID。
+
+    Args:
+        value: 待校验的 user_id 原始值。
+
+    Returns:
+        大于 0 的整数用户 ID。
+
+    Raises:
+        ValueError: 值不是整数或非正数。
+    """
     if type(value) is not int or value <= 0:
         raise ValueError("session revocation user_id is invalid")
     return value
 
 
 def _utc_datetime(value: object) -> datetime:
+    """解析严格的 UTC ISO 8601 时间字符串（以 ``Z`` 结尾）。
+
+    Args:
+        value: 待解析的时间字符串。
+
+    Returns:
+        带 UTC 时区的 ``datetime`` 对象。
+
+    Raises:
+        ValueError: 值不是字符串、不以 ``Z`` 结尾、无法解析、
+            不是 UTC 时区或规范形式与原文不一致。
+    """
     if type(value) is not str:
         raise ValueError("session revocation occurred_at is invalid")
     text = value

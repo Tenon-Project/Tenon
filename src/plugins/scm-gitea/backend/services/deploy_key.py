@@ -21,6 +21,12 @@ class DeployKeyService:
     """创建/撤销 Gitea deploy key。"""
 
     def __init__(self, *, client, store) -> None:
+        """初始化服务依赖。
+
+        Args:
+            client: Gitea API 客户端。
+            store: deploy key 绑定存储仓储。
+        """
         self._client = client
         self._store = store
 
@@ -35,12 +41,19 @@ class DeployKeyService:
     ) -> dict[str, object]:
         """创建 deploy key。
 
-        :param organization_name: Gitea 组织名。
-        :param repository_name: Gitea 仓库名。
-        :param title: key 标题。
-        :param public_key: SSH 公钥内容。
-        :param read_only: 是否只读（默认 True）。
-        :returns: Gitea 返回的 key 记录。
+        Args:
+            organization_name: Gitea 组织名。
+            repository_name: Gitea 仓库名。
+            title: key 标题，非空且不超过 120 字符。
+            public_key: SSH 公钥内容（Ed25519）。
+            read_only: 是否只读（默认 True）。
+
+        Returns:
+            Gitea 返回的 key 记录字典。
+
+        Raises:
+            ValueError: 标题或公钥为空/非法。
+            RuntimeError: Gitea 响应不是字典。
         """
         if not str(title or "").strip() or len(str(title)) > 120:
             raise ValueError("deploy key title is invalid")
@@ -62,7 +75,18 @@ class DeployKeyService:
 
     @staticmethod
     def fingerprint(public_key: object) -> str:
-        """返回 OpenSSH 公钥的 SHA256 指纹并拒绝非 Ed25519 key。"""
+        """返回 OpenSSH 公钥的 SHA256 指纹并拒绝非 Ed25519 key。
+
+        Args:
+            public_key: OpenSSH 公钥字符串。
+
+        Returns:
+            ``SHA256:<base64>`` 形式的指纹字符串。
+
+        Raises:
+            ValueError: 公钥不是字符串、非 Ed25519 类型、base64
+                解码失败或内部结构（算法名/密钥长度）不符。
+        """
         if type(public_key) is not str:
             raise ValueError("deploy key public key is invalid")
         fields = public_key.strip().split()
@@ -99,7 +123,23 @@ class DeployKeyService:
         public_key: str,
         read_only: bool,
     ) -> dict[str, object]:
-        """幂等确认指定公钥和权限级别的 deploy key 存在。"""
+        """幂等确认指定公钥和权限级别的 deploy key 存在。
+
+        Args:
+            organization_name: Gitea 组织名。
+            repository_name: Gitea 仓库名。
+            title: key 标题。
+            public_key: SSH 公钥内容（Ed25519）。
+            read_only: 期望的只读权限级别。
+
+        Returns:
+            既有或新建的 key 记录字典（新建时附 ``fingerprint``）。
+
+        Raises:
+            ValueError: 既有 key 的权限级别与期望冲突，或标题
+                已被其他 key 占用。
+            RuntimeError: key 列表响应非法。
+        """
         fingerprint = self.fingerprint(public_key)
         path = f"/repos/{organization_name}/{repository_name}/keys"
         result = self._client.request("GET", path)
@@ -128,7 +168,28 @@ class DeployKeyService:
 
     def find_matching_keys(self, *, organization_name: str, repository_name: str, title: str, public_key: str,
         require_unambiguous: bool = False, superseding_key: tuple[int, str] | None = None) -> tuple[int, ...]:
-        """稳定读取目标密钥，仅排除已持久化的新代原生身份。"""
+        """稳定读取目标密钥，仅排除已持久化的新代原生身份。
+
+        通过两轮分页扫描比对结果的一致性，确认密钥列表在读取期间
+        未发生变化；只返回与期望公钥指纹匹配的 key ID。
+
+        Args:
+            organization_name: Gitea 组织名。
+            repository_name: Gitea 仓库名。
+            title: 目标 key 标题。
+            public_key: 期望的 SSH 公钥（为空时无法确认缺失）。
+            require_unambiguous: 为 True 时要求匹配身份无歧义，
+                遇到歧义直接报错。
+            superseding_key: 已持久化的新代原生身份 (key_id,
+                fingerprint)，允许在歧义检查中豁免。
+
+        Returns:
+            匹配的 key ID 元组（升序）。
+
+        Raises:
+            ValueError: 分页响应非法、超出扫描上限、身份在两轮
+                扫描间变化、缺少公钥身份，或存在歧义身份。
+        """
         expected = self.fingerprint(public_key) if public_key else None
         path = f'/repos/{organization_name}/{repository_name}/keys'
 
@@ -171,11 +232,16 @@ class DeployKeyService:
         repository_name: str,
         key_id: int,
     ) -> None:
-        """撤销 deploy key。
+        """撤销 deploy key。404 容错（key 已不存在）。
 
-        :param organization_name: Gitea 组织名。
-        :param repository_name: Gitea 仓库名。
-        :param key_id: Gitea deploy key ID。
+        Args:
+            organization_name: Gitea 组织名。
+            repository_name: Gitea 仓库名。
+            key_id: Gitea deploy key ID（正整数）。
+
+        Raises:
+            ValueError: key_id 非法。
+            GiteaApiError: 除 404 以外的撤销失败。
         """
         if isinstance(key_id, bool) or not isinstance(key_id, int) or key_id <= 0:
             raise ValueError("deploy key id is invalid")
@@ -197,6 +263,13 @@ class DeployKeyOutboxWorker:
         deploy_key_service: DeployKeyService,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
+        """初始化 worker 依赖。
+
+        Args:
+            store: deploy key outbox 存储仓储。
+            deploy_key_service: deploy key 服务，执行创建/撤销。
+            clock: 当前时间提供函数，缺省返回 UTC 当前时间。
+        """
         self._store = store
         self._service = deploy_key_service
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -204,7 +277,9 @@ class DeployKeyOutboxWorker:
     def process_one(self) -> dict[str, object]:
         """处理一条 outbox 条目。
 
-        :returns: 处理结果（completed/retry/idle）。
+        Returns:
+            处理结果字典，``status`` 取 completed/retry/idle；
+            非 idle 时附带 ``outbox_id``。
         """
         now = self._clock()
         item = self._store.claim_deploy_key_operation(now)
@@ -274,6 +349,17 @@ class DeployKeyOutboxWorker:
         return {"status": "completed", "outbox_id": outbox_id}
 
     def _expire(self, item: dict[str, object], now: datetime) -> None:
+        """处理到期回收：撤销匹配标题/指纹的原生 key 并更新绑定状态。
+
+        Args:
+            item: 已认领的 outbox 条目（operation 为 expire 或
+                revoke_matching）。
+            now: 当前时间。
+
+        Raises:
+            ValueError: 条目缺少只读标志、到期操作作用于非只读 key，
+                或撤销所需身份字段缺失。
+        """
         if type(item.get('read_only')) is not bool or item['operation'] == 'expire' and item['read_only'] is not True:
             raise ValueError('deploy key expiry must be read only')
         identity = {

@@ -1,3 +1,9 @@
+"""身份映射服务。
+
+负责 Panel 用户与 Gitea 用户、项目与 Gitea 组织之间的稳定映射，
+并在映射缺失时于 Gitea 侧惰性创建对应账号或组织。
+"""
+
 from __future__ import annotations
 
 import secrets
@@ -7,12 +13,36 @@ from ..serializers import stable_project_organization, stable_user_email, stable
 
 
 class IdentityService:
+    """身份映射服务：维护 Panel 与 Gitea 双侧的用户/组织映射。"""
+
     def __init__(self, *, client, store, password_factory: Callable[[], str] | None = None):
+        """初始化服务依赖。
+
+        Args:
+            client: Gitea API 客户端。
+            store: 映射存储仓储，提供用户映射与对象映射的读写。
+            password_factory: 引导密码生成函数，缺省使用 32 字节
+                URL 安全随机串。
+        """
         self._client = client
         self._store = store
         self._password_factory = password_factory or (lambda: secrets.token_urlsafe(32))
 
     def ensure_user(self, *, user_id: object, email: object, display_name: object) -> dict:
+        """确保 Panel 用户在 Gitea 侧存在对应账号并返回映射记录。
+
+        Args:
+            user_id: Panel 用户主键。
+            email: 用户邮箱，可为空（将使用占位地址）。
+            display_name: 用户显示名。
+
+        Returns:
+            用户映射记录字典（已存在时直接返回既有映射）。
+
+        Raises:
+            ValueError: 引导密码长度不足、Gitea 返回的用户名与稳定
+                用户名不一致或用户 ID 非法。
+        """
         username = stable_user_name(user_id)
         existing = self._store.get_user_mapping(int(user_id))
         if existing:
@@ -53,7 +83,18 @@ class IdentityService:
         })
 
     def git_author_identity(self, user_id: int) -> dict[str, str]:
-        """Read the configured identity from the exact mapped native account."""
+        """从精确映射的原生账号读取 Git 提交者身份信息。
+
+        Args:
+            user_id: Panel 用户主键。
+
+        Returns:
+            含 ``name`` 与 ``email`` 的 Git 作者身份字典。
+
+        Raises:
+            PermissionError: 本地映射不可用、Gitea 侧身份与映射不一致、
+                用户为管理员/非活跃状态，或原生邮箱不可用。
+        """
         username = stable_user_name(user_id)
         mapping = self._store.get_user_mapping(user_id)
         if (not isinstance(mapping, dict) or mapping.get("user_id") != user_id
@@ -77,6 +118,20 @@ class IdentityService:
         display_name: object,
         owner_plugin_id: str = "",
     ) -> dict:
+        """确保项目在 Gitea 侧存在对应组织并返回映射记录。
+
+        Args:
+            project_id: 项目 UUID。
+            display_name: 组织显示名。
+            owner_plugin_id: 归属调用插件标识，用于归属校验。
+
+        Returns:
+            组织映射记录字典（已存在时校验归属后返回既有映射）。
+
+        Raises:
+            PermissionError: 既有映射归属其他调用插件。
+            ValueError: Gitea 返回的组织名与稳定名称不一致或组织 ID 非法。
+        """
         organization = stable_project_organization(project_id)
         existing = self._store.get_object_mapping("organization", str(project_id))
         if existing:
@@ -113,6 +168,14 @@ class IdentityService:
 
 
 def _native_email(remote: object) -> str:
+    """从 Gitea 用户响应中提取合法邮箱，非法时返回空串。
+
+    Args:
+        remote: Gitea 用户响应字典。
+
+    Returns:
+        合法邮箱字符串；不可用时返回 ``""``。
+    """
     if not isinstance(remote, dict) or not isinstance(remote.get("email"), str):
         return ""
     email = remote["email"].strip()
@@ -123,6 +186,18 @@ def _native_email(remote: object) -> str:
 
 
 def _positive_id(payload: object, label: str) -> int:
+    """从 Gitea 响应中提取正整数对象 ID。
+
+    Args:
+        payload: Gitea API 响应字典，须含 ``id`` 字段。
+        label: 用于错误提示的对象类型标签。
+
+    Returns:
+        正整数对象 ID。
+
+    Raises:
+        ValueError: 响应不是字典、id 为布尔值、无法转整数或非正数。
+    """
     if not isinstance(payload, dict) or isinstance(payload.get("id"), bool):
         raise ValueError(f"{label} response id is invalid")
     try:
@@ -135,6 +210,17 @@ def _positive_id(payload: object, label: str) -> int:
 
 
 def _display_name(value: object) -> str:
+    """校验并规范化显示名。
+
+    Args:
+        value: 待校验的显示名原始值。
+
+    Returns:
+        去除首尾空白后的显示名。
+
+    Raises:
+        ValueError: 显示名为空或超过 100 字符。
+    """
     text = str(value or "").strip()
     if not text or len(text) > 100:
         raise ValueError("display_name is invalid")

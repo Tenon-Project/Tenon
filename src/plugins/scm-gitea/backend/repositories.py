@@ -47,11 +47,13 @@ class StaleOAuthGrantVersionError(ValueError):
 
 
 def _record_key(value: object) -> RecordKey:
+    """将任意标识值规范化为 SDK RecordKey（十进制整数或字符串）。"""
     text = str(value)
     return RecordKey(int(text) if text.isdecimal() else text)
 
 
 def _record(value: RecordDTO) -> dict[str, object]:
+    """把 SDK RecordDTO 展开为含 id 与 version 的普通字典。"""
     row = dict(value.fields)
     row["id"] = str(value.key.id)
     if value.version is not None:
@@ -60,12 +62,14 @@ def _record(value: RecordDTO) -> dict[str, object]:
 
 
 def _utc_aware_from_epoch(value: int) -> datetime:
+    """把 epoch 秒整数转换为 UTC 时区感知的 datetime；布尔值视为非法。"""
     if isinstance(value, bool):
         raise ValueError("epoch must be an integer")
     return datetime.fromtimestamp(int(value), tz=timezone.utc)
 
 
 def _utc_aware_datetime(value: object) -> datetime:
+    """解析任意时间值并归一化为 UTC 时区感知的 datetime；非法值报错。"""
     parsed = parse_datetime_value(value)
     if parsed is None:
         raise ValueError("datetime is invalid")
@@ -78,11 +82,13 @@ def _first(
     filters: tuple[DataFilter, ...],
     ordering: tuple[DataSort, ...] = (),
 ) -> dict[str, object] | None:
+    """按过滤与排序条件取单条记录；无结果时返回 None。"""
     page = repository.list(DataQuery(filters=filters, ordering=ordering, page_size=1))
     return _record(page.records[0]) if page.records else None
 
 
 def _verified_value(verified: object, field: str) -> object:
+    """从已验签的 webhook 校验对象中读取指定字段；未知字段报错。"""
     if isinstance(verified, Mapping):
         return verified[field]
     if field == "delivery_id":
@@ -101,6 +107,7 @@ def _verified_value(verified: object, field: str) -> object:
 
 
 def _without_technical_fields(record: Mapping[str, object]) -> dict[str, object]:
+    """剔除 id/version/幂等键/时间戳等技术字段，仅保留业务字段。"""
     return {
         key: value
         for key, value in dict(record).items()
@@ -109,6 +116,7 @@ def _without_technical_fields(record: Mapping[str, object]) -> dict[str, object]
 
 
 def repository_retirement_matches(row: Mapping[str, object], request: dict, scope: dict) -> bool:
+    """判断仓库行的退役意图是否与请求的审批、操作者与快照一致。"""
     intent = row.get("project_deletion_json")
     return isinstance(intent, dict) and set(intent) <= {"approval_id", "actor_user_id", "snapshot", "phase", "retry_not_before", "claim_id", "claim_until"} and all((
         intent.get("approval_id") == request["approval_id"],
@@ -118,6 +126,7 @@ def repository_retirement_matches(row: Mapping[str, object], request: dict, scop
 
 
 def repository_retirement_phase(row: Mapping[str, object]) -> str:
+    """读取仓库行退役意图的阶段值；缺失或非法阶段时报错。"""
     intent = row.get("project_deletion_json")
     if not isinstance(intent, dict):
         raise ValueError("repository retirement reservation differs")
@@ -128,6 +137,7 @@ def repository_retirement_phase(row: Mapping[str, object]) -> str:
 
 
 def _retirement_claim(intent: Mapping[str, object]) -> tuple[str, int]:
+    """读取并校验退役认领字段（claim_id 必须为 UUID、claim_until 必须为正整数）。"""
     claim, until = intent.get("claim_id", ""), intent.get("claim_until", 0)
     if claim == "" and until == 0:
         return "", 0
@@ -147,9 +157,11 @@ class ScmDataRepository:
     __slots__ = ("__data",)
 
     def __init__(self, data=None):
+        """初始化仓储；未显式注入数据面时取当前 SDK 调用上下文。"""
         self.__data = get_context().data if data is None else data
 
     def _repository(self, name: str, transaction=None):
+        """按名称取仓储句柄；给定事务时在事务内取。"""
         return (transaction or self.__data).repository(name)
 
     def _upsert_by_natural_key(
@@ -160,6 +172,7 @@ class ScmDataRepository:
         filters: tuple[DataFilter, ...],
         idempotency_key: str,
     ) -> dict[str, object]:
+        """按自然键幂等地创建或更新记录（乐观并发版本控制）。"""
         with self.__data.transaction() as transaction:
             repository = self._repository(model, transaction)
             existing = _first(repository, filters=filters)
@@ -179,12 +192,14 @@ class ScmDataRepository:
         return _record(created)
 
     def get_user_mapping(self, user_id: int) -> dict[str, object] | None:
+        """按宿主用户 ID 查询 Gitea 用户映射。"""
         return _first(
             self._repository("GiteaUserMapping"),
             filters=(DataFilter("user_id", "eq", int(user_id)),),
         )
 
     def save_user_mapping(self, record: Mapping[str, object]) -> dict[str, object]:
+        """按 user_id 幂等保存 Gitea 用户映射。"""
         values = _without_technical_fields(record)
         user_id = int(values["user_id"])
         return self._upsert_by_natural_key(
@@ -199,6 +214,7 @@ class ScmDataRepository:
         object_type: str,
         local_object_id: str,
     ) -> dict[str, object] | None:
+        """按对象类型与本地对象 ID 查询对象映射。"""
         return _first(
             self._repository("GiteaObjectMapping"),
             filters=(
@@ -225,6 +241,7 @@ class ScmDataRepository:
         return result.total, tuple(projects)
 
     def save_object_mapping(self, record: Mapping[str, object]) -> dict[str, object]:
+        """按对象类型 + 本地对象 ID 幂等保存对象映射。"""
         values = _without_technical_fields(record)
         object_type = str(values["object_type"])
         local_object_id = str(values["local_object_id"])
@@ -239,6 +256,7 @@ class ScmDataRepository:
         )
 
     def get_team_mapping(self, project_id: object, role: str) -> dict[str, object] | None:
+        """按项目与角色查询团队映射。"""
         return _first(
             self._repository("GiteaTeamMapping"),
             filters=(
@@ -248,6 +266,7 @@ class ScmDataRepository:
         )
 
     def save_team_mapping(self, record: Mapping[str, object]) -> dict[str, object]:
+        """按项目 + 角色幂等保存团队映射。"""
         values = _without_technical_fields(record)
         project_id = str(values["project_id"])
         role = str(values["role"])
@@ -262,18 +281,21 @@ class ScmDataRepository:
         )
 
     def get_repository_binding_by_gitea_id(self, gitea_repository_id: object) -> dict[str, object] | None:
+        """按 Gitea 仓库 ID 查询仓库绑定。"""
         return _first(
             self._repository("GiteaRepositoryBinding"),
             filters=(DataFilter("gitea_repository_id", "eq", int(gitea_repository_id)),),
         )
 
     def get_repository_binding(self, code_repository_id: object) -> dict[str, object] | None:
+        """按代码仓库 UUID 查询仓库绑定。"""
         return _first(
             self._repository("GiteaRepositoryBinding"),
             filters=(DataFilter("code_repository_id", "eq", str(code_repository_id)),),
         )
 
     def save_repository_binding(self, record: Mapping[str, object]) -> dict[str, object]:
+        """按代码仓库 ID 幂等保存仓库绑定。"""
         values = _without_technical_fields(record)
         code_repository_id = str(values["code_repository_id"])
         return self._upsert_by_natural_key(
@@ -289,6 +311,7 @@ class ScmDataRepository:
         owner_plugin_id: str,
         project_id: object,
     ) -> list[dict[str, object]]:
+        """列出指定插件与项目下的全部仓库绑定。"""
         page = self._repository("GiteaRepositoryBinding").list(DataQuery(
             filters=(
                 DataFilter("owner_plugin_id", "eq", str(owner_plugin_id)),
@@ -300,6 +323,7 @@ class ScmDataRepository:
         return [_record(item) for item in page.records]
 
     def project_repository_inventory(self, project_id: str, transaction=None) -> list[dict]:
+        """列出项目的仓库清单；总数与条数不一致视为不完整并报错。"""
         page = self._repository("GiteaRepositoryBinding", transaction).list(DataQuery(
             filters=(DataFilter("project_id", "eq", project_id),), ordering=(DataSort("id"),), page_size=500))
         if page.total != len(page.records):
@@ -307,14 +331,17 @@ class ScmDataRepository:
         return [_record(row) for row in page.records]
 
     def project_retirement_fenced(self, project_id: str) -> bool:
+        """判断项目仓库是否已进入删除/已删除的退役围栏状态。"""
         return any(row.get("state") in {"deleting", "deleted"} for row in self.project_repository_inventory(str(project_id)))
 
     def processing_project_membership(self, project_id: str) -> bool:
+        """判断项目是否仍有处理中的成员 Outbox 任务。"""
         page = self._repository("GiteaMembershipOutbox").list(DataQuery(filters=(
             DataFilter("project_id", "eq", project_id), DataFilter("state", "eq", "processing")), page_size=1))
         return bool(page.total)
 
     def repository_deploy_key_inventory(self, code_repository_id: str) -> list[dict]:
+        """列出仓库的 deploy key 绑定清单；不完整时报错。"""
         page = self._repository("GiteaDeployKeyBinding").list(DataQuery(
             filters=(DataFilter("code_repository_id", "eq", code_repository_id),), ordering=(DataSort("id"),), page_size=500))
         if page.total != len(page.records):
@@ -322,6 +349,7 @@ class ScmDataRepository:
         return [_record(row) for row in page.records]
 
     def reserve_project_repositories(self, request: dict, *, now: int | None = None):
+        """为项目删除请求预留各仓库绑定（写入退役意图并置 deleting）。"""
         now = int(datetime.now(timezone.utc).timestamp()) if now is None else now
         with self.__data.transaction() as transaction:
             repository = self._repository("GiteaRepositoryBinding", transaction)
@@ -348,6 +376,7 @@ class ScmDataRepository:
                                   expected_version=row["version"])
 
     def claim_repository_retirement(self, request, scope, expected_phase, claim_id, now, claim_until):
+        """认领单个仓库的退役处理权（写入 claim_id/claim_until）。"""
         with self.__data.transaction() as transaction:
             repository = self._repository("GiteaRepositoryBinding", transaction)
             current = repository.get(key=_record_key(scope["id"]))
@@ -369,6 +398,7 @@ class ScmDataRepository:
 
     @staticmethod
     def _assert_retirement_claim(row, request, scope, phase, claim_id, now, min_remaining=0):
+        """校验仓库行仍处于指定退役阶段，且认领未被取代或过期。"""
         if row.get("state") != "deleting" or not repository_retirement_matches(row, request, scope) or repository_retirement_phase(row) != phase:
             raise PluginConflictError("repository retirement scope or phase advanced")
         current_claim, until = _retirement_claim(row["project_deletion_json"])
@@ -376,6 +406,7 @@ class ScmDataRepository:
             raise PluginConflictError("repository retirement claim expired or superseded")
 
     def assert_repository_retirement_claim(self, request, scope, phase, claim_id, now, *, min_remaining=0):
+        """读取仓库行并校验退役认领有效，返回当前行。"""
         current = self._repository("GiteaRepositoryBinding").get(key=_record_key(scope["id"]))
         if current is None:
             raise PluginConflictError("repository retirement reservation missing")
@@ -384,6 +415,7 @@ class ScmDataRepository:
         return row
 
     def finish_repository_retirement(self, request, scope, phase, next_phase, claim_id, now):
+        """完成退役阶段推进；进入 deleted 时清空 webhook 关联字段。"""
         with self.__data.transaction() as transaction:
             repository = self._repository("GiteaRepositoryBinding", transaction)
             current = repository.get(key=_record_key(scope["id"]))
@@ -402,6 +434,7 @@ class ScmDataRepository:
             repository.update(_record_key(row["id"]), UpdateRecord(values), expected_version=row["version"])
 
     def release_repository_retirement(self, request, scope, phase, claim_id, *, retry_not_before=None):
+        """释放退役认领；可设置下次重试不早于时间。"""
         with self.__data.transaction() as transaction:
             repository = self._repository("GiteaRepositoryBinding", transaction)
             current = repository.get(key=_record_key(scope["id"]))
@@ -420,6 +453,7 @@ class ScmDataRepository:
             repository.update(_record_key(row["id"]), UpdateRecord({"project_deletion_json": intent}), expected_version=row["version"])
 
     def create_repository_binding(self, record: Mapping[str, object]) -> dict[str, object]:
+        """按 Gitea 仓库 ID 幂等创建仓库绑定；已存在时直接返回。"""
         values = dict(record)
         repository_id = int(values["gitea_repository_id"])
         existing = self.get_repository_binding_by_gitea_id(repository_id)
@@ -432,6 +466,7 @@ class ScmDataRepository:
         return _record(created)
 
     def record_webhook_delivery(self, record: Mapping[str, object]) -> tuple[dict[str, object], bool]:
+        """记录 webhook delivery；重复 delivery 校验载荷一致性后返回既有记录。"""
         values = dict(record)
         delivery_id = str(values["delivery_id"])
         with self.__data.transaction() as transaction:
@@ -452,6 +487,7 @@ class ScmDataRepository:
         *,
         now: datetime | None = None,
     ) -> dict[str, object]:
+        """应用已验签的 webhook 事件：更新绑定同步状态并落库 delivery。"""
         delivery_id = str(_verified_value(verified, "delivery_id"))
         event = str(_verified_value(verified, "event"))
         event_type = str(_verified_value(verified, "event_type"))
@@ -510,6 +546,7 @@ class ScmDataRepository:
 
     @staticmethod
     def _validate_delivery_replay(existing: Mapping[str, object], incoming: Mapping[str, object]) -> None:
+        """校验重复 delivery 的载荷哈希、仓库与事件一致，冲突时抛错。"""
         if str(existing.get("payload_sha256") or "") != str(incoming["payload_sha256"]):
             raise DeliveryConflictError("delivery payload hash conflict")
         if int(existing.get("gitea_repository_id") or 0) != int(incoming["gitea_repository_id"]):
@@ -518,6 +555,7 @@ class ScmDataRepository:
             raise DeliveryConflictError("delivery event conflict")
 
     def get_desired_membership(self, project_id: object, user_id: object) -> dict[str, object] | None:
+        """按项目与用户查询期望成员关系记录。"""
         return _first(
             self._repository("GiteaDesiredMembership"),
             filters=(
@@ -527,6 +565,7 @@ class ScmDataRepository:
         )
 
     def membership_progress(self, project_id: str, page_number: int) -> dict[str, object]:
+        """分页读取项目成员同步进度，并校验页码与字段合法性。"""
         if type(page_number) is not int or not 1 <= page_number <= 51:
             raise ValueError('SCM membership progress page is invalid')
         page = self._repository('GiteaDesiredMembership').list(DataQuery(filters=(DataFilter('project_id', 'eq', project_id),),
@@ -544,6 +583,7 @@ class ScmDataRepository:
         return {'project_id': project_id, 'page': page_number, 'total': page.total, 'members': members}
 
     def membership_directory(self, project_id: str) -> tuple[dict[str, int], ...]:
+        """全量分页读取项目成员目录（用户 ID + 版本），校验完整性后按用户排序。"""
         page_number = 1
         total = None
         user_ids = set()
@@ -572,10 +612,12 @@ class ScmDataRepository:
         return tuple(sorted(members, key=lambda item: item['user_id']))
 
     def save_desired_membership(self, record: Mapping[str, object]) -> dict[str, object]:
+        """在独立事务中保存期望成员关系。"""
         with self.__data.transaction() as transaction:
             return self._save_desired_membership(record, transaction)
 
     def _save_desired_membership(self, record: Mapping[str, object], transaction) -> dict[str, object]:
+        """在给定事务内按版本幂等保存期望成员关系；版本回退或意图冲突时报错。"""
         values = dict(record)
         project_id = str(values["project_id"])
         user_id = int(values["user_id"])
@@ -607,10 +649,12 @@ class ScmDataRepository:
         return _record(created)
 
     def enqueue_membership(self, record: Mapping[str, object]) -> dict[str, object]:
+        """在独立事务中入队成员同步 Outbox 任务。"""
         with self.__data.transaction() as transaction:
             return self._enqueue_membership(record, transaction)
 
     def _enqueue_membership(self, record: Mapping[str, object], transaction) -> dict[str, object]:
+        """在给定事务内按幂等键入队成员同步任务；同键意图不一致时报错。"""
         values = dict(record)
         key = str(values.pop("idempotency_key"))
         values.setdefault("state", "pending")
@@ -641,6 +685,7 @@ class ScmDataRepository:
     def record_membership_change(
         self, desired: Mapping[str, object], outbox: Mapping[str, object],
     ) -> dict[str, object]:
+        """在同一事务内原子保存期望成员关系并入队同步任务，校验两侧字段一致。"""
         desired_fields = {"project_id", "user_id", "username", "desired_role", "membership_version", "state"}
         outbox_fields = desired_fields | {"operation", "idempotency_key", "attempts"}
         if set(desired) != desired_fields or not outbox_fields <= set(outbox) or set(outbox) - outbox_fields - {"available_at"}:
@@ -659,6 +704,7 @@ class ScmDataRepository:
 
     @staticmethod
     def _member_grants(repository, *, owner: str, project_id: str, user_id: int):
+        """分页读取成员的全部未撤销凭据授权，校验集合完整性、唯一性与归属。"""
         rows = []
         total = None
         page_number = 1
@@ -685,6 +731,7 @@ class ScmDataRepository:
 
     @staticmethod
     def _queue_member_revocation(repository, *, values: dict[str, object], key: str) -> None:
+        """按幂等键入队成员凭据撤销任务；已有意图冲突时报错。"""
         existing = _first(repository, filters=(DataFilter('idempotency_key', 'eq', key),))
         if existing is not None:
             for field, value in values.items():
@@ -699,6 +746,7 @@ class ScmDataRepository:
     def revoke_membership_credentials(
         self, *, project_id: str, user_id: int, membership_version: int, role: str, now: datetime,
     ) -> MembershipCredentialRevocation:
+        """按成员版本撤销其 OAuth/PAT 凭据授权并入队撤销任务，返回两类计数。"""
         if role not in {'read', 'removed'} or type(user_id) is not int or user_id < 1 or type(membership_version) is not int or membership_version < 1:
             raise ValueError('membership credential request is invalid')
         current_time = _utc_aware_datetime(now)
@@ -743,6 +791,7 @@ class ScmDataRepository:
         return MembershipCredentialRevocation(counts[0], counts[1])
 
     def _claim_outbox(self, model: str, now: datetime) -> dict[str, object] | None:
+        """认领一条 Outbox 任务：取最早可处理项（含失联回收）并置为 processing。"""
         if model not in {'GiteaMembershipOutbox', 'GiteaCredentialRevocationOutbox', 'GiteaPatRevocationOutbox', 'GiteaDeployKeyOutbox'}:
             raise ValueError('outbox model is invalid')
         now = _utc_aware_datetime(now)
@@ -766,9 +815,11 @@ class ScmDataRepository:
         return _record(updated)
 
     def claim_membership(self, now: datetime) -> dict[str, object] | None:
+        """认领一条成员同步 Outbox 任务。"""
         return self._claim_outbox('GiteaMembershipOutbox', now)
 
     def complete_membership(self, outbox_id: object, completed_at: datetime) -> None:
+        """标记成员同步任务完成，并把对应期望成员关系置为已同步。"""
         with self.__data.transaction() as transaction:
             outbox = self._repository("GiteaMembershipOutbox", transaction)
             desired = self._repository("GiteaDesiredMembership", transaction)
@@ -804,6 +855,7 @@ class ScmDataRepository:
         error_code: str,
         available_at: datetime,
     ) -> None:
+        """标记成员同步任务失败并安排重试，同时把漂移状态置为 failed。"""
         if error_code not in {"upstream_error", "mapping_missing", "invalid_payload"}:
             raise ValueError("membership error code is invalid")
         available_at = _utc_aware_datetime(available_at)
@@ -839,10 +891,13 @@ class ScmDataRepository:
     def enqueue_credential_revocation(self, record: Mapping[str, object]) -> dict[str, object]:
         """入队凭据撤销任务到 outbox。
 
-        :param record: 包含 grant_id/owner_plugin_id/project_id/workspace_id/
-            grant_kind/oauth_application_id/expires_at/reason/idempotency_key/
-            available_at 的记录。
-        :returns: 创建的 outbox 记录。
+        Args:
+            record: 包含 grant_id/owner_plugin_id/project_id/workspace_id/
+                grant_kind/oauth_application_id/expires_at/reason/
+                idempotency_key/available_at 的记录。
+
+        Returns:
+            创建的 outbox 记录。
         """
         values = dict(record)
         required = {
@@ -865,13 +920,15 @@ class ScmDataRepository:
         return _record(created)
 
     def claim_credential_revocation(self, now: datetime) -> dict[str, object] | None:
+        """认领一条凭据撤销 Outbox 任务。"""
         return self._claim_outbox('GiteaCredentialRevocationOutbox', now)
 
     def complete_credential_revocation(self, outbox_id: object, completed_at: datetime) -> None:
         """标记凭据撤销任务完成。
 
-        :param outbox_id: outbox 记录 ID。
-        :param completed_at: 完成时间。
+        Args:
+            outbox_id: outbox 记录 ID。
+            completed_at: 完成时间。
         """
         with self.__data.transaction() as transaction:
             outbox = self._repository("GiteaCredentialRevocationOutbox", transaction)
@@ -893,9 +950,10 @@ class ScmDataRepository:
     ) -> None:
         """标记凭据撤销任务失败并调度重试。
 
-        :param outbox_id: outbox 记录 ID。
-        :param error_code: 错误码。
-        :param available_at: 下次可重试时间。
+        Args:
+            outbox_id: outbox 记录 ID。
+            error_code: 错误码。
+            available_at: 下次可重试时间。
         """
         if error_code not in {"upstream_error", "invalid_payload"}:
             raise ValueError("credential revocation error code is invalid")
@@ -918,8 +976,11 @@ class ScmDataRepository:
     def save_deploy_key_binding(self, record: Mapping[str, object]) -> dict[str, object]:
         """创建或更新 deploy key binding。
 
-        :param record: deploy key binding 记录。
-        :returns: 保存的记录。
+        Args:
+            record: deploy key binding 记录。
+
+        Returns:
+            保存的记录。
         """
         idempotency_key = str(record.get("idempotency_key") or "")
         values = _without_technical_fields(record)
@@ -954,11 +1015,14 @@ class ScmDataRepository:
     ) -> dict[str, object] | None:
         """按完整消费者身份查询 deploy key binding。
 
-        :param owner_plugin_id: 调用插件 ID。
-        :param code_repository_id: 代码仓库 UUID。
-        :param consumer_resource_id: 消费资源 UUID。
-        :param purpose: 凭据用途。
-        :returns: binding 记录；不存在时返回 None。
+        Args:
+            owner_plugin_id: 调用插件 ID。
+            code_repository_id: 代码仓库 UUID。
+            consumer_resource_id: 消费资源 UUID。
+            purpose: 凭据用途。
+
+        Returns:
+            binding 记录；不存在时返回 None。
         """
         return _first(self._repository("GiteaDeployKeyBinding"), filters=(
             DataFilter("owner_plugin_id", "eq", str(owner_plugin_id)),
@@ -981,8 +1045,15 @@ class ScmDataRepository:
     ) -> None:
         """标记 deploy key binding 为已撤销。
 
-        :param code_repository_id: 代码仓库 UUID。
-        :param now: 当前时间。
+        Args:
+            owner_plugin_id: 调用插件 ID。
+            code_repository_id: 代码仓库 UUID。
+            consumer_resource_id: 消费资源 UUID。
+            purpose: 凭据用途。
+            expected_key_id: 期望的 Gitea key ID；恢复场景可为 None。
+            now: 当前时间。
+            expected_fingerprint: 恢复场景期望的密钥指纹。
+            expected_title: 恢复场景期望的标题。
         """
         if expected_key_id is None and (not expected_fingerprint.startswith('SHA256:') or not expected_title):
             raise ValueError('recovered deploy key identity is invalid')
@@ -1011,8 +1082,12 @@ class ScmDataRepository:
     def enqueue_deploy_key_operation(self, record: Mapping[str, object], *, membership_guard: MembershipAccessGuard | None = None) -> dict[str, object]:
         """入队 deploy key 创建/撤销操作。
 
-        :param record: deploy key outbox 记录。
-        :returns: 创建的 outbox 记录。
+        Args:
+            record: deploy key outbox 记录。
+            membership_guard: 成员访问守卫；仅撤销类操作可携带。
+
+        Returns:
+            创建的 outbox 记录。
         """
         values = dict(record)
         key = str(values.pop("idempotency_key"))
@@ -1060,9 +1135,11 @@ class ScmDataRepository:
         return _record(created)
 
     def claim_deploy_key_operation(self, now: datetime) -> dict[str, object] | None:
+        """认领一条 deploy key Outbox 任务。"""
         return self._claim_outbox('GiteaDeployKeyOutbox', now)
 
     def get_deploy_key_expiry(self, *, owner_plugin_id: str, code_repository_id: str, consumer_resource_id: str, purpose: str):
+        """读取最近一次 deploy key 过期检查任务。"""
         return _first(self._repository('GiteaDeployKeyOutbox'), filters=(
             DataFilter('owner_plugin_id', 'eq', owner_plugin_id),
             DataFilter('code_repository_id', 'eq', code_repository_id),
@@ -1079,6 +1156,7 @@ class ScmDataRepository:
         ))
 
     def requeue_deploy_key_expiry_checks(self, now: datetime, *, limit: int = 20) -> int:
+        """把久未复核的过期/恢复任务重新置为 pending，返回重新入队条数。"""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('deploy key expiry batch size is invalid')
         now = _utc_aware_datetime(now)
@@ -1107,8 +1185,9 @@ class ScmDataRepository:
     def complete_deploy_key_operation(self, outbox_id: object, completed_at: datetime) -> None:
         """标记 deploy key 操作完成。
 
-        :param outbox_id: outbox 记录 ID。
-        :param completed_at: 完成时间。
+        Args:
+            outbox_id: outbox 记录 ID。
+            completed_at: 完成时间。
         """
         with self.__data.transaction() as transaction:
             outbox = self._repository("GiteaDeployKeyOutbox", transaction)
@@ -1130,9 +1209,10 @@ class ScmDataRepository:
     ) -> None:
         """标记 deploy key 操作失败并调度重试。
 
-        :param outbox_id: outbox 记录 ID。
-        :param error_code: 错误码。
-        :param available_at: 下次可重试时间。
+        Args:
+            outbox_id: outbox 记录 ID。
+            error_code: 错误码。
+            available_at: 下次可重试时间。
         """
         if error_code not in {"upstream_error", "invalid_payload"}:
             raise ValueError("deploy key error code is invalid")
@@ -1155,8 +1235,11 @@ class ScmDataRepository:
     def create_pat_grant(self, record: Mapping[str, object]) -> dict[str, object]:
         """创建 PAT grant 记录。
 
-        :param record: PAT grant 记录。
-        :returns: 创建的记录。
+        Args:
+            record: PAT grant 记录。
+
+        Returns:
+            创建的记录。
         """
         values = dict(record)
         token_hash = str(values["token_hash"])
@@ -1169,13 +1252,17 @@ class ScmDataRepository:
     def get_pat_grant(self, grant_id: object) -> dict[str, object] | None:
         """按 ID 查询 PAT grant。
 
-        :param grant_id: grant UUID。
-        :returns: grant 记录；不存在时返回 None。
+        Args:
+            grant_id: grant UUID。
+
+        Returns:
+            grant 记录；不存在时返回 None。
         """
         row = self._repository("GiteaPatGrant").get(key=_record_key(grant_id))
         return _record(row) if row is not None else None
 
     def list_expired_pat_grants(self, *, now: datetime, limit: int = 100) -> tuple[dict[str, object], ...]:
+        """批量读取已到期且未撤销的 PAT grant。"""
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError('expired PAT batch size is invalid')
         page = self._repository('GiteaPatGrant').list(DataQuery(
@@ -1187,9 +1274,12 @@ class ScmDataRepository:
     def mark_pat_grant_revoked(self, grant_id: object, **changes: object) -> dict[str, object]:
         """标记 PAT grant 已撤销。
 
-        :param grant_id: grant UUID。
-        :param changes: revoked_at/residual_until/revoke_reason。
-        :returns: 更新后的记录。
+        Args:
+            grant_id: grant UUID。
+            changes: revoked_at/residual_until/revoke_reason。
+
+        Returns:
+            更新后的记录。
         """
         allowed = {"revoked_at", "residual_until", "revoke_reason"}
         if not changes or set(changes) - allowed:
@@ -1210,8 +1300,11 @@ class ScmDataRepository:
     def enqueue_pat_revocation(self, record: Mapping[str, object]) -> dict[str, object]:
         """入队 PAT 撤销任务。
 
-        :param record: PAT revocation outbox 记录。
-        :returns: 创建的 outbox 记录。
+        Args:
+            record: PAT revocation outbox 记录。
+
+        Returns:
+            创建的 outbox 记录。
         """
         values = dict(record)
         key = str(values.pop("idempotency_key"))
@@ -1227,13 +1320,15 @@ class ScmDataRepository:
         return _record(created)
 
     def claim_pat_revocation(self, now: datetime) -> dict[str, object] | None:
+        """认领一条 PAT 撤销 Outbox 任务。"""
         return self._claim_outbox('GiteaPatRevocationOutbox', now)
 
     def complete_pat_revocation(self, outbox_id: object, completed_at: datetime) -> None:
         """标记 PAT 撤销任务完成。
 
-        :param outbox_id: outbox 记录 ID。
-        :param completed_at: 完成时间。
+        Args:
+            outbox_id: outbox 记录 ID。
+            completed_at: 完成时间。
         """
         with self.__data.transaction() as transaction:
             outbox = self._repository("GiteaPatRevocationOutbox", transaction)
@@ -1255,9 +1350,10 @@ class ScmDataRepository:
     ) -> None:
         """标记 PAT 撤销任务失败并调度重试。
 
-        :param outbox_id: outbox 记录 ID。
-        :param error_code: 错误码。
-        :param available_at: 下次可重试时间。
+        Args:
+            outbox_id: outbox 记录 ID。
+            error_code: 错误码。
+            available_at: 下次可重试时间。
         """
         if error_code not in {"upstream_error", "invalid_payload"}:
             raise ValueError("PAT revocation error code is invalid")
@@ -1278,6 +1374,7 @@ class ScmDataRepository:
             )
 
     def create_oauth_authorization_state(self, record: Mapping[str, object]) -> dict[str, object]:
+        """创建或替换 OAuth 授权状态，并返回被替换的 Secret 引用列表。"""
         values = dict(record)
         if values.get("consumed_at") is not None:
             raise ValueError("OAuth authorization state fields are invalid")
@@ -1303,6 +1400,7 @@ class ScmDataRepository:
         }
 
     def consume_oauth_authorization_state(self, state_hash: str, *, now: datetime) -> dict[str, object] | None:
+        """消费未过期且未使用的 OAuth 授权状态；不满足条件时返回 None。"""
         if not re.fullmatch(r"[0-9a-f]{64}", str(state_hash or "")):
             raise PermissionError("OAuth authorization state is invalid")
         with self.__data.transaction() as transaction:
@@ -1327,6 +1425,7 @@ class ScmDataRepository:
         now: datetime,
         limit: int = 1000,
     ) -> tuple[dict[str, str], ...]:
+        """选取待清理的 OAuth 授权状态（过期优先、已消费次之），返回 ID 与 Secret 引用。"""
         if isinstance(limit, bool) or not 1 <= int(limit) <= 5000:
             raise ValueError("OAuth state cleanup limit is invalid")
         repository = self._repository("GiteaOAuthAuthorizationState")
@@ -1377,6 +1476,7 @@ class ScmDataRepository:
         } for row in selected)
 
     def delete_oauth_authorization_state(self, state_id: object, *, secret_ref: str) -> bool:
+        """按 ID 删除 OAuth 授权状态；SecretRef 不一致时报错，不存在返回 False。"""
         with self.__data.transaction() as transaction:
             repository = self._repository("GiteaOAuthAuthorizationState", transaction)
             row = repository.get(key=_record_key(state_id))
@@ -1392,12 +1492,14 @@ class ScmDataRepository:
         return True
 
     def get_oauth_user_grant(self, user_id: int) -> dict[str, object] | None:
+        """按用户 ID 查询 OAuth 用户授权记录。"""
         return _first(
             self._repository("GiteaOAuthUserGrant"),
             filters=(DataFilter("user_id", "eq", int(user_id)),),
         )
 
     def replace_oauth_user_grant(self, record: Mapping[str, object]) -> dict[str, object]:
+        """整体替换 OAuth 用户授权，并返回旧的 refresh Secret 引用。"""
         values = dict(record)
         required = {"user_id", "scope", "refresh_secret_ref", "state", "expires_at"}
         if set(values) != required:
@@ -1432,6 +1534,7 @@ class ScmDataRepository:
         expected_version: int,
         changes: Mapping[str, object],
     ) -> dict[str, object]:
+        """按乐观版本号轮换 OAuth 用户授权的 refresh Secret 与过期时间。"""
         values = dict(changes)
         required = {"refresh_secret_ref", "version", "expires_at"}
         if set(values) != required or int(values["version"]) != int(expected_version) + 1:
@@ -1455,6 +1558,7 @@ class ScmDataRepository:
         return _record(updated)
 
     def create_credential_grant(self, record: Mapping[str, object]) -> dict[str, object]:
+        """创建凭据授权记录；字段集合必须与治理契约完全一致。"""
         values = dict(record)
         required = {
             "owner_plugin_id", "workspace_id", "project_id", "user_id",
@@ -1472,6 +1576,7 @@ class ScmDataRepository:
         return _record(created)
 
     def get_credential_grant(self, grant_id: object) -> dict[str, object] | None:
+        """按 ID 查询凭据授权记录。"""
         row = self._repository("GiteaCredentialGrant").get(key=_record_key(grant_id))
         return _record(row) if row is not None else None
 
@@ -1481,6 +1586,7 @@ class ScmDataRepository:
         project_id: object,
         limit: int = 2000,
     ) -> tuple[dict[str, object], ...]:
+        """分页读取项目未撤销的凭据授权；超出治理上限或分页异常时报错。"""
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 2000:
             raise ValueError("credential grant limit is invalid")
         repository = self._repository("GiteaCredentialGrant")
@@ -1516,6 +1622,7 @@ class ScmDataRepository:
         return tuple(records)
 
     def mark_grant_revoked(self, grant_id: object, **changes: object) -> dict[str, object]:
+        """标记凭据授权已撤销（仅允许撤销相关字段）。"""
         allowed = {"revoked_at", "residual_until", "revoke_reason"}
         if not changes or set(changes) - allowed:
             raise ValueError("credential grant changes are invalid")
@@ -1533,6 +1640,7 @@ class ScmDataRepository:
         return _record(updated)
 
     def issue_sso_ticket_nonce(self, record: Mapping[str, object]) -> dict[str, object]:
+        """签发 SSO ticket nonce；签发时间不晚于撤销水位时拒绝。"""
         values = dict(record)
         required = {
             "nonce_hash", "user_id", "gitea_username", "audience",
@@ -1579,6 +1687,7 @@ class ScmDataRepository:
         now: int,
         assertion: Mapping[str, object],
     ) -> dict[str, object] | None:
+        """用 ticket nonce 兑换 SSO assertion；被撤销、过期或不匹配时返回 None。"""
         current = _utc_aware_from_epoch(now)
         issued_at = _utc_aware_from_epoch(ticket_issued_at)
         assertion_values = dict(assertion)
@@ -1636,6 +1745,7 @@ class ScmDataRepository:
         }
 
     def get_sso_assertion(self, *, assertion_hash: str, now: int) -> dict[str, object] | None:
+        """按哈希读取未撤销且未过期的 SSO assertion。"""
         return _first(
             self._repository("GiteaSsoAssertion"),
             filters=(
@@ -1653,6 +1763,7 @@ class ScmDataRepository:
         reason: str,
         occurred_at: datetime,
     ) -> int:
+        """应用 SSO 撤销事件：推进撤销水位并批量撤销 assertion，返回撤销数。"""
         revoked_at = _utc_aware_datetime(occurred_at)
         count = 0
         with self.__data.transaction() as transaction:
@@ -1705,6 +1816,7 @@ class ScmDataRepository:
 
     @staticmethod
     def _ensure_sso_watermark(repository, *, user_id: int) -> dict[str, object]:
+        """按用户幂等确保 SSO 撤销水位记录存在。"""
         created = repository.create(
             CreateRecord({"user_id": int(user_id)}),
             idempotency_key=f"sso-revocation-watermark:{int(user_id)}",
@@ -1712,12 +1824,14 @@ class ScmDataRepository:
         return _record(created)
 
     def cleanup_sso(self, *, now: int, limit: int = 1000) -> dict[str, int]:
+        """清理过期的 SSO ticket nonce 与 assertion，返回各自删除数。"""
         if isinstance(limit, bool) or not 1 <= int(limit) <= 5000:
             raise ValueError("SSO cleanup limit is invalid")
         current = _utc_aware_from_epoch(now)
         remaining = int(limit)
 
         def delete_expired(repository) -> int:
+            """分页删除指定仓储中已过期的记录，返回删除数。"""
             nonlocal remaining
             count = 0
             while remaining:
@@ -1746,6 +1860,7 @@ class ScmDataRepository:
             assertions = delete_expired(self._repository("GiteaSsoAssertion", transaction))
         return {"tickets": tickets, "assertions": assertions}
     def provider_ready(self) -> bool:
+        """判断 Provider 引导是否已完成。"""
         page = self._repository("GiteaProviderBootstrap").list(DataQuery(
             filters=(DataFilter("state", "eq", "completed"),),
             page_size=1,
@@ -1753,6 +1868,7 @@ class ScmDataRepository:
         return bool(page.records)
 
     def latest_bootstrap_operation(self) -> dict[str, object] | None:
+        """读取最近一次 Provider 引导操作记录。"""
         return _first(
             self._repository("GiteaProviderBootstrap"),
             filters=(),
@@ -1760,6 +1876,7 @@ class ScmDataRepository:
         )
 
     def get_bootstrap_operation(self, operation_id: object) -> dict[str, object] | None:
+        """按 ID 查询 Provider 引导操作记录。"""
         row = self._repository("GiteaProviderBootstrap").get(key=_record_key(operation_id))
         return _record(row) if row is not None else None
 
@@ -1767,6 +1884,7 @@ class ScmDataRepository:
         self,
         idempotency_key: str,
     ) -> dict[str, object] | None:
+        """按幂等键查询 Provider 引导操作记录。"""
         return _first(
             self._repository("GiteaProviderBootstrap"),
             filters=(DataFilter("idempotency_key", "eq", str(idempotency_key)),),
@@ -1776,6 +1894,7 @@ class ScmDataRepository:
         self,
         record: Mapping[str, object],
     ) -> tuple[dict[str, object], bool]:
+        """创建 Provider 引导操作；同幂等键重放时校验意图后返回既有记录。"""
         values = dict(record)
         required = {
             "idempotency_key", "requested_by_user_id", "bootstrap_username",
@@ -1828,6 +1947,7 @@ class ScmDataRepository:
         *,
         now: datetime,
     ) -> dict[str, object] | None:
+        """认领引导操作执行权；已完成直接返回，运行中且未失联返回 None。"""
         current = _utc_aware_datetime(now)
         stale_before = current.replace(microsecond=0) - timedelta(minutes=5)
         with self.__data.transaction() as transaction:
@@ -1856,6 +1976,7 @@ class ScmDataRepository:
         operation_id: object,
         **changes: object,
     ) -> dict[str, object]:
+        """按白名单字段更新引导操作记录；状态取值受限。"""
         allowed = {
             "state", "bootstrap_password_secret_ref", "bootstrap_token_id",
             "service_password_secret_ref", "service_token_secret_ref", "service_token_id",
@@ -1889,6 +2010,7 @@ class ScmDataRepository:
         now: datetime,
         limit: int = 20,
     ) -> tuple[str, ...]:
+        """选取需要对账的引导操作 ID（待处理、失联运行或待清理凭据）。"""
         if isinstance(limit, bool) or not 1 <= int(limit) <= 100:
             raise ValueError("bootstrap reconcile limit is invalid")
         repository = self._repository("GiteaProviderBootstrap")
@@ -1897,6 +2019,7 @@ class ScmDataRepository:
         selected: list[str] = []
 
         def append_matching(filters: tuple[DataFilter, ...]) -> None:
+            """按过滤条件追加待对账操作 ID，直到配额用尽。"""
             nonlocal remaining
             if not remaining:
                 return

@@ -1,3 +1,9 @@
+"""成员与团队服务。
+
+在 Gitea 组织内维护 read/write/admin 三个稳定团队，并管理项目
+成员在对应团队中的加入与移除。
+"""
+
 from __future__ import annotations
 
 import re
@@ -5,11 +11,13 @@ import re
 from ..client import GiteaApiError
 
 
+# 角色到（团队名, 权限）的固定映射，团队名在 Gitea 侧保持稳定。
 TEAM_DEFINITIONS = {
     "read": ("sm-read", "read"),
     "write": ("sm-write", "write"),
     "admin": ("sm-admin", "admin"),
 }
+# 非 admin 团队按仓库单元（unit）逐项授权，admin 团队整体授权。
 _TEAM_REPOSITORY_UNITS = (
     "repo.actions",
     "repo.code",
@@ -24,7 +32,15 @@ _STABLE_USERNAME = re.compile(r"^sm-u-[1-9][0-9]{0,34}$")
 
 
 class TeamService:
+    """团队服务：确保项目三角色团队存在并管理写权限开关。"""
+
     def __init__(self, *, client, store):
+        """初始化服务依赖。
+
+        Args:
+            client: Gitea API 客户端。
+            store: 团队映射存储仓储。
+        """
         self._client = client
         self._store = store
 
@@ -35,6 +51,20 @@ class TeamService:
         organization_name: str,
         organization_id: int,
     ) -> dict[str, dict]:
+        """确保项目组织下三个角色团队存在，缺失时创建。
+
+        Args:
+            project_id: 项目 UUID。
+            organization_name: Gitea 组织名。
+            organization_id: Gitea 组织 ID。
+
+        Returns:
+            角色到团队映射记录字典的映射。
+
+        Raises:
+            ValueError: 团队列表响应非法、团队名不匹配、团队 ID 非法
+                或权限校验失败。
+        """
         teams = self._client.request("GET", f"/orgs/{organization_name}/teams")
         if not isinstance(teams, list):
             raise ValueError("Gitea team list response is invalid")
@@ -83,6 +113,19 @@ class TeamService:
         project_id: object,
         enabled: bool,
     ) -> dict:
+        """切换项目 write 团队的启用状态（启用为 write，停用降级为 read）。
+
+        Args:
+            project_id: 项目 UUID。
+            enabled: 是否启用写权限。
+
+        Returns:
+            更新后的 write 团队映射记录。
+
+        Raises:
+            ValueError: enabled 非布尔值、Gitea 团队响应非法或身份不一致。
+            LookupError: write 团队映射不可用。
+        """
         if type(enabled) is not bool:
             raise ValueError("write team enabled flag is invalid")
         mapping = self._store.get_team_mapping(str(project_id), "write")
@@ -133,11 +176,34 @@ class TeamService:
 
 
 class MembershipService:
+    """成员服务：把项目成员加入或移出对应角色的 Gitea 团队。"""
+
     def __init__(self, *, client, store):
+        """初始化服务依赖。
+
+        Args:
+            client: Gitea API 客户端。
+            store: 团队映射存储仓储。
+        """
         self._client = client
         self._store = store
 
     def add_member(self, *, project_id: object, role: str, username: str):
+        """把成员加入项目对应角色的团队。
+
+        Args:
+            project_id: 项目 UUID。
+            role: 角色，须为 ``TEAM_DEFINITIONS`` 中的键。
+            username: 稳定的 Gitea 用户名（``sm-u-<id>`` 形式）。
+
+        Returns:
+            Gitea API 的加入结果。
+
+        Raises:
+            ValueError: 项目退役围栏已激活、角色或用户名非法、
+                团队映射缺失时由 ``_team_id`` 抛出 LookupError。
+            LookupError: 团队映射不可用。
+        """
         fence = getattr(self._store, "project_retirement_fenced", None)
         if callable(fence) and fence(str(project_id)) is True:
             raise ValueError("project repository retirement fence is active")
@@ -146,6 +212,21 @@ class MembershipService:
         return self._client.request("PUT", f"/teams/{team_id}/members/{normalized_username}")
 
     def remove_member(self, *, project_id: object, role: str, username: str):
+        """把成员从项目对应角色的团队移除；成员已不存在（404）时返回 ``None``。
+
+        Args:
+            project_id: 项目 UUID。
+            role: 角色，须为 ``TEAM_DEFINITIONS`` 中的键。
+            username: 稳定的 Gitea 用户名。
+
+        Returns:
+            Gitea API 的移除结果；成员不存在时返回 ``None``。
+
+        Raises:
+            GiteaApiError: 除 404 以外的移除失败。
+            ValueError: 角色或用户名非法。
+            LookupError: 团队映射不可用。
+        """
         team_id = self._team_id(project_id, role)
         normalized_username = _username(username)
         try:
@@ -156,6 +237,19 @@ class MembershipService:
             raise
 
     def _team_id(self, project_id: object, role: str) -> int:
+        """解析项目指定角色对应的 Gitea 团队 ID。
+
+        Args:
+            project_id: 项目 UUID。
+            role: 角色名。
+
+        Returns:
+            正整数团队 ID。
+
+        Raises:
+            ValueError: 角色不在定义集合内或团队 ID 非法。
+            LookupError: 团队映射不可用。
+        """
         if role not in TEAM_DEFINITIONS:
             raise ValueError("role is invalid")
         mapping = self._store.get_team_mapping(str(project_id), role)
@@ -165,6 +259,17 @@ class MembershipService:
 
 
 def _positive_team_id(value: object) -> int:
+    """从团队映射或 Gitea 响应中提取正整数团队 ID。
+
+    Args:
+        value: 团队映射字典或 Gitea 团队响应。
+
+    Returns:
+        正整数团队 ID。
+
+    Raises:
+        ValueError: 值不是字典、ID 为布尔值、无法转整数或非正数。
+    """
     if not isinstance(value, dict):
         raise ValueError("team id is invalid")
     raw = value["team_id"] if "team_id" in value else value.get("id")
@@ -180,6 +285,15 @@ def _positive_team_id(value: object) -> int:
 
 
 def _validate_team_permissions(team: dict, permission: str) -> None:
+    """校验 Gitea 团队响应的权限与仓库单元授权是否符合预期。
+
+    Args:
+        team: Gitea 团队响应字典。
+        permission: 期望权限（admin 时整体校验，其余按单元校验）。
+
+    Raises:
+        ValueError: 权限不匹配、units_map 缺失或与期望单元授权不一致。
+    """
     actual_permission = str(team.get("permission") or "")
     if permission == "admin":
         if actual_permission != "admin":
@@ -196,6 +310,15 @@ def _validate_team_permissions(team: dict, permission: str) -> None:
 
 
 def _has_team_permissions(team: dict, permission: str) -> bool:
+    """判断团队当前权限是否已符合期望（不抛错的宽松校验）。
+
+    Args:
+        team: Gitea 团队响应字典。
+        permission: 期望权限。
+
+    Returns:
+        权限校验通过返回 ``True``，否则返回 ``False``。
+    """
     try:
         _validate_team_permissions(team, permission)
     except ValueError:
@@ -204,6 +327,17 @@ def _has_team_permissions(team: dict, permission: str) -> bool:
 
 
 def _username(value: object) -> str:
+    """校验稳定的 Gitea 用户名格式。
+
+    Args:
+        value: 待校验的用户名原始值。
+
+    Returns:
+        符合 ``sm-u-<正整数>`` 格式的用户名。
+
+    Raises:
+        ValueError: 用户名不符合稳定格式。
+    """
     text = str(value or "")
     if not _STABLE_USERNAME.fullmatch(text):
         raise ValueError("username is invalid")

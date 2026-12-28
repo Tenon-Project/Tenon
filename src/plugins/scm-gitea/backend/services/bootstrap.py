@@ -1,3 +1,10 @@
+"""Gitea Provider 引导（bootstrap）服务。
+
+管理员提交一次确认后，worker 用引导管理员账号创建服务账号与
+全权限 token，把最终 token 晋升到正式 Secret 命名空间，并清理
+引导期的临时账号与凭据。
+"""
+
 from __future__ import annotations
 
 import base64
@@ -18,14 +25,31 @@ from ..client import (
 
 _IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,127}")
 _USERNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,38}[A-Za-z0-9])?")
+# 引导期临时 Secret 的存活时间（24 小时）。
 _BOOTSTRAP_SECRET_TTL = timedelta(hours=24)
 
 
 def _utc_now() -> datetime:
+    """返回当前 UTC 时间。
+
+    Returns:
+        带 UTC 时区的当前 ``datetime``。
+    """
     return datetime.now(timezone.utc)
 
 
 def _secret_ref(result: object) -> str:
+    """从 Secret Port 存储结果中提取插件 SecretRef 引用。
+
+    Args:
+        result: 存储回调的返回值（字典或带 ``secret_ref`` 属性的对象）。
+
+    Returns:
+        以 ``plugin-secret://`` 开头的引用字符串。
+
+    Raises:
+        RuntimeError: Secret Port 未返回插件 SecretRef。
+    """
     if isinstance(result, dict):
         value = result.get("secret_ref")
     else:
@@ -37,6 +61,15 @@ def _secret_ref(result: object) -> str:
 
 
 def _public_operation(row: dict | None) -> dict | None:
+    """把引导操作内部记录转换为对外公开视图。
+
+    Args:
+        row: 引导操作记录，``None`` 表示不存在。
+
+    Returns:
+        公开视图字典（operation_id/state/ready/attempts/error_code）；
+        输入为 ``None`` 时返回 ``None``。
+    """
     if row is None:
         return None
     return {
@@ -49,6 +82,8 @@ def _public_operation(row: dict | None) -> dict | None:
 
 
 class ProviderBootstrapControlPlane:
+    """Provider 引导控制平面：校验管理员请求并创建引导操作。"""
+
     def __init__(
         self,
         *,
@@ -60,6 +95,21 @@ class ProviderBootstrapControlPlane:
         now: Callable[[], datetime] = _utc_now,
         uuid4: Callable[[], uuid.UUID] = uuid.uuid4,
     ) -> None:
+        """初始化控制平面并校验引导用户名。
+
+        Args:
+            store: 引导操作存储仓储。
+            bootstrap_username: 引导管理员用户名，须以 ``sm-bootstrap-``
+                开头且不得为 ``sm-scm-service``。
+            store_secret: Secret 存储回调。
+            delete_secret: Secret 删除回调。
+            dispatch: worker 任务派发回调。
+            now: 当前时间提供函数。
+            uuid4: UUID 生成函数。
+
+        Raises:
+            ValueError: 引导用户名不合法。
+        """
         username = str(bootstrap_username or "").strip()
         if (
             not _USERNAME.fullmatch(username)
@@ -76,6 +126,11 @@ class ProviderBootstrapControlPlane:
         self._uuid4 = uuid4
 
     def status(self) -> dict[str, object]:
+        """返回引导就绪状态与最近一次操作。
+
+        Returns:
+            含 ``ready`` 与 ``operation``（公开视图或 ``None``）的字典。
+        """
         operation = self._store.latest_bootstrap_operation()
         return {
             "ready": bool(self._store.provider_ready()),
@@ -90,6 +145,23 @@ class ProviderBootstrapControlPlane:
         confirm: str,
         idempotency_key: str,
     ) -> dict[str, object]:
+        """受理管理员的引导请求：校验、存密、落库并派发 worker。
+
+        Args:
+            requested_by_user_id: 发起请求的管理员用户主键（正整数）。
+            password: 引导管理员密码（16~255 字符，无控制字符）。
+            confirm: 显式确认串，必须为 ``BOOTSTRAP``。
+            idempotency_key: 幂等键（8~128 位安全字符）。
+
+        Returns:
+            引导操作的公开视图字典；Provider 已就绪或幂等命中时
+            返回既有操作。
+
+        Raises:
+            PermissionError: 请求者不是已认证管理员。
+            ValueError: 确认串、幂等键、密码非法，幂等键冲突，或
+                引导已在进行中。
+        """
         if isinstance(requested_by_user_id, bool) or not isinstance(
             requested_by_user_id,
             int,
@@ -163,6 +235,8 @@ class ProviderBootstrapControlPlane:
 
 
 class ProviderBootstrapWorker:
+    """Provider 引导 worker：创建服务账号、晋升 token 并清理引导凭据。"""
+
     def __init__(
         self,
         *,
@@ -177,6 +251,23 @@ class ProviderBootstrapWorker:
         password_factory: Callable[[], str] = lambda: secrets.token_urlsafe(48),
         now: Callable[[], datetime] = _utc_now,
     ) -> None:
+        """初始化 worker 并校验最终 Secret 位置。
+
+        Args:
+            store: 引导操作存储仓储。
+            basic_client_factory: 构造 HTTP Basic 认证客户端的工厂。
+            token_client_factory: 构造 token 认证客户端的工厂。
+            resolve_secret: 按引用解析 Secret 的回调。
+            store_secret: 持久化 Secret 的回调。
+            delete_secret: 删除 Secret 的回调。
+            final_secret_namespace: 最终服务 token 的 Secret 命名空间。
+            final_secret_key: 最终服务 token 的 Secret 键。
+            password_factory: 服务账号密码生成函数。
+            now: 当前时间提供函数。
+
+        Raises:
+            ValueError: 最终 Secret 命名空间或键为空。
+        """
         self._store = store
         self._basic_client_factory = basic_client_factory
         self._token_client_factory = token_client_factory
@@ -191,6 +282,14 @@ class ProviderBootstrapWorker:
             raise ValueError("final service Secret location is invalid")
 
     def process(self, operation_id: str) -> dict[str, object]:
+        """认领并处理一条引导操作；失败时落 cleanup_pending/failed 状态。
+
+        Args:
+            operation_id: 引导操作 UUID。
+
+        Returns:
+            引导操作的公开视图字典。
+        """
         row = self._store.claim_bootstrap_operation(
             str(operation_id),
             now=self._now(),
@@ -222,12 +321,32 @@ class ProviderBootstrapWorker:
             return _public_operation(updated)
 
     def _existing_service_token(self, row: dict) -> str:
+        """读取操作记录中已暂存的服务 token；无记录时返回空串。
+
+        Args:
+            row: 引导操作记录。
+
+        Returns:
+            已解析的服务 token；未暂存时返回 ``""``。
+        """
         ref = str(row.get("service_token_secret_ref") or "")
         if not ref:
             return ""
         return str(self._resolve_secret(ref) or "")
 
     def _provision_service_token(self, row: dict) -> str:
+        """创建服务账号与全权限 token：引导 token 用后即删。
+
+        Args:
+            row: 引导操作记录。
+
+        Returns:
+            新创建的服务账号 token 明文。
+
+        Raises:
+            RuntimeError: 引导管理员密码不可用、Gitea token 响应
+                与请求不符或服务账号凭据异常。
+        """
         operation_id = str(row["id"])
         admin_password = str(
             self._resolve_secret(str(row["bootstrap_password_secret_ref"])) or ""
@@ -339,6 +458,17 @@ class ProviderBootstrapWorker:
                 pass
 
     def _service_password(self, row: dict) -> tuple[str, str]:
+        """获取（或生成并持久化）服务账号密码。
+
+        Args:
+            row: 引导操作记录。
+
+        Returns:
+            ``(密码明文, Secret 引用)`` 二元组。
+
+        Raises:
+            RuntimeError: 生成的密码长度不足 24 字符。
+        """
         ref = str(row.get("service_password_secret_ref") or "")
         if ref:
             value = str(self._resolve_secret(ref) or "")
@@ -365,6 +495,19 @@ class ProviderBootstrapWorker:
         return value, ref
 
     def _cleanup_and_promote(self, row: dict, service_token: str) -> dict[str, object]:
+        """清理引导管理员账号并把服务 token 晋升到正式 Secret。
+
+        Args:
+            row: 引导操作记录。
+            service_token: 服务账号 token 明文。
+
+        Returns:
+            状态更新为 completed 的引导操作公开视图。
+
+        Raises:
+            RuntimeError: 服务 token 不属于管理服务账号，或引导
+                管理员账号仍存在。
+        """
         operation_id = str(row["id"])
         client = self._token_client_factory(service_token)
         current_user = client.request("GET", "/user")
@@ -415,6 +558,16 @@ class ProviderBootstrapWorker:
 
     @staticmethod
     def _delete_named_tokens(client, username: str, token_name: str) -> None:
+        """删除指定用户名下同名 token（幂等清理）。
+
+        Args:
+            client: Gitea API 客户端。
+            username: token 所属用户名。
+            token_name: 要删除的 token 名称。
+
+        Raises:
+            RuntimeError: token 列表响应非法或 token ID 非法。
+        """
         rows = client.request(
             "GET",
             f"/users/{username}/tokens",
@@ -432,6 +585,19 @@ class ProviderBootstrapWorker:
 
     @staticmethod
     def _validated_token(value: object, *, expected_name: str) -> tuple[int, str]:
+        """校验 Gitea token 创建响应并提取 (token ID, token 明文)。
+
+        Args:
+            value: token 创建响应。
+            expected_name: 期望的 token 名称。
+
+        Returns:
+            ``(token_id, token)`` 二元组。
+
+        Raises:
+            RuntimeError: 响应不是字典、ID 非法、名称不符、token
+                缺失/过短或 scopes 不为 ``["all"]``。
+        """
         if not isinstance(value, dict):
             raise RuntimeError("Gitea token response is invalid")
         token_id = value.get("id")
@@ -450,7 +616,7 @@ class ProviderBootstrapWorker:
 
 
 class GiteaBasicClient:
-    """Gitea's access-token management endpoints require HTTP Basic auth."""
+    """Gitea 的 access-token 管理端点要求 HTTP Basic 认证。"""
 
     def __init__(
         self,
@@ -461,6 +627,18 @@ class GiteaBasicClient:
         base_url: str,
         timeout_seconds: int = 15,
     ) -> None:
+        """初始化 Basic 认证客户端并校验凭据与 base URL。
+
+        Args:
+            request: 底层 HTTP 请求回调（插件 SDK 受控出口）。
+            username: Basic 认证用户名。
+            password: Basic 认证密码。
+            base_url: Gitea API 基址。
+            timeout_seconds: 请求超时秒数，钳制在 1~30。
+
+        Raises:
+            ValueError: 用户名不合法、密码为空或 base URL 非法。
+        """
         self._request = request
         self._username = str(username or "")
         self._password = str(password or "")
@@ -470,6 +648,22 @@ class GiteaBasicClient:
             raise ValueError("Gitea Basic credentials are invalid")
 
     def request(self, method: str, path: str, *, json: object = None, params=None):
+        """发起一次带 Basic 认证的 Gitea API 请求。
+
+        Args:
+            method: HTTP 方法，限 GET/POST/PATCH/DELETE。
+            path: Gitea API 相对路径。
+            json: 请求体 JSON 数据，``None`` 表示不带请求体。
+            params: 查询参数字典，空或 ``None`` 时省略。
+
+        Returns:
+            响应 JSON 解析结果；204 无内容响应返回 ``None``。
+
+        Raises:
+            ValueError: HTTP 方法不受支持或路径不合法。
+            GiteaApiError: 响应状态码不在 2xx、缺少状态码或响应体
+                不是合法 JSON。
+        """
         normalized_method = str(method or "").upper()
         if normalized_method not in {"GET", "POST", "PATCH", "DELETE"}:
             raise ValueError("method is not allowed")
@@ -508,6 +702,17 @@ class GiteaBasicClient:
             raise GiteaApiError("Gitea bootstrap returned invalid JSON") from exc
 
     def get_optional(self, path: str):
+        """发起 GET 请求，资源不存在（404）时返回 ``None`` 而非抛错。
+
+        Args:
+            path: Gitea API 相对路径。
+
+        Returns:
+            响应 JSON；当响应为 404 时返回 ``None``。
+
+        Raises:
+            GiteaApiError: 除 404 以外的请求失败。
+        """
         try:
             return self.request("GET", path)
         except GiteaApiError as exc:

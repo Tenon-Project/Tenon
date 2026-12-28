@@ -34,6 +34,18 @@ class PatFallbackService:
         ttl_seconds: int = _PAT_FALLBACK_DEFAULT_TTL_SECONDS,
         now: Callable[[], datetime] | None = None,
     ) -> None:
+        """初始化服务并校验 TTL 配置。
+
+        Args:
+            client: Gitea API 客户端。
+            store: PAT grant 存储仓储。
+            allow_fallback: 是否允许 PAT fallback，默认关闭。
+            ttl_seconds: PAT 存活秒数，须在 1~600 之间。
+            now: 当前时间提供函数，缺省返回 UTC 当前时间。
+
+        Raises:
+            ValueError: TTL 不是 1~600 范围内的整数。
+        """
         self._client = client
         self._store = store
         self._allow_fallback = bool(allow_fallback)
@@ -59,15 +71,23 @@ class PatFallbackService:
     ) -> dict[str, object]:
         """创建短期 PAT 并绑定 grant。
 
-        :param owner_plugin_id: 所属插件 ID。
-        :param workspace_id: 工作区 UUID。
-        :param project_id: 项目 UUID。
-        :param user_id: 用户 ID。
-        :param repository_ids: 仓库 ID 元组。
-        :param scope: 权限范围（read:repository / write:repository）。
-        :param fencing_epoch: 隔离代次。
-        :returns: grant 信息（含 password 即 PAT 明文，仅此一次返回）。
-        :raises PatFallbackDisabled: PAT fallback 未启用。
+        Args:
+            owner_plugin_id: 所属插件 ID。
+            workspace_id: 工作区 UUID。
+            project_id: 项目 UUID。
+            user_id: 用户 ID。
+            repository_ids: 仓库 ID 元组。
+            scope: 权限范围（read:repository / write:repository）。
+            fencing_epoch: 隔离代次（正整数）。
+
+        Returns:
+            grant 信息字典（含 password 即 PAT 明文，仅此一次返回）。
+
+        Raises:
+            PatFallbackDisabled: PAT fallback 未启用。
+            ValueError: scope 非法、fencing_epoch 非法或当前时间无时区。
+            RuntimeError: Gitea PAT 响应非法、未返回 token 或
+                未返回可撤销的 token ID。
         """
         if not self._allow_fallback:
             raise PatFallbackDisabled("PAT fallback is not enabled")
@@ -139,8 +159,13 @@ class PatFallbackService:
     ) -> None:
         """删除 Gitea PAT。404 容错（token 已不存在）。
 
-        :param gitea_username: Gitea 用户名。
-        :param gitea_token_id: Gitea token ID。
+        Args:
+            gitea_username: Gitea 用户名。
+            gitea_token_id: Gitea token ID（正整数）。
+
+        Raises:
+            ValueError: gitea_token_id 非法。
+            GiteaApiError: 除 404 以外的删除失败。
         """
         if isinstance(gitea_token_id, bool) or not isinstance(gitea_token_id, int) or gitea_token_id <= 0:
             raise ValueError("gitea token id is invalid")
@@ -161,6 +186,13 @@ class PatRevocationOutboxWorker:
         pat_service: PatFallbackService,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
+        """初始化 worker 依赖。
+
+        Args:
+            store: PAT 撤销 outbox 存储仓储。
+            pat_service: PAT 服务，执行实际 token 删除。
+            clock: 当前时间提供函数，缺省返回 UTC 当前时间。
+        """
         self._store = store
         self._service = pat_service
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -168,7 +200,8 @@ class PatRevocationOutboxWorker:
     def process_one(self) -> dict[str, object]:
         """处理一条 outbox 条目。
 
-        :returns: 处理结果（completed/retry/idle）。
+        Returns:
+            处理结果字典，``status`` 取 completed/retry/idle。
         """
         now = self._clock()
         item = self._store.claim_pat_revocation(now)
