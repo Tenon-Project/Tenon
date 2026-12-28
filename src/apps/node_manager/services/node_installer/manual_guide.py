@@ -265,9 +265,10 @@ def _build_windows_commands(
         else ""
     )
     clean_dir = install_dir.rstrip("\\/")
+    config_path = clean_dir + "\\config.toml"
     write_config = (
         f"New-Item -ItemType Directory -Force -Path {_ps_quote(clean_dir)} | Out-Null\n"
-        f"Copy-Item -LiteralPath '.\\config.toml' -Destination {_ps_quote(f'{clean_dir}\\config.toml')} -Force"
+        f"Copy-Item -LiteralPath '.\\config.toml' -Destination {_ps_quote(config_path)} -Force"
         f"{ca_copy}"
     )
 
