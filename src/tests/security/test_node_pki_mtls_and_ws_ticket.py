@@ -61,12 +61,14 @@ class _InMemoryRedis:
     """线程安全的轻量级 Redis 桩，覆盖 raw string / SET NX EX / ZSet / PubSub。"""
 
     def __init__(self) -> None:
+        """初始化锁、键值表、有序集合与已发布消息记录。"""
         self._lock = threading.Lock()
         self.kv: dict[str, tuple[str, int | None]] = {}
         self.zsets: dict[str, dict[str, float]] = {}
         self.published: list[tuple[str, str]] = []
 
     def set(self, key: str, value: str, *, ex: int | None = None, nx: bool = False):
+        """写入字符串值；nx 为真时键已存在则不覆盖。"""
         with self._lock:
             if nx and key in self.kv:
                 return False
@@ -74,11 +76,13 @@ class _InMemoryRedis:
             return True
 
     def get(self, key: str):
+        """读取字符串值，键不存在返回 None。"""
         with self._lock:
             entry = self.kv.get(key)
             return entry[0] if entry is not None else None
 
     def incr(self, key: str) -> int:
+        """计数器自增并返回新值，保留原有 TTL。"""
         with self._lock:
             cur = int(self.kv[key][0]) if key in self.kv else 0
             ttl = self.kv[key][1] if key in self.kv else None
@@ -87,6 +91,7 @@ class _InMemoryRedis:
             return nxt
 
     def expire(self, key: str, ttl: int, nx: bool = False) -> bool:
+        """设置键的 TTL；nx 为真时已有 TTL 的键不被覆盖。"""
         with self._lock:
             if key not in self.kv:
                 return False
@@ -97,9 +102,11 @@ class _InMemoryRedis:
             return True
 
     def pipeline(self):
+        """返回一个批量操作管道。"""
         return _InMemoryPipeline(self)
 
     def zadd(self, key: str, mapping: dict[str, float]) -> int:
+        """向有序集合写入成员与分值，返回新增成员数。"""
         with self._lock:
             z = self.zsets.setdefault(key, {})
             added = 0
@@ -110,6 +117,7 @@ class _InMemoryRedis:
             return added
 
     def zremrangebyscore(self, key: str, min_score: str | float, max_score: str | float) -> int:
+        """按分值区间删除有序集合成员，返回删除数量。"""
         with self._lock:
             z = self.zsets.get(key)
             if not z:
@@ -122,6 +130,7 @@ class _InMemoryRedis:
             return len(to_del)
 
     def zscore(self, key: str, member: str):
+        """读取有序集合成员的分值，不存在返回 None。"""
         with self._lock:
             z = self.zsets.get(key)
             if not z:
@@ -129,25 +138,32 @@ class _InMemoryRedis:
             return z.get(str(member))
 
     def publish(self, channel: str, message: str) -> int:
+        """记录一条 PubSub 发布消息并返回接收者数量。"""
         with self._lock:
             self.published.append((channel, message))
             return 1
 
 
 class _InMemoryPipeline:
+    """内存 Redis 管道桩，按入队顺序在 execute 时依次执行。"""
+
     def __init__(self, redis_stub: _InMemoryRedis) -> None:
+        """绑定目标 Redis 桩并初始化空操作队列。"""
         self._r = redis_stub
         self._ops: list = []
 
     def incr(self, key: str):
+        """入队一次自增操作。"""
         self._ops.append(("incr", key))
         return self
 
     def expire(self, key: str, ttl: int, nx: bool = False):
+        """入队一次 TTL 设置操作。"""
         self._ops.append(("expire", key, ttl, nx))
         return self
 
     def execute(self):
+        """按入队顺序执行全部操作并返回结果列表。"""
         res = []
         for op in self._ops:
             if op[0] == "incr":
@@ -158,6 +174,7 @@ class _InMemoryPipeline:
 
 
 def _build_csr(private_key, cn: str = "ignored-cn", san_uris: list[str] | None = None) -> str:
+    """用给定私钥构造 PEM 格式的证书签名请求，可选附加 SPIFFE SAN。"""
     builder = x509.CertificateSigningRequestBuilder().subject_name(
         x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
     )
@@ -175,7 +192,10 @@ def _build_csr(private_key, cn: str = "ignored-cn", san_uris: list[str] | None =
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class NodePkiAndWsTicketTests(BaseTestCase):
+    """内置 CA 生命周期、节点注册与续期、CRL 吊销及浏览器 WS 票据边界。"""
+
     def setUp(self):
+        """准备测试数据并把 PKI 相关模块的 Redis 客户端替换为内存桩。"""
         super().setUp()
         self.redis_stub = _InMemoryRedis()
         self.redis_patchers = [
@@ -189,6 +209,7 @@ class NodePkiAndWsTicketTests(BaseTestCase):
             self.addCleanup(p.stop)
 
     def test_builtin_ca_init_idempotent_external_mount_and_public_ca_endpoint(self, tmp_path=None):
+        """内置 CA 初始化幂等、共享文件同步，外部 CA 挂载后优先启用。"""
         shared_ca = os.path.join("/tmp", f"tenon-test-ca-{uuid.uuid4().hex}.crt")
         self.addCleanup(lambda: os.path.exists(shared_ca) and os.unlink(shared_ca))
 
@@ -298,6 +319,7 @@ class NodePkiAndWsTicketTests(BaseTestCase):
             self.assertEqual(key_path.read_bytes(), first_key)
 
     def test_enroll_csr_validation_and_spiffe_san_forcing(self):
+        """注册接口拒绝弱密钥、篡改 CSR 与错配节点，并强制覆写 CN 与 SPIFFE SAN。"""
         node = self.create_node("enroll-csr-node")
         other_node = self.create_node("enroll-other-node")
         issued = issue_bootstrap_token(str(node.uuid), created_by=self.admin_user)
@@ -398,6 +420,7 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         self.assertEqual(resp2.status_code, 401)
 
     def _create_node_with_secret(self, name: str) -> tuple[Node, str]:
+        """创建一个节点并返回节点对象与其明文 token。"""
         from src.apps.node_manager.services.node_lifecycle import CreateNodeCommand, NodeLifecycleService
 
         res = NodeLifecycleService.create_node(
@@ -416,6 +439,7 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         return Node.objects.get(uuid=res.node_uuid), res.token
 
     def test_enroll_accepts_ed25519_and_legacy_node_token_hmac_and_blocks_replay(self):
+        """Ed25519 注册成功，遗留 node token 的 HMAC 证明可重放校验被拦截。"""
         node, plain_token = self._create_node_with_secret("legacy-upgrade-node")
         ed_key = ed25519.Ed25519PrivateKey.generate()
         csr_pem = _build_csr(ed_key)
@@ -460,6 +484,7 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         self.assertEqual(tamper.status_code, 401)
 
     def test_expired_bootstrap_token_rejected_with_401(self):
+        """已过期的 Bootstrap Token 注册返回 401。"""
         node = self.create_node("expired-boot-node")
         issued = issue_bootstrap_token(str(node.uuid), created_by=self.admin_user, ttl_seconds=60)
         NodeBootstrapToken.objects.filter(token_id=issued["token_id"]).update(
@@ -478,6 +503,7 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         self.assertEqual(resp.status_code, 401)
 
     def test_bootstrap_token_endpoint_permission_and_unknown_fields(self):
+        """签发 Bootstrap Token 的接口按角色放行，并拒绝未知字段。"""
         node = self.create_node("boot-perm-node")
         url = f"/api/nodes/{node.uuid}/bootstrap-token"
 
@@ -509,6 +535,7 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         self.assertIn("bootstrap_token", ok.json()["data"])
 
     def test_renew_cert_internal_secret_and_crl_revocation_backfill(self):
+        """续期需内部密钥且旧证书立即入 CRL；吊销走 CRL、PubSub 与踢下线钩子。"""
         node = self.create_node("renew-crl-node")
         other_node = self.create_node("other-node-crl")
         issued = issue_bootstrap_token(str(node.uuid), created_by=self.admin_user)
@@ -615,6 +642,7 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         self.assertTrue(is_certificate_revoked_in_crl(serial2))
 
     def test_ws_ticket_permissions_ssrf_encryption_and_command_policy(self):
+        """WS 票据按权限分档签发，禁止遗留 SSH 跳板字段并注入命令拦截策略。"""
         from src.apps.setting.entity.Config import Config
         from src.apps.setting.models import Settings
 
@@ -744,6 +772,7 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         )
 
     def test_system_sync_initializes_ca_and_backfills_crl_and_manifest_validates(self):
+        """系统同步初始化 CA、回填未过期 CRL，且模块清单校验无违规。"""
         from src.apps.core.modules.registry import default_module_registry
         from src.apps.install.services.system_sync import _run_sync_steps
 
@@ -792,6 +821,7 @@ class NodeBootstrapConcurrencyTests(TransactionBaseTestCase):
     """并发抢兑同一一次性 Bootstrap Token，必须仅 1 个成功、其余返回 401。"""
 
     def test_concurrent_bootstrap_token_race_only_one_succeeds(self):
+        """并发抢兑同一一次性 Token 时只有一个成功，其余全部失败。"""
         node = self.create_node("concurrent-enroll-node")
         ensure_active_ca()
         issued = issue_bootstrap_token(str(node.uuid), created_by=self.admin_user)

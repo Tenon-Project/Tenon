@@ -26,10 +26,12 @@ from src.util.signUtil import verify_signature as panel_verify_signature
 
 
 def _node_repo_root() -> Path:
+    """返回伴生 Node 仓库的根目录路径。"""
     return Path(__file__).resolve().parents[3] / "node"
 
 
 def test_panel_node_bundle_signing_mldsa87_roundtrip_and_ed25519_rejected():
+    """插件包用 ML-DSA-87 签名可跨仓验签，旧 ed25519/v1 被降级拒止。"""
     node_root = str(_node_repo_root())
     if node_root not in sys.path:
         sys.path.insert(0, node_root)
@@ -80,6 +82,7 @@ def test_panel_node_bundle_signing_mldsa87_roundtrip_and_ed25519_rejected():
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 def test_panel_node_hmac_sha512_cross_verify_and_sha256_rejected():
+    """Panel 与 Node 的 HMAC-SHA512 签名互验通过，旧 SHA-256 一律拒绝。"""
     node_root = str(_node_repo_root())
     if node_root not in sys.path:
         sys.path.insert(0, node_root)
@@ -131,6 +134,7 @@ def test_panel_node_hmac_sha512_cross_verify_and_sha256_rejected():
 
 
 def test_panel_node_terminal_ephemeral_aes256gcm_and_fernet_rejected():
+    """终端临时凭据用 AES-256-GCM 信封传输，旧 Fernet 票据被拒绝。"""
     node_root = str(_node_repo_root())
     if node_root not in sys.path:
         sys.path.insert(0, node_root)

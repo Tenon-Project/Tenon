@@ -1,3 +1,5 @@
+"""OceanBase MySQL 模式兼容性测试：版本判定、DDL 拆分与连接串往返。"""
+
 from types import SimpleNamespace
 
 from Tenon.db_backends.oceanbase.features import DatabaseFeatures
@@ -9,6 +11,7 @@ from src.apps.install.serializers import DatabaseConfigSerializer
 
 
 def test_oceanbase_backend_accepts_compatible_server_version_and_transactions():
+    """OceanBase 后端接受兼容的服务端版本并支持事务。"""
     features = object.__new__(DatabaseFeatures)
     features.connection = SimpleNamespace(mysql_is_mariadb=False)
 
@@ -17,10 +20,12 @@ def test_oceanbase_backend_accepts_compatible_server_version_and_transactions():
 
 
 def test_oceanbase_schema_editor_splits_foreign_key_ddl():
+    """OceanBase schema 编辑器禁用内联外键 DDL，改为拆分执行。"""
     assert DatabaseSchemaEditor.sql_create_column_inline_fk is None
 
 
 def test_oceanbase_install_config_round_trips_with_mysql_tenant_username():
+    """带租户后缀的用户名在安装配置与连接串之间可无损往返。"""
     config = {
         "type": "oceanbase",
         "host": "127.0.0.1",
@@ -43,6 +48,7 @@ def test_oceanbase_install_config_round_trips_with_mysql_tenant_username():
 
 
 def test_oceanbase_url_uses_port_2881_by_default():
+    """OceanBase 连接串缺省端口为 2881。"""
     parsed = parse_database_url("oceanbase://root%40test:secret@localhost/tenon")
 
     assert parsed is not None
@@ -50,6 +56,7 @@ def test_oceanbase_url_uses_port_2881_by_default():
 
 
 def test_oceanbase_install_payload_is_accepted_by_serializer_and_validator():
+    """OceanBase 安装配置可通过序列化器校验与连通性校验。"""
     payload = {
         "type": "oceanbase",
         "host": "127.0.0.1",

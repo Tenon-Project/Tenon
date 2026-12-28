@@ -28,9 +28,11 @@ def test_server_side_copy_falls_back_to_streaming_and_filters_response_headers(m
     calls = {}
 
     def copy_object(*args, **kwargs):
+        """模拟对象存储不支持服务端拷贝的场景。"""
         raise RuntimeError("copy unsupported")
 
     def put_object(bucket, target, stream, length, **kwargs):
+        """记录回退流式拷贝时实际传入的参数。"""
         calls.update(
             bucket=bucket,
             target=target,

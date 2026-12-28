@@ -1,3 +1,5 @@
+"""插件 nodes 系统服务的可见性、授权、脱敏与范围隔离回归。"""
+
 from __future__ import annotations
 
 import pytest
@@ -20,8 +22,11 @@ from src.util.cache_keys import CACHE_KEY_NODE_USAGE
 
 @pytest.mark.security
 class NodesPluginServiceTests(BaseTestCase):
+    """插件经 nodes 服务读取节点数据时的宿主侧约束。"""
+
     @staticmethod
     def _grants():
+        """返回节点列表、详情、运行时与性能四类操作授权。"""
         return (
             SystemOperationGrant("nodes", "visible.list", "list visible nodes"),
             SystemOperationGrant("nodes", "detail.read", "read visible node state"),
@@ -31,6 +36,7 @@ class NodesPluginServiceTests(BaseTestCase):
 
     @staticmethod
     def _identity(user_id):
+        """构造指定最终用户的插件调用身份。"""
         return PluginInvocationIdentity(
             caller_plugin_id="agent-ops-module", final_user_id=user_id, project_ids=(),
             invocation_id="nodes-plugin-service-test", source="event",
@@ -38,9 +44,11 @@ class NodesPluginServiceTests(BaseTestCase):
 
     @staticmethod
     def _dispatcher():
+        """构造只注册了 nodes 服务的分发器。"""
         return SystemServiceDispatcher(SystemServiceRegistry((NODES_PLUGIN_SERVICE,)))
 
     def test_detail_uses_host_visibility_and_sanitizes_live_usage(self):
+        """节点详情按宿主可见性判定，并剔除实时用量中的无关字段。"""
         node = self.create_node(name="nodes-service-admin")
         cache.set(f"{CACHE_KEY_NODE_USAGE}_{node.uuid}", {
             "cpu": 34, "memory": 55.5, "disk": 120, "ignored": "secret",
@@ -57,6 +65,7 @@ class NodesPluginServiceTests(BaseTestCase):
         self.assertFalse(hasattr(detail, "ignored"))
 
     def test_regular_user_cannot_expand_visibility_with_plugin_payload(self):
+        """普通用户无法借插件入参扩大可见范围。"""
         node = self.create_node(name="nodes-service-hidden")
         result = self._dispatcher().dispatch(
             self._identity(self.regular_user.id), self._grants(), "nodes", "visible.list",
@@ -120,6 +129,7 @@ class NodesPluginServiceTests(BaseTestCase):
             )
 
     def test_online_filter_is_applied_inside_visible_scope(self):
+        """在线过滤在可见范围内生效，不越界返回不可见节点。"""
         offline = self.create_node(name="nodes-service-offline")
         online = self.create_node(name="nodes-service-online")
         from src.apps.node_manager.models import Node_BaseInfo
@@ -135,6 +145,7 @@ class NodesPluginServiceTests(BaseTestCase):
         self.assertEqual(tuple(node.node_id for node in result.nodes), (str(online.uuid),))
 
     def test_background_inventory_lists_only_online_nodes_without_admin_identity(self):
+        """后台清单身份只列在线节点，且不需要管理员身份。"""
         offline = self.create_node(name="inventory-offline")
         online = self.create_node(name="inventory-online")
         from src.apps.node_manager.models import Node_BaseInfo
@@ -163,6 +174,7 @@ class NodesPluginServiceTests(BaseTestCase):
         self.assertEqual(tuple(node.node_id for node in result.nodes), (str(online.uuid),))
 
     def test_inventory_service_identity_rejects_non_background_sources(self):
+        """清单服务只接受后台来源，HTTP/事件/插件 API 调用被拒。"""
         for source in ("http", "event", "plugin_api"):
             with self.subTest(source=source):
                 identity = PluginInvocationIdentity(
@@ -186,6 +198,7 @@ class NodesPluginServiceTests(BaseTestCase):
                     )
 
     def test_runtime_snapshot_drops_process_commands_and_invalid_network_values(self):
+        """运行时快照剔除进程命令行与环境变量，并丢弃非法网卡数值。"""
         node = self.create_node(name="nodes-service-runtime")
         cache.set(f"{CACHE_KEY_NODE_USAGE}_{node.uuid}", {
             "cpu_usage": 12,
@@ -211,6 +224,7 @@ class NodesPluginServiceTests(BaseTestCase):
         self.assertFalse(hasattr(snapshot.processes[0], "environ"))
 
     def test_performance_read_enforces_visibility_before_tdengine(self):
+        """性能读取在访问 TDengine 前先做可见性校验。"""
         node = self.create_node(name="nodes-service-hidden-performance")
         with self.assertRaises(PluginNotFoundError):
             self._dispatcher().dispatch(
@@ -221,6 +235,7 @@ class NodesPluginServiceTests(BaseTestCase):
             )
 
     def test_performance_read_returns_typed_bounded_points(self):
+        """性能读取返回类型化的有界数据点与派生百分比。"""
         from unittest.mock import AsyncMock, patch
         from src.apps.node_manager.models import Node_BaseInfo
 

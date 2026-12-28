@@ -1,3 +1,9 @@
+"""节点安装修复命令的审批委托安全测试。
+
+覆盖 Guard 审批被消费后修复命令才能执行、同一审批的精确重放保持幂等，
+以及命令内容、目标操作、请求人身份与 schema 版本被篡改时一律拒绝。
+"""
+
 from __future__ import annotations
 
 from unittest.mock import patch
@@ -26,7 +32,10 @@ from src.tests.base import BaseTestCase
 
 @pytest.mark.security
 class NodeInstallApprovalDelegationTests(BaseTestCase):
+    """审批委托链路：插件必须先取得审批，才能代为执行节点修复命令。"""
+
     def _approval_identity(self):
+        """构造发起审批的一方（agent-core）的调用身份。"""
         return PluginInvocationIdentity(
             caller_plugin_id="agent-core",
             final_user_id=self.admin_user.id,
@@ -36,6 +45,7 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
         )
 
     def _target_identity(self, approval_id):
+        """构造携带委托审批号的目标插件（install-repair-agent）调用身份。"""
         return PluginInvocationIdentity(
             caller_plugin_id="install-repair-agent",
             final_user_id=self.admin_user.id,
@@ -47,12 +57,14 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
 
     @staticmethod
     def _grants():
+        """返回本测试允许的审批执行操作授权集合。"""
         return tuple(
             SystemOperationGrant("approval_execution", operation, "approve exact repair")
             for operation in ("execution.request", "execution.decide")
         )
 
     def _create(self, task, command="systemctl restart sm-agent", key="agent-repair-idem-1"):
+        """为指定修复任务创建一条待审批的执行请求。"""
         payload = {
             "operation_id": "execute_ssh_command",
             "args": {"task_id": task.task_id, "command": command, "idempotency_key": key},
@@ -79,6 +91,7 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
             )
 
     def _approved(self, task, command="systemctl restart sm-agent", key="agent-repair-idem-1"):
+        """创建审批并直接批准，返回审批号。"""
         created = self._create(task, command, key)
         SystemServiceDispatcher(SystemServiceRegistry((APPROVAL_EXECUTION_PLUGIN_SERVICE,))).dispatch(
             self._approval_identity(), self._grants(), "approval_execution", "execution.decide",
@@ -87,6 +100,7 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
         return created.approval_id
 
     def _failed_task(self):
+        """构造一个处于失败状态的节点安装任务作为修复目标。"""
         return NodeInstallTask.objects.create(
             node=self.create_node(name="repair-delegation-node"),
             initiator=self.admin_user,
@@ -108,6 +122,7 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
 
     @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="worker-1")
     def test_approved_repair_consumes_in_same_transaction_and_exact_replay_is_idempotent(self, _enqueue):
+        """已审批的修复命令在同一事务内消费审批，精确重放保持幂等。"""
         from src.apps.plugin.guard_delegation import delegation_consumed_at
 
         task = self._failed_task()
@@ -127,6 +142,7 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
         self.assertIsNotNone(delegation_consumed_at(approval_id))
 
     def test_changed_command_and_cross_operation_reuse_are_rejected(self):
+        """审批后替换命令内容或跨操作复用同一审批均被拒绝。"""
         task = self._failed_task()
         approval_id = self._approved(task)
         identity = self._target_identity(approval_id)
@@ -156,6 +172,7 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
             ))
 
     def test_unapproved_delegation_is_rejected(self):
+        """审批未通过时委托执行被拒绝，且不落修复命令记录。"""
         task = self._failed_task()
         created = self._create(task)
         request = RepairCommandRequest(
@@ -169,6 +186,7 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
         self.assertFalse(NodeRepairCommand.objects.filter(task=task).exists())
 
     def test_cross_requester_and_schema_mismatch_are_rejected(self):
+        """审批 payload 中请求人身份或 schema 版本被改写时拒绝执行。"""
         task = self._failed_task()
         approval_id = self._approved(task)
         request = RepairCommandRequest(

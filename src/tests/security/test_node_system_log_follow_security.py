@@ -1,3 +1,5 @@
+"""节点系统日志跟随的权限、路径、越权与错误脱敏安全测试。"""
+
 import uuid
 
 import pytest
@@ -12,7 +14,10 @@ from src.apps.auth.api.auth.user_auth_drf import is_allowed_ws_ticket_path
 
 @pytest.mark.security
 class NodeSystemLogFollowSecurityTests(BaseTestCase):
+    """日志跟随端点的授权边界与失败信息脱敏回归。"""
+
     def test_ws_ticket_only_accepts_the_exact_log_follow_sse_path_and_known_fields(self):
+        """WS 票据只接受精确的日志跟随 SSE 路径，未知字段返回 400。"""
         follow_id = "6d49c987-7dc7-4b2c-8c82-8a7002f43994"
         path = stream_path(follow_id)
         self.assertTrue(is_allowed_ws_ticket_path(path))
@@ -22,6 +27,7 @@ class NodeSystemLogFollowSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_regular_user_cannot_start_system_log_follow(self):
+        """普通用户无权发起系统日志跟随。"""
         node = self.create_node(name="log-follow-security-permission")
         self.auth_client(self.regular_token)
         response = self.client.post(
@@ -31,6 +37,7 @@ class NodeSystemLogFollowSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_follow_detail_is_scoped_to_its_node_and_requesting_user(self):
+        """跟随详情按节点范围隔离，跨节点访问返回 404。"""
         first = self.create_node(name="log-follow-security-first")
         second = self.create_node(name="log-follow-security-second")
         item = NodeLogFollowSession.objects.create(
@@ -43,6 +50,7 @@ class NodeSystemLogFollowSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_follow_detail_redacts_node_controlled_error_text(self):
+        """节点回传的错误文本被替换为通用提示，内部地址不外泄。"""
         node = self.create_node(name="log-follow-security-redaction")
         item = NodeLogFollowSession.objects.create(
             node=node,
@@ -67,6 +75,7 @@ class NodeSystemLogFollowSecurityTests(BaseTestCase):
         self.assertNotIn("internal.example", str(payload))
 
     def test_follow_sse_ticket_cannot_subscribe_to_another_users_session(self):
+        """他人签发的票据不能订阅别人的日志跟随会话。"""
         node = self.create_node(name="log-follow-security-stream")
         item = NodeLogFollowSession.objects.create(
             node=node, requested_by=self.admin_user, request_id=uuid.uuid4(),

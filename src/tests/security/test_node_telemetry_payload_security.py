@@ -1,7 +1,10 @@
+"""节点遥测上行载荷的结构、未知字段、上限与数值范围校验测试。"""
+
 from src.apps.node_manager.services.telemetry_schemas import parse_telemetry_payload
 
 
 def _valid_payload() -> dict:
+    """构造一份六族遥测齐全且类型合法的载荷。"""
     return {
         'cpu': {'usage': 50, 'core_usage': [40]},
         'memory': {'total': 1024, 'used': 512},
@@ -13,6 +16,7 @@ def _valid_payload() -> dict:
 
 
 def test_node_telemetry_rejects_malformed_network_and_loadavg_values():
+    """网卡对象与负载平均值类型错误时逐字段报错。"""
     payload = _valid_payload()
     payload['network']['io']['eth0'] = 'not-an-interface-object'
     payload['loadavg'] = [1.0, 'not-a-number', 0.5]
@@ -24,6 +28,7 @@ def test_node_telemetry_rejects_malformed_network_and_loadavg_values():
 
 
 def test_node_telemetry_rejects_unknown_fields_at_every_level():
+    """每一层嵌套出现未知字段都会被拒绝。"""
     payload = _valid_payload()
     payload['unexpected'] = True
     payload['cpu']['unexpected'] = True
@@ -37,6 +42,7 @@ def test_node_telemetry_rejects_unknown_fields_at_every_level():
 
 
 def test_node_telemetry_rejects_collection_larger_than_hard_limit():
+    """每核使用率数组超过硬上限时被拒绝。"""
     payload = _valid_payload()
     payload['cpu']['core_usage'] = [10] * 4097
 
@@ -46,6 +52,7 @@ def test_node_telemetry_rejects_collection_larger_than_hard_limit():
 
 
 def test_node_telemetry_rejects_values_outside_tdengine_bigint_range():
+    """超出 TDengine BIGINT 范围的数值被逐字段拒绝。"""
     payload = _valid_payload()
     oversized = 1 << 63
     payload['memory']['total'] = oversized
@@ -62,6 +69,7 @@ def test_node_telemetry_rejects_values_outside_tdengine_bigint_range():
 
 
 def test_node_telemetry_rejects_missing_required_measurements():
+    """缺失必需的度量字段时报出逐字段缺失错误。"""
     payload = _valid_payload()
     del payload['cpu']['usage']
     del payload['memory']['total']

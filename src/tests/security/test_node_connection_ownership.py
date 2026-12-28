@@ -14,7 +14,10 @@ from src.tests.base import BaseTestCase
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class NodeGatewayConnectionOwnershipTests(BaseTestCase):
+    """验证离线事件必须携带与当前连接匹配的 conn_epoch 才能生效。"""
+
     def test_stale_offline_event_with_older_epoch_preserves_online_state(self) -> None:
+        """携带过期 epoch 的离线事件不得把新连接置为离线。"""
         node = self.create_node("ownership-node-1")
         node_uuid = str(node.uuid)
         base_info = Node_BaseInfo.objects.create(node=node, online=True)
@@ -41,6 +44,7 @@ class NodeGatewayConnectionOwnershipTests(BaseTestCase):
         pub_evt.assert_not_called()
 
     def test_offline_event_without_epoch_is_ignored_when_route_is_active(self) -> None:
+        """路由仍活跃但事件缺少 epoch 时，离线处理被忽略。"""
         node = self.create_node("ownership-node-2")
         node_uuid = str(node.uuid)
         base_info = Node_BaseInfo.objects.create(node=node, online=True)
@@ -58,6 +62,7 @@ class NodeGatewayConnectionOwnershipTests(BaseTestCase):
         self.assertTrue(base_info.online)
 
     def test_matching_epoch_offline_event_marks_node_offline_and_cleans_up(self) -> None:
+        """epoch 匹配时标记节点离线、落事件并发布 node.offline。"""
         node = self.create_node("ownership-node-3")
         node_uuid = str(node.uuid)
         base_info = Node_BaseInfo.objects.create(node=node, online=True)

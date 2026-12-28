@@ -1,3 +1,5 @@
+"""第 14 轮回归测试：调度锁 fail-closed、网关连接池清理与断线状态收敛。"""
+
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +15,7 @@ class Round14SchedulerStateTests(SimpleTestCase):
     """Redis 客户端不可用时调度锁必须 fail-closed。"""
 
     def test_scheduler_lock_does_not_release_without_atomic_redis(self):
+        """Redis 不可用时不释放调度锁，也不触碰缓存。"""
         from src.apps.scheduler.locks import SchedulerLock
 
         lock = SchedulerLock("round14-lock")
@@ -27,6 +30,7 @@ class Round14SchedulerStateTests(SimpleTestCase):
         mock_delete.assert_not_called()
 
     def test_scheduler_lock_does_not_refresh_without_atomic_redis(self):
+        """Redis 不可用时不续期调度锁，也不触碰缓存。"""
         from src.apps.scheduler.locks import SchedulerLock
 
         lock = SchedulerLock("round14-lock")
@@ -41,6 +45,7 @@ class Round14SchedulerStateTests(SimpleTestCase):
         mock_set.assert_not_called()
 
     def test_scheduler_runner_stop_only_releases_when_lock_was_acquired(self):
+        """未持有锁时停止调度器不会误释放他人锁。"""
         from src.apps.scheduler.runner import SchedulerRunner
 
         runner = SchedulerRunner()
@@ -53,7 +58,10 @@ class Round14SchedulerStateTests(SimpleTestCase):
 
 
 class Round14GatewayClientStateTests(SimpleTestCase):
+    """网关 gRPC 连接池关闭时的资源清理。"""
+
     def test_gateway_client_close_all_sync_clears_pooled_channels(self):
+        """同步关闭全部连接会逐个关闭通道并清空连接池。"""
         import asyncio
         import weakref
         from src.apps.core.realtime.gateway_client import GatewayGrpcClient, _PooledChannelEntry
@@ -80,7 +88,10 @@ class Round14GatewayClientStateTests(SimpleTestCase):
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class Round14NodeDisconnectStateTests(BaseTestCase):
+    """节点断线后的状态收敛与联动通知。"""
+
     def test_offline_handler_notifies_system_ops_and_file_send_on_matching_epoch(self):
+        """epoch 匹配时标记离线并通知系统运维与文件分发。"""
         node = self.create_node(name="round14-node-ops")
         base_info = Node_BaseInfo.objects.create(node=node, online=True)
 
@@ -101,6 +112,7 @@ class Round14NodeDisconnectStateTests(BaseTestCase):
         file_off.assert_called_once_with(node_uuid=str(node.uuid), reason="disconnect")
 
     def test_old_gateway_disconnect_does_not_mark_new_connection_offline(self):
+        """旧连接的断线事件不把新连接置为离线。"""
         node = self.create_node(name="round14-node")
         base_info = Node_BaseInfo.objects.create(node=node, online=True)
 

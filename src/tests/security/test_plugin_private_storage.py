@@ -1,3 +1,5 @@
+"""插件私有存储与托管目录的路径约束、权限与文件模式测试。"""
+
 import stat
 
 import pytest
@@ -6,6 +8,7 @@ from src.tests.security.test_host_process_security import _make_gateway
 
 
 def test_private_storage_confines_paths_and_removes_world_readability(tmp_path, settings):
+    """私有写入限制在插件目录内、收紧到 0600，并拒绝越界与超大写入。"""
     settings.DATA_DIR = tmp_path
     directory = tmp_path / "plugin-data" / "private-example"
     directory.mkdir(parents=True)
@@ -28,6 +31,7 @@ def test_private_storage_confines_paths_and_removes_world_readability(tmp_path, 
 
 
 def test_managed_storage_requires_process_permission_and_confines_owner_changes(tmp_path, monkeypatch, settings):
+    """托管目录需具备托管进程权限，目录与文件模式收紧且拒绝越界路径。"""
     settings.DATA_DIR = tmp_path
     from src.apps.core.host_process import services
     monkeypatch.setattr(services, "resolve_drop_privileges", lambda _: None)

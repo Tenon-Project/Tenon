@@ -1,3 +1,5 @@
+"""第 8 轮插件回归测试：签名实现正确性与配置项 UI 类型。"""
+
 import base64
 import hashlib
 import hmac
@@ -29,7 +31,10 @@ def _load_backend(plugin_id: str):
 
 
 class Round8PluginRegressionTests(SimpleTestCase):
+    """消息插件的签名算法与敏感配置项呈现方式。"""
+
     def test_feishu_sign_uses_secret_as_hmac_key_with_empty_message(self):
+        """飞书签名以密钥为 HMAC key、空消息体计算摘要。"""
         module = _load_backend("message-feishu")
         expected = base64.b64encode(
             hmac.new(b"1700000000\nsecret", b"", digestmod=hashlib.sha256).digest()
@@ -41,6 +46,7 @@ class Round8PluginRegressionTests(SimpleTestCase):
         )
 
     def test_message_wecom_mentions_mobile_list_is_password_config(self):
+        """企微 @ 手机号列表在清单中声明为 password 组件，避免明文回显。"""
         manifest = yaml.safe_load(
             Path("src/plugins/message/message-wecom/plugin.yaml").read_text(encoding="utf-8")
         )

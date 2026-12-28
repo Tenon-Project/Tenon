@@ -1,8 +1,13 @@
+"""Playbook 试运行接口的越权与未知字段拒绝测试。"""
+
 from src.tests.base import BaseTestCase
 
 
 class PlaybookDryRunSecurityTests(BaseTestCase):
+    """试运行请求必须在产生任何副作用前被权限与校验拦截。"""
+
     def test_preview_rejects_cross_group_and_unknown_fields_without_side_effects(self):
+        """跨组执行被拒、未知字段返回 400，且不留运行或执行记录。"""
         from src.apps.group.commandExecution.models import ClusterExecute
         from src.apps.group.playbook.models import PlaybookRun
         from src.util.jwtUtils import generate_access_token

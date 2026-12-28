@@ -48,6 +48,7 @@ from src.util.passwordUtils import encrypt_password, needs_password_rehash, veri
 
 
 def test_symmetric_cipher_roundtrip_tamper_and_domain_isolation():
+    """对称加解密可往返，篡改密文与跨域解密均失败。"""
     c1 = SymmetricCipher(b"super-secret-master-key", domain="node_token")
     c2 = SymmetricCipher(b"super-secret-master-key", domain="plugin_secret")
 
@@ -66,6 +67,7 @@ def test_symmetric_cipher_roundtrip_tamper_and_domain_isolation():
 
 
 def test_legacy_fernet_read_and_rejection_policy(monkeypatch):
+    """旧 Fernet 密文按开关决定可读或拒绝。"""
     master = b"master-key-for-legacy-test"
     legacy_key = base64.urlsafe_b64encode(hashlib.sha256(master).digest())
     legacy_token = Fernet(legacy_key).encrypt(b"legacy-secret-value").decode("utf-8")
@@ -81,6 +83,7 @@ def test_legacy_fernet_read_and_rejection_policy(monkeypatch):
 
 @pytest.mark.django_db
 def test_migrate_crypto_secrets_reencrypts_legacy_fernet_rows(tmp_path, monkeypatch):
+    """迁移命令把各类存量 Fernet 密文统一重加密为 v2 格式。"""
     from django.conf import settings
 
     secret_bytes = settings.SECRET_KEY.encode("utf-8")
@@ -177,6 +180,7 @@ def test_migrate_crypto_secrets_reencrypts_legacy_fernet_rows(tmp_path, monkeypa
     PASSWORD_HASH_ARGON2_LANES=4,
 )
 def test_argon2id_hashing_and_transparent_rehash_from_pbkdf2():
+    """口令使用 Argon2id 哈希，存量 PBKDF2 用户登录后透明升级。"""
     # 默认生产参数（m=65536, t=3, p=4）完整验证
     hashed, salt = encrypt_password("CorrectHorseBatteryStaple!2026")
     assert hashed.startswith("argon2id$v=19$m=65536,t=3,p=4$")
@@ -204,6 +208,7 @@ def test_argon2id_hashing_and_transparent_rehash_from_pbkdf2():
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 def test_jwt_hs512_enforced_and_hs256_rejected():
+    """JWT 强制使用 HS512，同密钥降级的 HS256 令牌被拒绝。"""
     assert JWT_ALGORITHM == "HS512"
     token = generate_access_token(user_id=7, username="alice")
     header = jwt.get_unverified_header(token)

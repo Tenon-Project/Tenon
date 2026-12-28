@@ -20,6 +20,7 @@ from src.tests.security.fixtures import (
 
 
 def _fake_request(user, validated=None, query=None):
+    """构造仅含权限判定所需字段的最小 DRF 请求替身。"""
     return SimpleNamespace(
         jwt_payload=None,
         principal=SimpleNamespace(user_id=user.id),
@@ -31,6 +32,7 @@ def _fake_request(user, validated=None, query=None):
 
 
 def _create_node(name: str, creator=None) -> Node:
+    """创建一个带占位凭据哈希的节点。"""
     return Node.objects.create(
         name=name,
         token_hash=f"{name}-token-hash",
@@ -71,6 +73,7 @@ class TestTerminalRecordNodeScope:
     """终端录像端点必须同时校验权限与节点归属。"""
 
     def setup_method(self):
+        """准备普通用户、超管及其各自的节点归属关系。"""
         users, groups = create_security_fixtures()
         self.users = users
         self.groups = groups
@@ -80,6 +83,7 @@ class TestTerminalRecordNodeScope:
         self.foreign_node = _create_node("scope-foreign-node", creator=self.users["sec_node_viewer"])
 
     def test_ordinary_user_cannot_list_users_of_foreign_node(self):
+        """普通用户不得枚举无关节点上的终端用户。"""
         from src.apps.node_manager.api import terminal_record
 
         response = terminal_record.load_terminal_user_list.__wrapped__(
@@ -90,6 +94,7 @@ class TestTerminalRecordNodeScope:
         assert response.data["code"] == "PERMISSION_DENIED"
 
     def test_ordinary_user_cannot_list_sessions_of_foreign_node(self):
+        """普通用户不得枚举无关节点上的终端会话。"""
         from src.apps.node_manager.api import terminal_record
 
         response = terminal_record.load_terminal_session_list.__wrapped__(
@@ -102,6 +107,7 @@ class TestTerminalRecordNodeScope:
         assert response.status_code == 403, response.data
 
     def test_ordinary_user_cannot_download_session_record(self):
+        """普通用户不得下载无关节点的会话录像。"""
         from src.apps.node_manager.api import terminal_record
 
         response = terminal_record.load_terminal_session_record.__wrapped__(
@@ -117,6 +123,7 @@ class TestTerminalRecordNodeScope:
         assert response.status_code == 403, response.data
 
     def test_ordinary_user_cannot_read_session_cast(self):
+        """普通用户不得读取无关节点的会话回放流。"""
         from src.apps.node_manager.api import terminal_record
 
         response = terminal_record.get_session_cast.__wrapped__(
@@ -130,6 +137,7 @@ class TestTerminalRecordNodeScope:
         assert response.status_code == 403, response.data
 
     def test_owner_can_list_nodes_visible_to_self(self):
+        """节点创建者可列出自己可见的节点。"""
         from src.apps.node_manager.api import terminal_record
 
         response = terminal_record.load_node_list.__wrapped__(_fake_request(self.owner))
@@ -192,6 +200,7 @@ class TestTerminalRecordNodeScope:
         assert response.status_code == 403, response.data
 
     def test_unknown_node_returns_404(self):
+        """节点不存在时返回 404 而不是权限错误。"""
         from src.apps.node_manager.api import terminal_record
 
         response = terminal_record.load_terminal_user_list.__wrapped__(
@@ -207,6 +216,7 @@ class TestNodeEventAndAlarmScope:
     """节点事件与告警配置端点必须校验节点归属。"""
 
     def setup_method(self):
+        """准备事件所属节点、普通用户与一条 Warning 级事件。"""
         users, _ = create_security_fixtures()
         self.users = users
         self.owner = users["sec_super_admin"]
@@ -220,6 +230,7 @@ class TestNodeEventAndAlarmScope:
         )
 
     def test_ordinary_user_cannot_list_foreign_node_events(self):
+        """普通用户不得列出无关节点的事件。"""
         from src.apps.node_manager.api import node_event
 
         response = node_event.get_node_events(
@@ -231,6 +242,7 @@ class TestNodeEventAndAlarmScope:
         assert response.data["code"] == "PERMISSION_DENIED"
 
     def test_ordinary_user_cannot_read_foreign_event_detail(self):
+        """普通用户不得读取无关节点的事件详情。"""
         from src.apps.node_manager.api import node_event
 
         response = node_event.get_event_info(
@@ -241,6 +253,7 @@ class TestNodeEventAndAlarmScope:
         assert response.status_code == 403, response.data
 
     def test_ordinary_user_cannot_read_foreign_alarm_setting(self):
+        """普通用户不得读取无关节点的告警配置。"""
         from src.apps.node_manager.api import node_info
 
         response = node_info.get_alarm_setting(
@@ -266,6 +279,7 @@ class TestNodeEventAndAlarmScope:
         assert response.status_code == 403, response.data
 
     def test_node_owner_can_read_event_detail(self):
+        """节点归属者可读取该节点的事件详情。"""
         from src.apps.node_manager.api import node_event
 
         response = node_event.get_event_info(

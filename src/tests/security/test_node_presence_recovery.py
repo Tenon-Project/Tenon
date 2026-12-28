@@ -17,7 +17,10 @@ from src.tests.base import BaseTestCase
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class NodeGatewayPresenceRecoveryTests(BaseTestCase):
+    """验证网关事件流失败重试不确认、不泄密，且在线状态可恢复。"""
+
     def test_failed_quarantine_keeps_pending_and_does_not_log_payload(self) -> None:
+        """隔离失败时条目保持待处理、不确认，且日志不含原始 payload。"""
         client = MagicMock()
         client.xautoclaim.return_value = ("0-0", [(b"1-0", {b"payload": b"private-data"})])
         client.eval.side_effect = RuntimeError("private-data")
@@ -31,6 +34,7 @@ class NodeGatewayPresenceRecoveryTests(BaseTestCase):
         self.assertNotIn("private-data", str(log.mock_calls))
 
     def test_failed_event_processing_does_not_xack_and_recovers_on_retry(self) -> None:
+        """事件处理失败时不 xack，重试成功后才确认该条目。"""
         fake_redis = MagicMock()
         entry = (
             b"1700000000000-0",
@@ -64,6 +68,7 @@ class NodeGatewayPresenceRecoveryTests(BaseTestCase):
             )
 
     def test_node_online_restores_status_and_syncs_plugins(self) -> None:
+        """节点上线时恢复在线状态并同步启用与禁用插件。"""
         node = self.create_node("presence-recovery-node")
         node_uuid = str(node.uuid)
         base_info = Node_BaseInfo.objects.create(node=node, online=False)
@@ -82,6 +87,7 @@ class NodeGatewayPresenceRecoveryTests(BaseTestCase):
         sync_off.assert_called_once_with(node_uuid)
 
     def test_is_node_gateway_online_uses_route_or_persisted_fallback(self) -> None:
+        """在线判定优先看网关路由，路由缺失时回退持久化状态。"""
         node = self.create_node("route-fallback-node")
         node_uuid = str(node.uuid)
         Node_BaseInfo.objects.create(node=node, online=True)

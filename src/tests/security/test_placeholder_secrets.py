@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class PlaceholderSecretTests(TestCase):
+    """部署模板占位密钥在启动阶段被 fail-fast 拒绝。"""
+
     def _boot_settings(self, extra_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         """在子进程中加载 settings，返回结果而不污染当前进程。"""
 

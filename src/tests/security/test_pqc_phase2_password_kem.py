@@ -23,6 +23,7 @@ from src.util.cache_keys import CACHE_KEY_PWD_KEM_ACTIVE
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 def test_password_kem_roundtrip_dual_window_and_tamper_rejection():
+    """口令信封可往返解密，密钥轮换后宽限窗口仍可读，篡改一律拒绝。"""
     from django.core.cache import cache
 
     cache.clear()

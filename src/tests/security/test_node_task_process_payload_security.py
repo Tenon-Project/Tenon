@@ -1,3 +1,5 @@
+"""节点任务进程上行载荷的 schema 校验与副作用边界测试。"""
+
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -10,6 +12,7 @@ PROCESS_MARK = "22222222-2222-2222-2222-222222222222"
 
 
 def _payload(**extra) -> dict:
+    """构造一份字段合法的任务进程载荷，可用 extra 覆盖或追加字段。"""
     return {
         "uuid": TASK_UUID,
         "mark": PROCESS_MARK,
@@ -19,6 +22,7 @@ def _payload(**extra) -> dict:
 
 
 def test_task_process_schema_rejects_unknown_fields_and_invalid_timestamps():
+    """未知字段、非有限时间戳与非 UUID 标识均被逐字段报错。"""
     _, unknown_errors = parse_task_process_payload(
         _payload(unexpected=True),
         "task:process_start",
@@ -38,6 +42,7 @@ def test_task_process_schema_rejects_unknown_fields_and_invalid_timestamps():
 
 
 def test_task_process_stop_accepts_interrupted_semantics():
+    """进程停止载荷接受 interrupted 语义并原样透传。"""
     payload, errors = parse_task_process_payload(
         _payload(code=-1, error="node disconnected", interrupted=True),
         "task:process_stop",
@@ -49,6 +54,7 @@ def test_task_process_stop_accepts_interrupted_semantics():
 
 
 def test_invalid_task_start_does_not_update_cache_or_call_service():
+    """非法的启动载荷不得写缓存，也不得调用业务服务。"""
     with (
         patch("src.apps.screen.utils.screenUtil.task_runtime") as task_runtime,
         patch("src.apps.group.group_task.utils.GroupTaskResultUtil.GroupTaskResultUtil.handle_task_start", new=AsyncMock()) as handle_start,
@@ -60,6 +66,7 @@ def test_invalid_task_start_does_not_update_cache_or_call_service():
 
 
 def test_valid_task_start_normalizes_timestamp_before_cache_and_service():
+    """合法启动载荷的时间戳被归一化为浮点后再下发缓存与服务。"""
     with (
         patch("src.apps.screen.utils.screenUtil.task_runtime") as task_runtime,
         patch("src.apps.group.group_task.utils.GroupTaskResultUtil.GroupTaskResultUtil.handle_task_start", new=AsyncMock()) as handle_start,

@@ -24,6 +24,7 @@ S3_BUCKET = "file-distribution"
 
 
 def _rendered_template(bucket: str = S3_BUCKET) -> str:
+    """渲染 nginx 模板占位符，模拟 entrypoint 生成实际配置的过程。"""
     text = CONFIG.read_text(encoding="utf-8")
     return (
         text.replace("__PANEL_DOMAIN__", PANEL_DOMAIN)
@@ -50,6 +51,7 @@ def _panel_block(text: str) -> str:
 
 
 def _block(text: str, marker: str) -> str:
+    """按大括号配平从配置文本中截取 marker 起始的完整块。"""
     start = text.index(marker)
     brace = text.index("{", start)
     depth = 0
@@ -64,6 +66,7 @@ def _block(text: str, marker: str) -> str:
 
 
 def _entrypoint_result(**overrides: str) -> subprocess.CompletedProcess[str]:
+    """以给定环境变量覆盖运行 nginx entrypoint 的配置校验子命令。"""
     environment = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "PANEL_DOMAIN": PANEL_DOMAIN,
@@ -86,6 +89,7 @@ def _entrypoint_result(**overrides: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_panel_entry_proxies_presigned_bucket_paths_to_object_storage():
+    """Panel 入口按 bucket 前缀直通对象存储，且原样透传签名相关请求头。"""
     panel = _panel_block(_rendered_template())
     location = _block(panel, f"location ^~ /{S3_BUCKET}/ {{")
 
@@ -106,6 +110,7 @@ def test_panel_entry_proxies_presigned_bucket_paths_to_object_storage():
 
 
 def test_bucket_location_is_rendered_from_the_entrypoint():
+    """bucket 名由 entrypoint 校验后渲染进模板，而非硬编码在配置里。"""
     entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
 
     assert 's3_bucket=${S3_BUCKET:-file-distribution}' in entrypoint
@@ -114,6 +119,7 @@ def test_bucket_location_is_rendered_from_the_entrypoint():
 
 
 def test_entrypoint_rejects_bucket_names_that_break_the_location_prefix():
+    """非法 bucket 名会让 location 前缀错位，entrypoint 必须拒绝。"""
     valid = _entrypoint_result(S3_BUCKET=S3_BUCKET)
     assert valid.returncode == 0, valid.stderr
 

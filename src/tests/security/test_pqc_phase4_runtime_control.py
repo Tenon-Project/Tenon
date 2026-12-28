@@ -47,6 +47,7 @@ from workspace_runtime_gateway.security import GatewayTicketVerifier, TicketVali
 
 
 def test_runtime_ticket_wrt2_mldsa87_and_rejects_wrt1_ed25519():
+    """网关票据使用 wrt2 + ML-DSA-87 签发验签，旧 wrt1 与 Ed25519 被拒。"""
     now = 1_752_355_200
     sk = MLDSA87PrivateKey.generate()
     issuer = GatewayTicketIssuer("rt-pqc-1", sk)
@@ -90,6 +91,7 @@ def test_runtime_ticket_wrt2_mldsa87_and_rejects_wrt1_ed25519():
 
 
 def test_runtime_release_attestation_v2_mldsa87_and_rejects_v1():
+    """发布认证使用 v2 schema 与 ML-DSA-87，旧域和 v1 schema 一律拒止。"""
     now = dt.datetime(2026, 7, 14, 2, 0, 0, tzinfo=dt.UTC)
     sk = MLDSA87PrivateKey.generate()
     attestation = {
@@ -153,6 +155,7 @@ def test_runtime_release_attestation_v2_mldsa87_and_rejects_v1():
 
 
 def test_runtime_pki_allows_mldsa87_and_ecdsa_p384_and_rejects_ed25519_rsa():
+    """Runtime PKI 只允许 ML-DSA-87 与 ECDSA P-384，拒绝 Ed25519 与 RSA。"""
     mldsa_sk = MLDSA87PrivateKey.generate()
     p384_sk = ec.generate_private_key(ec.SECP384R1())
     p256_sk = ec.generate_private_key(ec.SECP256R1())
@@ -169,7 +172,7 @@ def test_runtime_pki_allows_mldsa87_and_ecdsa_p384_and_rejects_ed25519_rsa():
     assert is_allowed_runtime_pki_public_key(ed_sk.public_key()) is False
     assert is_allowed_runtime_pki_private_key(rsa_sk) is False
 
-    # Build ML-DSA-87 CA + leaf cert and verify X.509 verification works directly
+    # 构造 ML-DSA-87 的 CA 与叶子证书，直接验证 X.509 签名校验可用
     now = dt.datetime(2026, 7, 14, 12, 0, tzinfo=dt.UTC)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PQC Runtime CA")])
     ca_cert = (
@@ -204,7 +207,7 @@ def test_runtime_pki_allows_mldsa87_and_ecdsa_p384_and_rejects_ed25519_rsa():
     )
     verify_x509_certificate_signature(ca_cert.public_key(), leaf_cert)
 
-    # Ed25519 leaf signed by Ed25519 CA must be rejected by RuntimePeerCertificateVerifier
+    # Ed25519 CA 签发的 Ed25519 叶子证书必须被对端证书校验器拒绝
     ed_ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Legacy Ed25519 CA")])
     ed_ca = (
         x509.CertificateBuilder()

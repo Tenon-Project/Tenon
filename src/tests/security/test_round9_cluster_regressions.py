@@ -1,3 +1,5 @@
+"""第 9 轮集群回归测试：Playbook 权限粒度、并发运行约束与漂移接口契约。"""
+
 import asyncio
 import inspect
 from unittest.mock import patch
@@ -8,7 +10,10 @@ from src.tests.base import BaseTestCase
 
 
 class PlaybookApiRegressionTests(BaseTestCase):
+    """Playbook 接口按读写执行三类权限分别校验。"""
+
     def _template_payload(self, name="模板A", body="echo hello"):
+        """构造命令模板的创建请求体。"""
         return {
             "name": name,
             "body": body,
@@ -18,6 +23,7 @@ class PlaybookApiRegressionTests(BaseTestCase):
         }
 
     def _create_playbook_as_admin(self):
+        """以管理员身份创建模板与单步骤 Playbook，返回其 UUID。"""
         self.auth_client()
         create_template = self.client.post("/api/playbook/templates/", self._template_payload(), format="json")
         template_uuid = create_template.json()["data"]["uuid"]
@@ -38,6 +44,7 @@ class PlaybookApiRegressionTests(BaseTestCase):
         return create_playbook.json()["data"]["uuid"]
 
     def test_playbook_write_requires_edit_permission_not_read(self):
+        """只有读权限的用户不能创建命令模板。"""
         read_role = self.create_role("playbook-read-only", permissions=["playbook.read"])
         user = self.create_user("playbook_reader", role=read_role)
         from src.util.jwtUtils import generate_access_token
@@ -49,6 +56,7 @@ class PlaybookApiRegressionTests(BaseTestCase):
         self.assertNotEqual(resp.status_code, 200)
 
     def test_playbook_run_requires_run_permission_not_edit(self):
+        """只有编辑权限的用户不能运行 Playbook。"""
         playbook_uuid = self._create_playbook_as_admin()
         group = self.create_group("playbook-run-permission-group")
         edit_role = self.create_role("playbook-edit-only", permissions=["playbook.edit"])
@@ -67,6 +75,7 @@ class PlaybookApiRegressionTests(BaseTestCase):
         self.assertEqual(resp.json()["code"], "PERMISSION_DENIED")
 
     def test_playbook_edit_requires_edit_permission_not_run(self):
+        """只有运行权限的用户不能修改 Playbook。"""
         playbook_uuid = self._create_playbook_as_admin()
         run_role = self.create_role("playbook-run-only", permissions=["playbook.run"])
         user = self.create_user("playbook_runner_only", role=run_role)
@@ -84,6 +93,7 @@ class PlaybookApiRegressionTests(BaseTestCase):
         self.assertEqual(resp.json()["code"], "PERMISSION_DENIED")
 
     def test_playbook_run_rejects_duplicate_active_run_for_same_group(self):
+        """同一分组已有运行中的实例时拒绝重复运行。"""
         from src.apps.group.playbook.models import Playbook, PlaybookRun
 
         playbook_uuid = self._create_playbook_as_admin()
@@ -107,6 +117,7 @@ class PlaybookApiRegressionTests(BaseTestCase):
         self.assertEqual(PlaybookRun.objects.filter(playbook=playbook, target_group=group).count(), 1)
 
     def test_playbook_update_replaces_steps(self):
+        """更新 Playbook 时步骤被整体替换而非追加。"""
         self.auth_client()
         create_template = self.client.post("/api/playbook/templates/", self._template_payload(), format="json")
         template_uuid = create_template.json()["data"]["uuid"]
@@ -146,7 +157,10 @@ class PlaybookApiRegressionTests(BaseTestCase):
 
 
 class DriftApiRegressionTests(BaseTestCase):
+    """配置漂移接口的字段兼容、过滤与孤儿档案列表。"""
+
     def test_create_profile_accepts_legacy_frontend_fields_and_creates_probes(self):
+        """创建档案兼容旧前端字段名，并把探测项映射为标准类型。"""
         self.auth_client()
         group = self.create_group("drift-group")
 
@@ -171,6 +185,7 @@ class DriftApiRegressionTests(BaseTestCase):
         )
 
     def test_profile_list_filters_by_group_id_server_side(self):
+        """档案列表按分组 ID 在服务端过滤。"""
         self.auth_client()
         left_group = self.create_group("drift-left")
         right_group = self.create_group("drift-right")
@@ -193,6 +208,7 @@ class DriftApiRegressionTests(BaseTestCase):
         self.assertEqual(items[0]["group"]["id"], left_group.id)
 
     def test_orphaned_profile_list_returns_missing_or_disabled_creators_only(self):
+        """孤儿档案列表只含创建人缺失或已禁用的条目。"""
         from src.apps.group.drift.models import DriftProfile
 
         self.auth_client()
@@ -236,6 +252,7 @@ class DriftApiRegressionTests(BaseTestCase):
         self.assertIsNone(missing_item["created_by"])
 
     def test_probe_list_endpoint_returns_profile_probes(self):
+        """探测项列表返回配置与基线状态。"""
         from src.apps.group.drift.models import DriftBaseline, DriftProbe
 
         self.auth_client()
@@ -277,6 +294,7 @@ class DriftApiRegressionTests(BaseTestCase):
         self.assertTrue(data["list"][0]["has_baseline"])
 
     def test_probe_list_endpoint_rejects_missing_profile(self):
+        """档案不存在时探测项接口返回业务失败而非 500。"""
         self.auth_client()
 
         resp = self.client.get("/api/drift/profiles/00000000-0000-0000-0000-000000000000/probes/")
@@ -286,7 +304,10 @@ class DriftApiRegressionTests(BaseTestCase):
 
 
 class DriftPayloadRegressionTests(SimpleTestCase):
+    """漂移下发载荷的字段命名与结果解析口径。"""
+
     def test_drift_probe_payload_contains_panel_and_node_field_names(self):
+        """探测项载荷同时带 Panel 与 Node 两套字段名，保证两侧都能解析。"""
         from src.apps.group.drift.services.baseline_service import _build_probe_payload
 
         probe = type("Probe", (), {
@@ -303,6 +324,7 @@ class DriftPayloadRegressionTests(SimpleTestCase):
         self.assertEqual(payload["type"], "file_hash")
 
     def test_drift_result_accepts_node_value_field(self):
+        """结果解析接受 Node 侧使用的 value 字段名。"""
         from src.apps.group.drift.services import drift_service
 
         source = inspect.getsource(drift_service.DriftService.process_result)
@@ -311,12 +333,17 @@ class DriftPayloadRegressionTests(SimpleTestCase):
 
 
 class PlaybookRunnerRegressionTests(SimpleTestCase):
+    """Playbook 执行器的空步骤与状态收敛行为。"""
+
     def test_empty_playbook_run_completes_as_noop(self):
+        """没有步骤的 Playbook 直接以 completed 结束。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
 
         saved = []
 
         class Run:
+            """最小运行记录桩，记录 save/asave 的调用轨迹。"""
+
             status = "pending"
             completed_at = None
             started_at = None
@@ -349,6 +376,7 @@ class PlaybookRunnerRegressionTests(SimpleTestCase):
         run = Run()
 
         def _sta(fn, **kw):
+            """把同步函数包装成立即执行的协程，绕过 sync_to_async。"""
             async def _wrapper(*args, **kwargs):
                 return fn(*args, **kwargs)
             return _wrapper

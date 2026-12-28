@@ -11,6 +11,7 @@ from src.apps.node_manager.models import Node
 
 
 def _create_node(name: str) -> Node:
+    """创建一个带占位凭据哈希的节点。"""
     return Node.objects.create(
         name=name,
         token_hash=f"{name}-hash",
@@ -19,6 +20,7 @@ def _create_node(name: str) -> Node:
 
 
 def _create_account(name: str, scope: str, node: Node | None = None) -> DockerRegistryAccount:
+    """创建一条全局或节点专属的镜像仓库账户记录。"""
     return DockerRegistryAccount.objects.create(
         name=name,
         registry_url=f"{name}.example.com",
@@ -37,6 +39,7 @@ class TestRegistryAccountNodeScope:
     """仓库账户解析必须按节点作用域收窄。"""
 
     def setup_method(self):
+        """准备两个节点、全局账户与各自的专属账户，并桩掉真实凭据解密。"""
         self.node_a = _create_node("registry-node-a")
         self.node_b = _create_node("registry-node-b")
         self.global_account = _create_account("global-account", "global")
@@ -51,9 +54,11 @@ class TestRegistryAccountNodeScope:
         registry_account_manager._get_registry_auth_config = _fake_auth
 
     def teardown_method(self):
+        """还原被替换的凭据解析函数。"""
         registry_account_manager._get_registry_auth_config = self._orig_get_auth
 
     def test_global_account_is_available_to_any_node(self):
+        """全局仓库账户对任意节点都可用。"""
         auth = registry_account_manager.resolve_registry_auth_by_account_id(
             self.global_account.id, node_uuid=str(self.node_a.uuid)
         )
@@ -62,6 +67,7 @@ class TestRegistryAccountNodeScope:
         assert auth["username"] == "robot"
 
     def test_node_account_is_available_to_its_own_node(self):
+        """节点专属账户对该节点自身可用。"""
         auth = registry_account_manager.resolve_registry_auth_by_account_id(
             self.node_a_account.id, node_uuid=str(self.node_a.uuid)
         )
@@ -69,6 +75,7 @@ class TestRegistryAccountNodeScope:
         assert auth is not None
 
     def test_node_account_is_rejected_for_other_node(self):
+        """节点专属账户对其他节点解析为空，避免明文凭据跨节点下发。"""
         auth = registry_account_manager.resolve_registry_auth_by_account_id(
             self.node_b_account.id, node_uuid=str(self.node_a.uuid)
         )

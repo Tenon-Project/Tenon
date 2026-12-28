@@ -1,3 +1,5 @@
+"""分页上限约束测试：运行时解析器与各查询序列化器必须封顶 pageSize。"""
+
 import ast
 from pathlib import Path
 
@@ -31,6 +33,7 @@ BOUNDED_COUNT_PARAMS = {"pageSize", "limit", "show_count", "max_lines"}
 
 
 def _call_name(node):
+    """取出调用表达式的可读名称，非名称形式返回空串。"""
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
@@ -39,6 +42,7 @@ def _call_name(node):
 
 
 def _mentions_bounded_count_param(node) -> bool:
+    """递归判断子树是否涉及受上限约束的计数字段。"""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value in BOUNDED_COUNT_PARAMS
     if isinstance(node, ast.Name):
@@ -49,6 +53,7 @@ def _mentions_bounded_count_param(node) -> bool:
 
 
 def _has_maximum(call: ast.Call) -> bool:
+    """判断调用是否显式传入了非空的 maximum 参数。"""
     if len(call.args) >= 3:
         return True
     for keyword in call.keywords:
@@ -61,13 +66,17 @@ def _has_maximum(call: ast.Call) -> bool:
 
 
 class PaginationLimitTests(SimpleTestCase):
+    """分页与计数上限的运行时行为与静态源码约束。"""
+
     def test_runtime_page_size_parser_clamps_to_default_maximum(self):
+        """正整数解析器把超限取值夹到默认上限。"""
         self.assertEqual(
             parse_positive_int("1000000", 20, maximum=DEFAULT_MAX_PAGE_SIZE),
             DEFAULT_MAX_PAGE_SIZE,
         )
 
     def test_query_serializers_reject_oversized_page_sizes(self):
+        """各列表查询序列化器拒绝超过上限的 pageSize。"""
         oversized_cases = [
             (PaginationQuerySerializer, "pageSize", {}),
             (MessageListQuerySerializer, "pageSize", {}),
@@ -101,6 +110,7 @@ class PaginationLimitTests(SimpleTestCase):
                 self.assertIn(field, serializer.errors)
 
     def test_runtime_count_parsers_pass_explicit_maximum(self):
+        """静态扫描全仓，计数解析调用必须显式传入 maximum。"""
         offenders = []
         for base in (PROJECT_ROOT / "src" / "apps", PROJECT_ROOT / "src" / "plugins"):
             for path in base.rglob("*.py"):
@@ -119,6 +129,7 @@ class PaginationLimitTests(SimpleTestCase):
         self.assertEqual(offenders, [])
 
     def test_legacy_page_size_query_parameter_is_not_exposed(self):
+        """遗留的 page_size 查询参数不得再出现在源码中。"""
         offenders = []
         patterns = (
             "page_size = serializers.",

@@ -104,6 +104,7 @@ class TestPermissionGroupEscalation:
     """权限组接口的提权防线。"""
 
     def setup_method(self):
+        """准备安全夹具用户与权限组，并清空权限缓存。"""
         users, groups = create_security_fixtures()
         self.users = users
         self.groups = groups
@@ -261,6 +262,7 @@ class TestAccountPrivilegeGuard:
     """账户管理接口的提权防线（C-1 口径）。"""
 
     def setup_method(self):
+        """准备安全夹具用户与权限组，并清空权限缓存。"""
         users, groups = create_security_fixtures()
         self.users = users
         self.groups = groups

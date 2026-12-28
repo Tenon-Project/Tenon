@@ -1,3 +1,5 @@
+"""Playbook 执行链路的权限、危险命令审批绑定与 worker 边界安全测试。"""
+
 import asyncio
 import json
 from types import SimpleNamespace
@@ -15,7 +17,10 @@ from src.tests.security.fixtures import (
 
 
 class PlaybookExecutionSecurityTests(BaseTestCase):
+    """Playbook 只落库入队、历史按组隔离、危险命令等待审批绑定。"""
+
     def _create_playbook(self, *, body="echo safe"):
+        """创建一个含单步骤的 Playbook 及其命令模板。"""
         from src.apps.group.playbook.models import CommandTemplate, Playbook, PlaybookStep
 
         template = CommandTemplate.objects.create(
@@ -37,6 +42,7 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
         return playbook
 
     def test_execute_api_only_persists_and_enqueues(self):
+        """执行接口只落一条待执行记录并入队，不在请求内派发。"""
         from src.apps.group.commandExecution.models import ClusterExecute
         from src.apps.group.playbook.models import PlaybookRun
 
@@ -61,6 +67,7 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
         enqueue.assert_called_once_with(run.uuid)
 
     def test_run_history_and_detail_hide_foreign_group_variables(self):
+        """运行历史与详情隐藏无权分组，且不外泄其变量。"""
         from src.apps.group.manager.models import GroupAccessPolicy
         from src.apps.group.playbook.models import PlaybookRun
         from src.util.jwtUtils import generate_access_token
@@ -104,6 +111,7 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
         self.assertEqual(visible_detail.status_code, 200)
 
     def test_rendered_danger_waits_for_bound_approval_before_dispatch(self):
+        """渲染后命中危险规则时进入待审批阻塞，不创建执行记录也不派发。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
 
         run = MagicMock()
@@ -131,6 +139,8 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
         selection = MagicMock(nodes=())
 
         class Queryset:
+            """最小查询集桩，仅支持链式调用并迭代出固定步骤。"""
+
             def select_related(self, *_):
                 return self
 
@@ -141,6 +151,7 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
                 return iter([step])
 
         def immediate(fn, **_):
+            """把同步函数包装成立即执行的协程，绕过 sync_to_async。"""
             async def wrapper(*args, **kwargs):
                 return fn(*args, **kwargs)
 
@@ -188,6 +199,7 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
         dispatcher.assert_not_called()
 
     def test_approved_command_must_match_hash_and_target_binding(self):
+        """已批准的命令必须与摘要及目标绑定完全一致才放行。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
 
         shell = "echo approved"
@@ -326,6 +338,8 @@ def test_worker_resolves_real_group_outside_async_orm_context():
     )
 
     class FakeDispatcher:
+        """命令派发器桩，直接返回成功的空结果。"""
+
         def __init__(self, _execute, selection):
             self.selection = selection
 

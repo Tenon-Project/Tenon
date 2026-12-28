@@ -1,3 +1,5 @@
+"""Panel 信任链安全测试：CA 固定、下载源限制与 SSH 主机指纹校验。"""
+
 import asyncio
 import ssl
 import tomllib
@@ -16,6 +18,7 @@ from src.apps.node_manager.services.node_installer.panel_trust import download_c
 
 
 def test_explicit_trust_fails_closed(tmp_path, monkeypatch):
+    """显式配置的 CA 文件缺失或内容非法时失败关闭，跨源 CA 下载被拒绝。"""
     path = tmp_path / "ca.pem"
     monkeypatch.setenv("TENON_PANEL_CA_FILE", str(path))
     with pytest.raises(FileNotFoundError):
@@ -33,6 +36,7 @@ def test_explicit_trust_fails_closed(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
 def test_install_stages_panel_trust_before_download(os_name):
+    """安装流程先落盘 Panel CA，再以其校验下载与安装脚本，禁用 --insecure。"""
     windows = os_name == "windows"
     item = InstallArtifact("a", "https://panel/a", "a" * 64)
     plan = InstallPlan(
@@ -66,6 +70,7 @@ def test_install_stages_panel_trust_before_download(os_name):
 
 
 def test_presigned_node_artifact_routes_only_same_origin(monkeypatch, settings):
+    """预签名制品 URL 仅在同源时直连对象存储，跨源与错端口一律走 Panel 代理。"""
     from src.apps.node_manager.services.node_installer import artifacts
 
     settings.S3 = {"PUBLIC_BASE": "https://panel:18443"}
@@ -76,6 +81,7 @@ def test_presigned_node_artifact_routes_only_same_origin(monkeypatch, settings):
 
 
 def test_ssh_host_fingerprint_rejects_mismatch():
+    """SSH 主机密钥指纹支持 SHA256 与十六进制两种形式，且不匹配时拒绝。"""
     import base64
     import hashlib
     from src.apps.node_manager.services.node_installer.ssh_executor import _matches_host_key

@@ -11,10 +11,12 @@ COMPOSE_FILES = ("docker-compose.yml", "docker-compose.loongarch.yml")
 
 
 def _compose(filename: str) -> dict:
+    """读取并解析指定的 Docker Compose 编排文件。"""
     return yaml.safe_load((ROOT / filename).read_text(encoding="utf-8"))
 
 
 def test_production_storage_services_are_private_and_require_nondefault_configuration():
+    """对象存储与时序库不暴露端口，凭据与公网端点必须由环境变量强制提供。"""
     for filename in COMPOSE_FILES:
         services = _compose(filename)["services"]
         rustfs = services["rustfs"]

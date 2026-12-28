@@ -1,3 +1,5 @@
+"""插件 Hook 提供方发现测试：依赖关系、启用状态与调用方权限共同生效。"""
+
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +10,7 @@ from src.apps.plugin.models import Plugin
 
 @pytest.mark.django_db
 def test_hook_provider_discovery_respects_approval_dependency_and_enabled_state(monkeypatch):
+    """只返回已启用、已获授权且声明了依赖关系的 Hook 提供方。"""
     registry = PluginRegistry()
     ids = ("caller-demo", "allowed-demo", "unrelated-demo", "unapproved-demo", "disabled-demo")
     for plugin_id in ids:

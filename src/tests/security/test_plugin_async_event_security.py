@@ -1,3 +1,5 @@
+"""插件异步节点事件的载荷校验与跨节点隔离测试。"""
+
 from __future__ import annotations
 
 import json
@@ -7,7 +9,10 @@ from src.apps.node_manager.workers.gateway_async_handlers import dispatch_async_
 
 
 class TestPluginAsyncEventSecurity:
+    """插件节点事件只接受合法载荷，非法与跨节点载荷被静默丢弃。"""
+
     def test_plugin_node_event_rejects_invalid_and_cross_node_payloads(self) -> None:
+        """畸形 JSON、指向他人节点、超长载荷与超长 action 均不进入处理器。"""
         with patch(
             "src.apps.plugin.core.manager.plugin_manager.handle_plugin_action",
             new=AsyncMock(return_value={"ok": True}),

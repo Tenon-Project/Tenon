@@ -1,3 +1,5 @@
+"""第 13 轮权限回归测试：分组隔离、伪权限码与节点访问边界。"""
+
 import os
 import uuid
 from types import SimpleNamespace
@@ -11,7 +13,10 @@ from src.util.jwtUtils import generate_access_token
 
 
 class Round13PermissionRegressionTests(BaseTestCase):
+    """按角色粒度验证跨组资源隔离与权限判定不被放大。"""
+
     def _role_user(self, username, permissions):
+        """创建绑定指定权限角色的用户并返回其账户与访问令牌。"""
         role = self.create_role(
             f"{username}-role",
             permissions=list(expand_legacy_nodes(tuple(permissions))),
@@ -21,11 +26,13 @@ class Round13PermissionRegressionTests(BaseTestCase):
         return user, token
 
     def _command_task(self, group, shell="echo secret"):
+        """为指定分组创建一条集群命令执行任务。"""
         from src.apps.group.commandExecution.models import ClusterExecute
 
         return ClusterExecute.objects.create(group=group, user=self.admin_user, shell=shell)
 
     def _result_for_task(self, task, content="secret output"):
+        """为任务落一份带磁盘输出文件的节点执行结果。"""
         from src.apps.group.commandExecution.models import ClusterExecuteResult
         from src.apps.group.manager.repositories.node_membership_repository import node_membership_repo
 
@@ -46,6 +53,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
         return result_uuid
 
     def test_command_reader_cannot_list_or_read_other_group_results(self):
+        """命令只读角色看不到也读不到其他分组任务与结果。"""
         reader, token = self._role_user(
             "command-reader",
             ["command.read", "clusterTask", "cluster.group.read"],
@@ -77,6 +85,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
 
     @patch("src.apps.group.commandExecution.api.execute.verify_two_factor_for_request", return_value=True)
     def test_command_executor_cannot_delete_or_abort_other_group_task(self, _mock_2fa):
+        """命令执行角色不能删除或中止其他分组任务。"""
         _, token = self._role_user("command-executor", ["command.execute", "clusterTask"])
         other_group = self.create_group("executor-other-group", leader=self.admin_user)
         task = self._command_task(other_group)
@@ -90,6 +99,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.assertEqual(abort_resp.status_code, 403)
 
     def test_group_access_policy_null_time_fields_mean_unbounded(self):
+        """访问策略的时间字段为空表示不受时间限制。"""
         from src.apps.group.manager.models import GroupAccessPolicy
         from src.apps.group.manager.repositories.group_access_repository import GroupAccessRepository
 
@@ -101,6 +111,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.assertTrue(GroupAccessRepository.can_access_group(user, group))
 
     def test_permission_list_is_authenticated_metadata(self):
+        """权限目录接口需登录后访问，返回结构化元数据。"""
         self.client.credentials()
         unauthenticated_resp = self.client.get("/api/permissions/catalog")
 
@@ -115,6 +126,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.assertIsInstance(data["data"], dict)
 
     def test_all_permission_code_does_not_grant_superuser_identity(self):
+        """伪权限码 all 不会被识别为超管身份。"""
         from src.apps.auth.service import is_super_admin_user
         from src.apps.core.authz.service import default_authorization_service as authz
 
@@ -126,6 +138,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.assertFalse(authz.check_user_permission(user, "permission.that.was.never.granted"))
 
     def test_view_all_node_does_not_grant_node_control_access(self):
+        """仅有 viewAllNode 不足以获得节点访问权。"""
         from src.apps.node_manager.utils.nodeUtil import is_node_available_for_user
 
         role = self.create_role("viewer-only-role", permissions=["viewAllNode"])
@@ -135,6 +148,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.assertFalse(is_node_available_for_user(user, node))
 
     def test_terminal_actions_require_terminal_permission(self):
+        """只有节点查看权限不能申请终端票据。"""
         role = self.create_role("node-access-no-terminal", permissions=["node.view", "node.view_all"])
         user = self.create_user("node-no-terminal-user", role=role)
         node = self.create_node(name="terminal-node", creator=self.admin_user)
@@ -148,6 +162,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.assertEqual(resp.status_code, 403)
 
     def test_remote_desktop_target_allows_loopback_and_private_and_rejects_bad_format(self):
+        """远程桌面目标允许回环与内网地址，非法主机名被拒绝。"""
         from src.apps.node_manager.api import remote_desktop
 
         host, port, err = remote_desktop._validate_target_info("rdp", {"host": "127.0.0.1", "port": 3389})
@@ -161,6 +176,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.assertIsNotNone(err)
 
     def test_group_creation_rejects_unowned_leader_and_inaccessible_nodes(self):
+        """创建分组时拒绝把他人设为组长或纳入无权节点。"""
         role = self.create_role(
             "group-editor-role",
             permissions=[*expand_legacy_nodes(("editNodeGroup",)), "cluster.group.create"],
@@ -189,6 +205,7 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.assertEqual(node_resp.status_code, 403)
 
     def test_file_distribution_rejects_inaccessible_group(self):
+        """文件分发不得向无权分组下发任务。"""
         role = self.create_role("file-send-role", permissions=[*expand_legacy_nodes(("clusterFileSend",))])
         actor = self.create_user("file-send-user", role=role)
         token = generate_access_token(actor.id, actor.userName)
