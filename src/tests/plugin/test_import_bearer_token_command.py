@@ -1,3 +1,5 @@
+"""导入插件 Bearer Token 管理命令的幂等性与输入校验测试。"""
+
 from __future__ import annotations
 
 from io import StringIO
@@ -18,6 +20,7 @@ VALID_TOKEN = "0123456789abcdef0123456789abcdef"
 
 
 def _create_plugin(*, permissions: list[str], name: str = "bearer-fixture"):
+    """创建一个带指定权限声明的测试插件行。"""
     from src.apps.plugin.models import Plugin
 
     return Plugin.objects.create(
@@ -31,6 +34,7 @@ def _create_plugin(*, permissions: list[str], name: str = "bearer-fixture"):
 
 
 def _run_import(token_path, *, stdout=None, **overrides):
+    """执行 Token 导入管理命令，可指定标准输出捕获对象与覆盖选项。"""
     options = {
         "plugin_id": "bearer-fixture",
         "namespace": "service-auth",
@@ -45,6 +49,7 @@ def _run_import(token_path, *, stdout=None, **overrides):
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_command_imports_bearer_token_idempotently_without_printing_plaintext(tmp_path):
+    """验证重复导入保持幂等、密文存储，且输出只含引用不含明文 Token。"""
     from src.apps.plugin.models import PluginSecret
 
     _create_plugin(permissions=["plugin.authenticated_http.request"])
@@ -89,6 +94,7 @@ def test_command_imports_bearer_token_idempotently_without_printing_plaintext(tm
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_command_accepts_canonical_unpadded_urlsafe_base64_token(tmp_path):
+    """验证无填充的 URL-safe Base64 Token 被正常接受。"""
     _create_plugin(permissions=["plugin.authenticated_http.request"])
     token_path = tmp_path / "service-token"
     token_path.write_text("ABEiM0RVZneImaq7zN3u_w", encoding="utf-8")
@@ -126,6 +132,7 @@ def test_command_rejects_unsafe_file_or_token_input(
     content,
     error_match,
 ):
+    """验证不安全的路径形态与 Token 内容被拒绝，且错误信息不含 Token。"""
     _create_plugin(permissions=["plugin.authenticated_http.request"])
     token_path = tmp_path / "service-token"
     if kind == "relative":
@@ -148,6 +155,7 @@ def test_command_rejects_unsafe_file_or_token_input(
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_command_rejects_symlink_without_leaking_token(tmp_path):
+    """验证符号链接输入被拒绝且错误信息不泄露 Token。"""
     _create_plugin(permissions=["plugin.authenticated_http.request"])
     target = tmp_path / "service-token-target"
     target.write_text(VALID_TOKEN, encoding="utf-8")
@@ -162,6 +170,7 @@ def test_command_rejects_symlink_without_leaking_token(tmp_path):
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_command_requires_declared_authenticated_http_permission(tmp_path):
+    """验证插件未声明认证 HTTP 权限时命令被拒绝。"""
     _create_plugin(permissions=[])
     token_path = tmp_path / "service-token"
     token_path.write_text(VALID_TOKEN, encoding="utf-8")
@@ -173,6 +182,7 @@ def test_command_requires_declared_authenticated_http_permission(tmp_path):
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_command_rejects_unregistered_plugin(tmp_path):
+    """验证目标插件未注册时命令被拒绝。"""
     token_path = tmp_path / "service-token"
     token_path.write_text(VALID_TOKEN, encoding="utf-8")
 
@@ -197,6 +207,7 @@ def test_command_rejects_unsafe_secret_identity(
     value,
     error_match,
 ):
+    """验证命名空间与键名的路径穿越、超长形态被拒绝。"""
     _create_plugin(permissions=["plugin.authenticated_http.request"])
     token_path = tmp_path / "service-token"
     token_path.write_text(VALID_TOKEN, encoding="utf-8")

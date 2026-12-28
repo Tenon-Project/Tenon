@@ -24,26 +24,32 @@ from src.gen.tenon_proto.method_policy import METHOD_POLICIES
 
 
 class _FakeTaskQueue:
+    """记录入队调用的假任务队列。"""
+
     enqueued: list[tuple[str, str, dict[str, Any]]] = []
 
     @classmethod
     def enqueue(cls, queue: str, task_type: str, payload: dict[str, Any], **_kwargs) -> str:
+        """记录一次入队调用并返回固定任务 ID。"""
         cls.enqueued.append((queue, task_type, dict(payload)))
         return "task-1"
 
     @classmethod
     def reset(cls) -> None:
+        """清空类级别的入队记录，供用例之间隔离。"""
         cls.enqueued = []
 
 
 @pytest.fixture(autouse=True)
 def _locmem_cache():
+    """切换到本地内存缓存，避免用例依赖外部 Redis。"""
     with override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}):
         yield
 
 
 @pytest.fixture
 def fake_queue():
+    """提供一个干净的假任务队列并拦截真实入队。"""
     _FakeTaskQueue.reset()
     with patch("src.apps.workers.task_queue.TaskQueue.enqueue", _FakeTaskQueue.enqueue):
         yield _FakeTaskQueue
@@ -51,16 +57,19 @@ def fake_queue():
 
 @pytest.fixture
 def actor_superuser():
+    """提供一个超管身份的操作者上下文。"""
     return ActorContext(user_id=1, is_superuser=True)
 
 
 @pytest.fixture
 def adapter():
+    """构造一个命令端口适配器。"""
     return CommandPortAdapter()
 
 
 @pytest.fixture(autouse=True)
 def _patch_node_access():
+    """用简化的节点权限与命令能力校验替换真实实现，聚焦端口自身逻辑。"""
     def _ok(self, actor_context, node_uuid, **_kwargs):
         if actor_context.is_superuser:
             return
@@ -75,11 +84,13 @@ def _patch_node_access():
 
 @pytest.fixture(autouse=True)
 def _mute_audit():
+    """屏蔽审计写入，让用例专注断言端口自身行为。"""
     with patch("src.apps.plugin.core.port_adapters.write_registered_audit"):
         yield
 
 
 def test_execute_returns_handle_with_request_id(adapter, fake_queue, actor_superuser):
+    """验证在节点执行命令会返回句柄，并以句柄 ID 作为 request_id 入队。"""
     handle = adapter.execute_on_node(
         actor_superuser,
         "node-uuid-a",
@@ -106,19 +117,24 @@ def test_execute_returns_handle_with_request_id(adapter, fake_queue, actor_super
 
 @pytest.mark.asyncio
 async def test_stream_yields_chunks_then_terminal_event(adapter, fake_queue, actor_superuser):
+    """验证输出流按序产出 stdout/stderr 分块，并以 _done 哨兵事件收尾。"""
     handle = adapter.execute_on_node(actor_superuser, "node-uuid-b", "ls", timeout_seconds=5)
 
     stream_store: dict[str, list[tuple[str, dict]]] = {}
     counter = [0]
 
     class _FakeRedis:
+        """基于字典的假 Redis Stream，仅实现用例所需的 xadd/xread。"""
+
         def xadd(self, key, fields, maxlen=None):
+            """追加一条流消息并返回自增的消息 ID。"""
             counter[0] += 1
             msg_id = f"{counter[0]}-0"
             stream_store.setdefault(key, []).append((msg_id, fields))
             return msg_id
 
         def xread(self, streams, count=64, block=0):
+            """返回各流中晚于给定 ID 的待读消息。"""
             results = []
             for key, last_id in streams.items():
                 rows = stream_store.get(key, [])
@@ -130,7 +146,10 @@ async def test_stream_yields_chunks_then_terminal_event(adapter, fake_queue, act
     fake_redis = _FakeRedis()
 
     class _FakeClient:
+        """返回假 Redis 客户端的缓存包装。"""
+
         def get_client(self):
+            """返回预置的假 Redis 实例。"""
             return fake_redis
 
     from django.core.cache import cache
@@ -143,6 +162,7 @@ async def test_stream_yields_chunks_then_terminal_event(adapter, fake_queue, act
         collected: list[CommandOutputChunk] = []
 
         async def _collect():
+            """消费输出流直到结束并收集全部分块。"""
             async for chunk in adapter.stream_command_output(handle.handle_id):
                 collected.append(chunk)
 
@@ -155,19 +175,24 @@ async def test_stream_yields_chunks_then_terminal_event(adapter, fake_queue, act
 
 
 def test_read_command_output_collects_until_done(adapter, fake_queue, actor_superuser):
+    """验证一次性读取输出会累积到完成哨兵为止并返回总字节数。"""
     handle = adapter.execute_on_node(actor_superuser, "node-uuid-b", "ls", timeout_seconds=5)
 
     stream_store: dict[str, list[tuple[str, dict]]] = {}
     counter = [0]
 
     class _FakeRedis:
+        """基于字典的假 Redis Stream，仅实现用例所需的 xadd/xread。"""
+
         def xadd(self, key, fields, maxlen=None):
+            """追加一条流消息并返回自增的消息 ID。"""
             counter[0] += 1
             msg_id = f"{counter[0]}-0"
             stream_store.setdefault(key, []).append((msg_id, fields))
             return msg_id
 
         def xread(self, streams, count=64, block=0):
+            """返回各流中晚于给定 ID 的待读消息。"""
             results = []
             for key, last_id in streams.items():
                 rows = stream_store.get(key, [])
@@ -179,7 +204,10 @@ def test_read_command_output_collects_until_done(adapter, fake_queue, actor_supe
     fake_redis = _FakeRedis()
 
     class _FakeClient:
+        """返回假 Redis 客户端的缓存包装。"""
+
         def get_client(self):
+            """返回预置的假 Redis 实例。"""
             return fake_redis
 
     from django.core.cache import cache
@@ -198,6 +226,7 @@ def test_read_command_output_collects_until_done(adapter, fake_queue, actor_supe
 
 
 def test_get_handle_returns_completed_after_node_response(adapter, fake_queue, actor_superuser):
+    """验证节点回报结果前后，句柄查询分别返回未完成与已完成的命令结果。"""
     handle = adapter.execute_on_node(actor_superuser, "node-uuid-c", "true", timeout_seconds=5)
 
     pending = adapter.get_command_handle(handle.handle_id)
@@ -217,6 +246,7 @@ def test_get_handle_returns_completed_after_node_response(adapter, fake_queue, a
 
 
 def test_invalid_timeout_rejected(adapter, fake_queue, actor_superuser):
+    """验证超时参数越界时被拒绝且不产生任何入队副作用。"""
     with pytest.raises(ValueError, match="timeout_seconds"):
         adapter.execute_on_node(actor_superuser, "node-x", "ls", timeout_seconds=0)
     with pytest.raises(ValueError, match="timeout_seconds"):
@@ -225,11 +255,13 @@ def test_invalid_timeout_rejected(adapter, fake_queue, actor_superuser):
 
 
 def test_empty_shell_rejected(adapter, fake_queue, actor_superuser):
+    """验证空白命令内容被拒绝。"""
     with pytest.raises(ValueError, match="shell"):
         adapter.execute_on_node(actor_superuser, "node-x", "   ", timeout_seconds=5)
 
 
 def test_node_command_support_requires_capability_and_safe_flag():
+    """验证节点支持命令执行需同时声明能力与放行 execute_command 安全标记。"""
     from types import SimpleNamespace
 
     assert CommandPortAdapter._node_supports_command(SimpleNamespace(
@@ -247,6 +279,7 @@ def test_node_command_support_requires_capability_and_safe_flag():
 
 
 def test_execute_rejects_node_without_command_support(adapter, fake_queue, actor_superuser):
+    """验证节点未启用命令能力时执行被拒绝且不产生入队副作用。"""
     with patch.object(
         CommandPortAdapter,
         "_check_node_command_support",
@@ -258,17 +291,20 @@ def test_execute_rejects_node_without_command_support(adapter, fake_queue, actor
 
 
 def test_get_handle_returns_none_for_unknown(adapter):
+    """验证查询未知或空的句柄 ID 返回 None。"""
     assert adapter.get_command_handle("non-existent") is None
     assert adapter.get_command_handle("") is None
 
 
 def test_command_handle_dataclass_is_frozen():
+    """验证命令句柄为冻结数据类，创建后不可改写。"""
     handle = CommandHandle(handle_id="abc", node_uuid="n", started_at=1)
     with pytest.raises(Exception):
         handle.handle_id = "x"  # type: ignore[misc]
 
 
 def test_command_output_chunk_validates_fields():
+    """验证输出分块对句柄 ID、流名称、序号与字节类型做完整校验。"""
     with pytest.raises(ValueError):
         CommandOutputChunk(handle_id="", stream="stdout", seq=0, bytes=b"")
     with pytest.raises(ValueError):
@@ -280,6 +316,7 @@ def test_command_output_chunk_validates_fields():
 
 
 def test_actor_context_validates_user_id():
+    """验证操作者上下文的 user_id 必须为正整数。"""
     with pytest.raises(ValueError):
         ActorContext(user_id=0)
     with pytest.raises(ValueError):

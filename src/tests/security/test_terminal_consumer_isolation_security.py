@@ -14,7 +14,10 @@ from src.util.jwtUtils import generate_access_token
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class TerminalConsumerIsolationSecurityTests(BaseTestCase):
+    """终端 WebSocket 票据隔离、Pivot 权限与 SSRF 防护测试集。"""
+
     def test_terminal_ticket_requires_terminal_permission_separate_from_live(self) -> None:
+        """验证申请终端票据需要独立的终端权限，且票据内不泄露终端信息与节点签名密钥。"""
         role = self.create_role("live-only-role-sec", permissions=["node.view", "node.view_all"])
         user = self.create_user("live-only-user-sec", role=role)
         node = self.create_node("terminal-sec-node")
@@ -40,6 +43,7 @@ class TerminalConsumerIsolationSecurityTests(BaseTestCase):
         self.assertNotIn("node_sign_key", stored[ticket])
 
     def test_terminal_ticket_rejects_legacy_ssh_pivot_fields_and_allows_local_pty(self) -> None:
+        """验证终端票据拒绝旧版 SSH 中转字段以防 SSRF，同时放行本地 PTY 申请。"""
         role = self.create_role("term-local-pty-sec", permissions=["node.view", "node.view_all", "node.terminal.connect"])
         user = self.create_user("term-local-pty-user-sec", role=role)
         node = self.create_node("terminal-pivot-node")

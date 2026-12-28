@@ -1,3 +1,5 @@
+"""导入插件 S3 凭据管理命令的幂等性与脱敏测试。"""
+
 from __future__ import annotations
 
 import json
@@ -18,6 +20,7 @@ LOCMEM_CACHES = {
 
 
 def _create_plugin(*, permissions: list[str]):
+    """创建一个带指定权限声明的测试插件行。"""
     from src.apps.plugin.models import Plugin
 
     return Plugin.objects.create(
@@ -31,6 +34,7 @@ def _create_plugin(*, permissions: list[str]):
 
 
 def _run_import(access_path, secret_path, *, stdout=None):
+    """执行凭据导入管理命令，可指定标准输出捕获对象。"""
     call_command(
         "import_plugin_s3_credentials",
         plugin_id="inventory-fixture",
@@ -45,6 +49,7 @@ def _run_import(access_path, secret_path, *, stdout=None):
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_command_imports_file_backed_credentials_without_printing_plaintext(tmp_path):
+    """验证重复导入保持幂等、可正常解析，且输出不泄露凭据明文。"""
     from src.apps.plugin.models import PluginSecret
 
     _create_plugin(permissions=["plugin.s3.inventory.read"])
@@ -91,6 +96,7 @@ def test_command_imports_file_backed_credentials_without_printing_plaintext(tmp_
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_command_requires_declared_inventory_permission(tmp_path):
+    """验证插件未声明清单读取权限时命令被拒绝。"""
     _create_plugin(permissions=[])
     access_path = tmp_path / "access-key"
     secret_path = tmp_path / "secret-key"
@@ -104,6 +110,7 @@ def test_command_requires_declared_inventory_permission(tmp_path):
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_command_rejects_symlinks_and_oversized_files_without_leaking_values(tmp_path):
+    """验证符号链接与超大文件被拒绝，且错误信息不含凭据内容。"""
     _create_plugin(permissions=["plugin.s3.inventory.read"])
     access_target = tmp_path / "access-target"
     access_target.write_text("INVENTORYACCESS123\n", encoding="utf-8")

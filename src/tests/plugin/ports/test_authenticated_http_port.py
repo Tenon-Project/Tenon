@@ -1,3 +1,5 @@
+"""认证 HTTP 端口的 Secret 注入、入参校验与出口策略绑定测试。"""
+
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,13 +15,18 @@ from src.plugin_sdk.testing.fake_host import FakeHost
 
 
 class _FakeSecretPort:
+    """基于字典的假 Secret 端口，支持预置与按引用解析。"""
+
     def __init__(self):
+        """初始化以三元组为键的值存储。"""
         self.values = {}
 
     def store(self, plugin_id: str, namespace: str, key: str, value: str) -> None:
+        """预置一条 Secret 值。"""
         self.values[(plugin_id, namespace, key)] = value
 
     def resolve(self, request):
+        """按请求上下文解析出对应的 Secret 值与引用串。"""
         value = self.values[(request.plugin_id, request.namespace, request.key)]
         return SimpleNamespace(
             plugin_id=request.plugin_id,
@@ -33,7 +40,10 @@ class _FakeSecretPort:
 
 
 class _RecordingSession:
+    """记录最后一次请求参数的假 HTTP 会话。"""
+
     def __init__(self):
+        """初始化各请求参数的占位值。"""
         self.last_method = ""
         self.last_url = ""
         self.last_headers = {}
@@ -41,6 +51,7 @@ class _RecordingSession:
         self.last_params = None
 
     def request(self, method, url, *, headers, json=None, params=None):
+        """记录请求参数并返回固定的 200 JSON 响应。"""
         self.last_method = method
         self.last_url = url
         self.last_headers = dict(headers)
@@ -50,6 +61,7 @@ class _RecordingSession:
 
 
 def test_authenticated_http_resolves_secret_inside_adapter():
+    """验证 Secret 在适配器内部解析并注入认证头，且明文不出现在请求 repr 中。"""
     secret_port = _FakeSecretPort()
     secret_port.store("sample-connector", "project-p1", "conn-c1", "secret-token")
     session = _RecordingSession()
@@ -112,6 +124,7 @@ def test_authenticated_http_still_rejects_malformed_secret_ref():
 
 
 def test_authenticated_http_forwards_normalized_query_params():
+    """验证查询参数被规范化为字典后透传给底层会话。"""
     secret_port = _FakeSecretPort()
     secret_port.store("sample-connector", "project-p1", "conn-c1", "secret-token")
     session = _RecordingSession()
@@ -132,6 +145,7 @@ def test_authenticated_http_forwards_normalized_query_params():
 
 
 def test_authenticated_http_rejects_secret_owned_by_another_plugin():
+    """验证引用其他插件所属的 Secret 时被拒绝，防止跨插件凭据窃取。"""
     request = AuthenticatedHttpRequest(
         plugin_id="sample-connector",
         egress="private_api",
@@ -164,6 +178,7 @@ def test_authenticated_http_rejects_secret_owned_by_another_plugin():
     ),
 )
 def test_authenticated_http_request_rejects_invalid_inputs(changes):
+    """验证请求对象拒绝非法方法、非 HTTPS、凭据内嵌 URL、CRLF 注入等入参。"""
     values = {
         "plugin_id": "sample-connector",
         "egress": "private_api",
@@ -179,6 +194,7 @@ def test_authenticated_http_request_rejects_invalid_inputs(changes):
 
 
 def test_plugin_service_authenticated_http_wrapper_checks_permission_and_calls_host():
+    """验证 SDK 包装器校验显式权限后才调用宿主，通配权限不放行。"""
     host = FakeHost(plugin_id="sample-connector").grant(
         "plugin.authenticated_http.request"
     )
@@ -210,6 +226,7 @@ def test_plugin_service_authenticated_http_wrapper_checks_permission_and_calls_h
 
 
 def test_runtime_gateway_binds_authenticated_request_to_declared_egress():
+    """验证运行时网关按清单声明的出口策略绑定适配器实例。"""
     manifest = {
         "network": {
             "egress": [{
@@ -253,6 +270,7 @@ def test_runtime_gateway_binds_authenticated_request_to_declared_egress():
 
 
 def test_runtime_gateway_isolates_host_http_file_reads_from_plugin_sandbox(tmp_path, monkeypatch):
+    """验证宿主侧 HTTP 适配器在沙箱内执行时仍受文件访问限制约束。"""
     from src.apps.plugin.core.sandbox import enter_plugin_context, exit_plugin_context, runtime_guard
 
     outside_file = tmp_path / "host-package-data.bin"
@@ -308,6 +326,7 @@ def test_runtime_gateway_isolates_host_http_file_reads_from_plugin_sandbox(tmp_p
 
 
 def test_runtime_gateway_rejects_plugin_wildcard_for_authenticated_http():
+    """验证 plugin.* 通配权限不能替代认证 HTTP 的显式权限声明。"""
     capabilities = build_runtime_capability_set(
         "sample-connector",
         {},

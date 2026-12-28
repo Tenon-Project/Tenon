@@ -1,21 +1,29 @@
+"""S3 存储兼容层的兼容性行为测试。"""
+
 from types import SimpleNamespace
 
 from src.util import s3Utils
 
 
 class _Response:
+    """模拟 urllib3 响应对象，用于记录连接释放行为。"""
+
     def __init__(self):
+        """初始化未关闭、未释放连接的状态标记。"""
         self.closed = False
         self.released = False
 
     def close(self):
+        """标记响应体已关闭。"""
         self.closed = True
 
     def release_conn(self):
+        """标记底层连接已归还连接池。"""
         self.released = True
 
 
 def test_server_side_copy_falls_back_to_streaming_and_filters_response_headers(monkeypatch):
+    """验证服务端拷贝失败后回退流式拷贝，且仅保留白名单内的响应头。"""
     response = _Response()
     calls = {}
 

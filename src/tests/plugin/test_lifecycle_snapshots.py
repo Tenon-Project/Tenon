@@ -1,3 +1,5 @@
+"""插件生命周期快照、构建产物与诊断可见性的测试。"""
+
 from __future__ import annotations
 
 import os
@@ -17,7 +19,10 @@ from src.apps.plugin.services import devtools_service
 
 
 class PluginLifecycleSnapshotTests(BaseTestCase):
+    """插件生命周期快照与历史记录的测试集。"""
+
     def setUp(self):
+        """创建一个处于禁用状态、带前端 sourcemap 声明的测试插件。"""
         super().setUp()
         self.plugin = self.create_plugin(
             "lifecycle-snapshot-plugin",
@@ -33,6 +38,7 @@ class PluginLifecycleSnapshotTests(BaseTestCase):
         )
 
     def test_snapshot_artifact_and_lifecycle_are_visible_in_diagnostics(self):
+        """验证安装快照、构建产物与生命周期记录都在诊断接口中可见。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             plugin_dir = os.path.join(tmpdir, self.plugin.directory_name)
             frontend_dir = os.path.join(plugin_dir, "frontend")
@@ -81,6 +87,7 @@ class PluginLifecycleSnapshotTests(BaseTestCase):
         self.assertEqual(diagnostics["artifacts"]["latest_lifecycle_history"]["status"], "rolled_back")
 
     def test_uninstall_lifecycle_history_survives_plugin_delete(self):
+        """验证插件删除后其卸载生命周期历史仍保留可查。"""
         from src.apps.plugin.models import Plugin, PluginLifecycleHistory
 
         with tempfile.TemporaryDirectory() as tmpdir:

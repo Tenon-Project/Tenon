@@ -1,3 +1,5 @@
+"""插件通知投递端口的入参校验、幂等、速率限制与审计原子性测试。"""
+
 from __future__ import annotations
 
 import secrets
@@ -16,17 +18,22 @@ from src.plugin_sdk.errors import PluginConflictError
 
 
 class _RecordingGateway:
+    """记录所有网关调用的假网关，用于校验 SDK 委托行为。"""
+
     def __init__(self):
+        """初始化调用记录与插件目录占位属性。"""
         self.calls = []
         # 与真实网关契约一致：SdkPluginContext 直接读取该属性。
         self.plugin_dir = ""
 
     def call(self, operation, *args, **kwargs):
+        """记录一次网关调用并回显调用详情。"""
         self.calls.append((operation, args, kwargs))
         return {'operation': operation, 'args': args, 'kwargs': kwargs}
 
 
 def test_notification_request_rejects_invalid_inputs():
+    """验证通知请求拒绝非法入参，且请求对象不可变、repr 脱敏敏感值。"""
     with pytest.raises(ValueError):
         NotificationSendRequest(plugin_id='', user_ids=[1], title='t', content='c')
     with pytest.raises(ValueError):
@@ -96,6 +103,7 @@ def test_notification_request_rejects_invalid_inputs():
     ],
 )
 def test_notification_request_rejects_non_site_link(link_url):
+    """验证非站内跳转地址（外域、协议劫持、路径穿越、CRLF 注入）被拒绝。"""
     with pytest.raises(ValueError, match='link_url'):
         NotificationSendRequest(
             plugin_id='p',
@@ -107,6 +115,7 @@ def test_notification_request_rejects_non_site_link(link_url):
 
 
 def test_notification_request_accepts_site_link_and_label():
+    """验证合法的站内跳转地址与按钮文案可正常通过校验。"""
     request = NotificationSendRequest(
         plugin_id='p',
         user_ids=[1],
@@ -120,6 +129,7 @@ def test_notification_request_accepts_site_link_and_label():
 
 
 def test_notification_request_rejects_overlong_link_label():
+    """验证跳转按钮文案超长时被拒绝。"""
     with pytest.raises(ValueError, match='link_label'):
         NotificationSendRequest(
             plugin_id='p',
@@ -133,6 +143,7 @@ def test_notification_request_rejects_overlong_link_label():
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_port_sends_site_messages_and_skips_disabled_users():
+    """验证通知只投递给启用用户，禁用用户与重复收件人被跳过。"""
     from src.apps.message.models import UserMessage
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
@@ -177,6 +188,7 @@ def test_notification_port_sends_site_messages_and_skips_disabled_users():
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_port_persists_exact_idempotency_fact_and_rejects_changed_replay():
+    """验证幂等事实精确落库、同键重放被识别，且改写内容重放被判冲突。"""
     from src.apps.audit.models import Audit
     from src.apps.message.models import UserMessage
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
@@ -382,6 +394,7 @@ def test_notification_port_persists_site_link_to_message():
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_idempotency_binds_canonical_trusted_project_scope():
+    """验证幂等事实绑定规范化后的可信项目范围，范围或最终用户变化即判冲突。"""
     from src.apps.message.models import UserMessage
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
     from src.apps.plugin.models import Plugin, PluginNotificationDelivery
@@ -424,6 +437,7 @@ def test_notification_idempotency_binds_canonical_trusted_project_scope():
         request_id,
         actor_user_id=recipient.id,
     ):
+        """在指定的项目范围与调用能力下发起一次通知投递。"""
         invocation = create_invocation_context(
             caller_plugin_id='system',
             target_plugin_id=plugin_id,
@@ -482,6 +496,7 @@ def test_notification_idempotency_binds_canonical_trusted_project_scope():
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_port_preserves_unrelated_integrity_error(monkeypatch):
+    """验证与幂等无关的完整性错误原样抛出，且不留下投递事实。"""
     from src.apps.message.services.notification_service import NotificationService
     from src.apps.plugin.models import Plugin, PluginNotificationDelivery
     from src.apps.user_manager.models import User
@@ -520,6 +535,7 @@ def test_notification_port_preserves_unrelated_integrity_error(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_audit_failure_rolls_back_user_visible_message(monkeypatch):
+    """验证审计写入失败时用户可见的站内消息一并回滚，不留下无审计的投递。"""
     from src.apps.audit.repositories.audit_repository import AuditRepository
     from src.apps.message.models import Message, UserMessage
     from src.apps.plugin.models import Plugin
@@ -559,6 +575,7 @@ def test_notification_audit_failure_rolls_back_user_visible_message(monkeypatch)
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_gateway_rate_limits_every_site_delivery_attempt(monkeypatch):
+    """验证网关侧每次站内投递尝试都受速率限制，超限后写失败审计且内容脱敏。"""
     from src.apps.audit.models import Audit
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
@@ -614,6 +631,7 @@ def test_notification_gateway_rate_limits_every_site_delivery_attempt(monkeypatc
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_gateway_bounds_unauthorized_attempts_and_failure_audits():
+    """验证无权限插件的越权尝试被限量审计，防止审计洪泛与内容泄露。"""
     from src.apps.audit.models import Audit
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
@@ -656,6 +674,7 @@ def test_notification_gateway_bounds_unauthorized_attempts_and_failure_audits():
 
 
 def test_notification_attempt_gate_is_atomic_under_concurrent_calls():
+    """验证并发调用下速率窗口计数是原子的，只放行配额内的次数且只产生一次审计。"""
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
 
     plugin_id = 'notification-rate-concurrency-plugin'
@@ -674,6 +693,7 @@ def test_notification_attempt_gate_is_atomic_under_concurrent_calls():
     barrier = threading.Barrier(worker_count)
 
     def attempt():
+        """执行一次投递尝试：通过限速则消耗凭据，否则返回审计标记。"""
         barrier.wait()
         try:
             permit = gateway._check_notification_attempt_rate()
@@ -693,12 +713,14 @@ def test_notification_attempt_gate_is_atomic_under_concurrent_calls():
 def test_notification_attempt_permit_is_one_shot_unforgeable_and_consumed_atomically(
     monkeypatch,
 ):
+    """验证投递凭据一次性有效、不可伪造、跨插件不可用，且并发下仅被消耗一次。"""
     from src.apps.plugin.core.port_adapters import _NotificationAttemptPermit
 
     plugin_id = f'notification-permit-{secrets.token_hex(4)}'
     calls = []
 
     def deliver(_adapter, request, _identity, *, payload_digest):
+        """记录一次实际投递调用并返回成功结果。"""
         calls.append((request.plugin_id, payload_digest))
         return NotificationSendResult(delivered_count=1, skipped_count=0, replayed=False)
 
@@ -747,6 +769,7 @@ def test_notification_attempt_permit_is_one_shot_unforgeable_and_consumed_atomic
     barrier = threading.Barrier(worker_count)
 
     def consume_once():
+        """并发消耗同一凭据，成功返回 True，被拒返回 False。"""
         barrier.wait()
         try:
             NotificationPortAdapter().send(
@@ -765,6 +788,7 @@ def test_notification_attempt_permit_is_one_shot_unforgeable_and_consumed_atomic
 
 
 def test_notification_attempt_permit_uses_registry_plugin_and_expires(monkeypatch):
+    """验证凭据以注册表中的插件身份为准（篡改属性无效）并且会过期失效。"""
     from src.apps.plugin.core import port_adapters as module
 
     clock = {'now': 100.0}
@@ -786,6 +810,7 @@ def test_notification_attempt_permit_uses_registry_plugin_and_expires(monkeypatc
 
 
 def test_notification_stale_audit_failure_cannot_release_new_window_claim(monkeypatch):
+    """验证过期窗口的审计占位不会误释放新窗口的审计占位。"""
     from src.apps.plugin.core import port_adapters as module
     from src.apps.plugin.core.port_adapters import _NotificationPortRateLimitError
 
@@ -827,6 +852,7 @@ def test_notification_stale_audit_failure_cannot_release_new_window_claim(monkey
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_rate_limit_retries_audit_claim_after_persistence_failure(monkeypatch):
+    """验证限速审计持久化失败后占位可被重试释放，不会永久卡住后续投递。"""
     plugin_id = f'notification-audit-claim-{secrets.token_hex(4)}'
     request = NotificationSendRequest(
         plugin_id=plugin_id,
@@ -845,6 +871,7 @@ def test_notification_rate_limit_retries_audit_claim_after_persistence_failure(m
     audit_attempts = []
 
     def persist_audit(*_args, **_kwargs):
+        """模拟首次审计持久化失败、后续成功的行为。"""
         audit_attempts.append('attempt')
         if len(audit_attempts) == 1:
             raise RuntimeError('audit unavailable')
@@ -863,6 +890,7 @@ def test_notification_rate_limit_retries_audit_claim_after_persistence_failure(m
 
 
 def test_notification_gateway_retries_rate_audit_claim_after_persistence_failure(monkeypatch):
+    """验证网关侧限速审计持久化失败后占位可被重试释放。"""
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
 
     plugin_id = f'notification-gateway-audit-claim-{secrets.token_hex(4)}'
@@ -894,6 +922,7 @@ def test_notification_gateway_retries_rate_audit_claim_after_persistence_failure
     audit_attempts = []
 
     def persist_audit(_gateway, _payload, _exc):
+        """模拟网关侧首次审计持久化失败、后续成功的行为。"""
         audit_attempts.append('attempt')
         if len(audit_attempts) == 1:
             raise RuntimeError('gateway audit unavailable')
@@ -918,11 +947,13 @@ def test_notification_gateway_retries_rate_audit_claim_after_persistence_failure
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_port_rate_limit_is_shared_across_adapter_instances(monkeypatch):
+    """验证速率限制按插件共享，多适配器实例不能各自突破配额。"""
     from src.apps.audit.models import Audit
 
     calls = []
 
     def deliver(_adapter, request, _identity, *, payload_digest):
+        """记录一次实际投递调用并返回成功结果。"""
         calls.append((request.plugin_id, payload_digest))
         return NotificationSendResult(delivered_count=1, skipped_count=0, replayed=False)
 
@@ -951,6 +982,7 @@ def test_notification_port_rate_limit_is_shared_across_adapter_instances(monkeyp
 
 @pytest.mark.django_db(transaction=True)
 def test_notification_rate_limit_is_shared_across_adapter_and_gateway(monkeypatch):
+    """验证适配器与网关共用同一速率窗口，混用两条路径也无法绕过配额。"""
     from src.apps.audit.models import Audit
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
@@ -958,6 +990,7 @@ def test_notification_rate_limit_is_shared_across_adapter_and_gateway(monkeypatc
     calls = []
 
     def deliver(_adapter, request, _identity, *, payload_digest):
+        """记录一次实际投递调用并返回成功结果。"""
         calls.append((request.plugin_id, payload_digest))
         return NotificationSendResult(delivered_count=1, skipped_count=0, replayed=False)
 
@@ -1007,6 +1040,7 @@ def test_notification_rate_limit_is_shared_across_adapter_and_gateway(monkeypatc
 
 
 def test_sdk_context_exposes_message_host_capability():
+    """验证 SDK 上下文的 messages 能力映射到宿主通用网关操作。"""
     gateway = _RecordingGateway()
     ctx = PluginContext('sample-plugin', gateway)
 

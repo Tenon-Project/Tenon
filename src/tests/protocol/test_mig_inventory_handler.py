@@ -12,6 +12,7 @@ pytestmark = pytest.mark.unit
 
 
 def _payload(node_uuid: str) -> dict[str, object]:
+    """构造一份启用 MIG 切分的 NVIDIA 加速器清单上报载荷。"""
     return {
         "node_uuid": node_uuid,
         "gpus": [{
@@ -35,6 +36,7 @@ def _payload(node_uuid: str) -> dict[str, object]:
 
 
 def _hygon_payload(node_uuid: str) -> dict[str, object]:
+    """构造一份带多厂商语义字段的国产 DCU 加速器清单上报载荷。"""
     return {
         "node_uuid": node_uuid,
         "gpus": [{
@@ -57,6 +59,7 @@ def _hygon_payload(node_uuid: str) -> dict[str, object]:
 
 
 def test_upload_inventory_only_enqueues_generic_host_event() -> None:
+    """验证清单上报只入队中性宿主任务，且载荷被裁剪为契约字段。"""
     captured: dict[str, object] = {}
 
     def enqueue(**kwargs: object) -> str:
@@ -84,6 +87,7 @@ def test_upload_inventory_only_enqueues_generic_host_event() -> None:
 
 
 def test_upload_inventory_rejects_unknown_accelerator_fields() -> None:
+    """验证白名单外的加速器字段会导致归一化失败。"""
     payload = _payload("node-2")
     payload["gpus"][0]["unexpected"] = "forbidden"  # type: ignore[index]
     with pytest.raises(ValueError, match="未知字段"):
@@ -91,6 +95,7 @@ def test_upload_inventory_rejects_unknown_accelerator_fields() -> None:
 
 
 def test_upload_inventory_forwards_vendor_metadata_for_non_nvidia_devices() -> None:
+    """验证非 NVIDIA 设备的厂商元数据被完整透传到宿主任务载荷。"""
     captured: dict[str, object] = {}
 
     def enqueue(**kwargs: object) -> str:
@@ -109,12 +114,14 @@ def test_upload_inventory_forwards_vendor_metadata_for_non_nvidia_devices() -> N
 
 
 def test_upload_inventory_omits_vendor_fields_when_absent() -> None:
+    """验证未声明厂商信息时归一化结果不注入空的厂商字段。"""
     accelerators = normalize_mig_inventory(_payload("node-1")["gpus"])  # type: ignore[arg-type]
     assert "vendor" not in accelerators[0]
     assert "accelerator_backend" not in accelerators[0]
 
 
 def test_upload_inventory_rejects_non_string_vendor_metadata() -> None:
+    """验证厂商元数据为非字符串类型时被拒绝。"""
     payload = _hygon_payload("node-dcu")
     payload["gpus"][0]["vendor"] = 42  # type: ignore[index]
     with pytest.raises(ValueError, match="vendor"):
@@ -122,6 +129,7 @@ def test_upload_inventory_rejects_non_string_vendor_metadata() -> None:
 
 
 def test_upload_inventory_rejects_overlong_vendor_metadata() -> None:
+    """验证厂商元数据超长时被拒绝，避免污染下游存储。"""
     payload = _hygon_payload("node-dcu")
     payload["gpus"][0]["architecture"] = "x" * 65  # type: ignore[index]
     with pytest.raises(ValueError, match="architecture"):

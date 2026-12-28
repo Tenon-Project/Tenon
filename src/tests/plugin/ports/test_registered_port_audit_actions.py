@@ -1,3 +1,5 @@
+"""插件宿主 Port 审计动作注册与编码的契约测试。"""
+
 import pytest
 
 from src.apps.core.modules.registry import default_module_registry

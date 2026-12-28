@@ -1,3 +1,5 @@
+"""宿主运维端口的制品分发、Docker 派发与节点下载授权测试。"""
+
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +8,7 @@ from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
 
 
 def test_distribute_artifact_rejects_namespace_mismatch():
+    """验证制品对象键不属于声明插件的命名空间时被拒绝。"""
     adapter = HostOpsPortAdapter("agent-ops-module")
 
     with pytest.raises(PermissionError, match="不属于声明的插件命名空间"):
@@ -25,6 +28,7 @@ def test_distribute_artifact_rejects_namespace_mismatch():
 
 
 def test_distribute_artifact_publishes_and_dispatches_single_node(monkeypatch):
+    """验证单节点分发会复制对象到插件命名空间并派发单节点文件动作。"""
     adapter = HostOpsPortAdapter("agent-ops-module")
     source_key = "plugin/agent-core/workspace/1/artifact/file.bin"
     digest = "a" * 64
@@ -37,6 +41,7 @@ def test_distribute_artifact_publishes_and_dispatches_single_node(monkeypatch):
     monkeypatch.setattr(s3_utils, "calculate_s3_object_sha256", lambda key: digest)
 
     def copy_object(source, target):
+        """记录复制调用并把目标键标记为已存在。"""
         copied.append((source, target))
         existing.add(target)
         return True
@@ -52,6 +57,7 @@ def test_distribute_artifact_publishes_and_dispatches_single_node(monkeypatch):
     calls = []
 
     def dispatch(actor_context, node_uuid, operation, payload):
+        """记录节点动作派发并返回固定的派发结果。"""
         calls.append((node_uuid, operation, payload))
         return {"request_id": "request-1", "status": "dispatched"}
 
@@ -83,6 +89,7 @@ def test_distribute_artifact_publishes_and_dispatches_single_node(monkeypatch):
 
 
 def test_distribute_artifact_creates_group_file_distribution(monkeypatch):
+    """验证按节点组分发时创建集群文件分发任务并透传目标目录。"""
     adapter = HostOpsPortAdapter("agent-dev-module")
     source_key = "plugin/agent-dev-module/dev-artifacts/2/x/app.tar.gz"
     digest = "b" * 64
@@ -94,6 +101,7 @@ def test_distribute_artifact_creates_group_file_distribution(monkeypatch):
     monkeypatch.setattr(s3_utils, "calculate_s3_object_sha256", lambda key: digest)
 
     def copy_object(source, target):
+        """把目标键标记为已存在以模拟复制成功。"""
         existing.add(target)
         return True
 
@@ -106,6 +114,7 @@ def test_distribute_artifact_creates_group_file_distribution(monkeypatch):
     group_calls = []
 
     def create_group(actor_context, **kwargs):
+        """记录集群文件分发创建调用并返回固定任务结果。"""
         group_calls.append((actor_context, kwargs))
         return {"task_uuid": "task-1", "status": "queued", **kwargs}
 
@@ -136,6 +145,7 @@ def test_distribute_artifact_creates_group_file_distribution(monkeypatch):
 
 
 def test_dispatch_docker_action_sends_node_command(monkeypatch):
+    """验证 Docker 动作派发把操作者身份透传到节点 RPC。"""
     from django.test import override_settings
 
     adapter = HostOpsPortAdapter("agent-ops-module")
@@ -168,12 +178,14 @@ def test_dispatch_docker_action_sends_node_command(monkeypatch):
 
 @pytest.mark.parametrize("path", ["relative/file.bin", "/tmp/../secret", "/tmp/"])
 def test_distribute_artifact_rejects_unsafe_remote_path(path):
+    """验证远端文件路径校验拒绝相对路径、路径穿越与目录形态。"""
     with pytest.raises(ValueError):
         HostOpsPortAdapter._validate_remote_file_path(path)
 
 
 @pytest.mark.django_db
 def test_node_download_file_requires_node_scoped_authorization(monkeypatch):
+    """验证节点下载文件需先获得节点级授权，且未命中对象时返回 404。"""
     from django.test import override_settings
     from src.apps.node_manager.api import file_manager
     from src.apps.node_manager.models import Node

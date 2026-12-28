@@ -26,6 +26,7 @@ class _MemoryStorage:
     """最小内存对象存储，模拟 head / write / sha256 / compose / delete。"""
 
     def __init__(self) -> None:
+        """初始化对象存储、写入记录、合成记录与删除记录。"""
         self.objects: dict[str, bytes] = {}
         self.writes: list[str] = []
         self.composed: list[tuple[str, tuple[str, ...]]] = []
@@ -67,6 +68,7 @@ class _ChunkedResponse:
     """模拟 requests 的流式响应。"""
 
     def __init__(self, payload: bytes, status_code: int = 200, headers=None) -> None:
+        """按给定内容、状态码与响应头初始化假响应。"""
         self._payload = payload
         self.status_code = status_code
         self.headers = dict(headers or {})
@@ -88,6 +90,7 @@ class _RangeSession:
     """按 Range 头返回对应字节的会话替身。"""
 
     def __init__(self, content: bytes, *, fail_first: int = 0) -> None:
+        """绑定固定内容、前置失败次数与调用记录列表。"""
         self.content = content
         self.fail_first = fail_first
         self.calls: list[dict[str, str]] = []

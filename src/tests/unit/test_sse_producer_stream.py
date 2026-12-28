@@ -1,7 +1,10 @@
+"""SSE 生产者事件流的单元测试。"""
+
 import asyncio, pytest
 from src.util.sse_stream import _producer_event_iterator
 
 def test_producer_stream_emits_snapshot_then_wakes():
+    """验证事件流先发送 stream-open 注释行，再持续输出生产者事件。"""
     calls = []
     def producer():
         calls.append(1)

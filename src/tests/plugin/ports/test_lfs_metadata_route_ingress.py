@@ -1,4 +1,4 @@
-"""The internal LFS JSON normalization preserves raw body through real DRF dispatch."""
+"""验证内部 LFS JSON 归一化经真实 DRF 分发后仍保留原始请求体。"""
 
 from django.http import JsonResponse
 from rest_framework.test import APIRequestFactory
@@ -7,6 +7,7 @@ from src.apps.plugin import views
 
 
 def test_lfs_metadata_raw_body_survives_drf_plugin_route_parser(monkeypatch):
+    """验证 LFS 元数据路由透传原始请求体与内容类型头，不做末键覆盖式解析。"""
     raw = b'{"operation":"download","objects":[],"operation":"upload"}'
     captured = {}
 
@@ -26,7 +27,7 @@ def test_lfs_metadata_raw_body_survives_drf_plugin_route_parser(monkeypatch):
     assert response.status_code == 200
     assert response["Content-Type"] == "application/vnd.git-lfs+json"
     assert captured["body"] == raw and captured["parsed"]["operation"] == "upload"
-    # The plugin strict decoder, not DRF's last-key-wins JSON parser, sees the
-    # original duplicate and can reject it at the security boundary.
+    # 插件的严格解码器（而非 DRF 的末键覆盖式 JSON 解析）能看到原始的重复键，
+    # 从而有机会在安全边界上直接拒绝该请求。
     assert captured["content_type"] == "application/json"
     assert captured["original_type"] == "application/vnd.git-lfs+json"

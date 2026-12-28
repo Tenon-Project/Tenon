@@ -8,11 +8,13 @@ from src.gen.tenon_proto.tenon.gateway.v1 import async_events_pb2
 
 
 def test_command_async_output_registered_in_proto_and_worker() -> None:
+    """验证 command_async_output 已同时注册到 proto 定义与 worker 处理器。"""
     assert "command_async_output" in async_events_pb2.AsyncNodeEvent.DESCRIPTOR.fields_by_name
     assert "command_async_output" in ASYNC_PAYLOAD_HANDLERS
 
 
 def test_stdout_chunk_handler_publishes_cache_chunk() -> None:
+    """验证 stdout 分块处理器会把输出行写入命令输出流缓存键。"""
     from src.apps.group.commandExecution.utils.group_command_manager import GroupCommandManager
     import src.apps.group.commandExecution.utils.group_command_manager as manager_module
 

@@ -23,6 +23,7 @@ from src.apps.plugin.core.network_policy import (
 
 
 def _policy(hosts: tuple[str, ...] = ("*",), *, allow_private: bool = True) -> NetworkRequestPolicy:
+    """构造一份用于判定的网络出口策略。"""
     return NetworkRequestPolicy(
         schemes=("http", "https"),
         hosts=hosts,
@@ -219,7 +220,10 @@ def test_redirect_downgrades_body_for_302() -> None:
     from src.apps.plugin.core.port_adapters import NetworkPortAdapter
 
     class _Response:
+        """模拟 requests 响应对象，按状态码标记重定向属性。"""
+
         def __init__(self, status_code, headers=None):
+            """按状态码与响应头初始化假响应。"""
             self.status_code = status_code
             self.headers = headers or {}
             self.is_redirect = status_code in {301, 302, 303, 307, 308}
@@ -231,14 +235,20 @@ def test_redirect_downgrades_body_for_302() -> None:
     calls = {'count': 0}
 
     class _Cookies:
+        """占位的 Cookie 容器，仅提供 clear 方法。"""
+
         def clear(self):
+            """不做任何事的占位实现。"""
             pass
 
     class _Session:
+        """首次返回重定向、之后返回 200 的假会话。"""
+
         cookies = _Cookies()
         trust_env = True
 
         def request(self, method, url, **kwargs):
+            """记录请求参数并按调用次序返回预设响应。"""
             recorded.append((method, url, dict(kwargs)))
             calls['count'] += 1
             if calls['count'] == 1:
@@ -261,6 +271,7 @@ def test_redirect_downgrades_body_for_302() -> None:
 
 
 def test_opt_in_reject_redirect_never_replays_trusted_identity():
+    """验证开启拒绝重定向后不发出第二次请求，也不重放可信身份头。"""
     from unittest.mock import MagicMock, patch
     from src.apps.plugin.core.port_adapters import NetworkPortAdapter
 

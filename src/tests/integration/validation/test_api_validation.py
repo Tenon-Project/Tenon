@@ -61,7 +61,7 @@ class APIValidationTest(TestCase):
         mock_request.query_params = {}
         serializer = NodeCodeSerializer(data={}, context={"request": mock_request})
         self.assertFalse(serializer.is_valid())
-        # Serializer may report error on specific field or as non_field_errors
+        # 校验错误可能落在具体字段上，也可能以 non_field_errors 形式上报
         self.assertTrue(len(serializer.errors) > 0, "Should have validation errors")
 
     @pytest.mark.django_db

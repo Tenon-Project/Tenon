@@ -1,3 +1,5 @@
+"""插件动态模型迁移的共享契约断言工具。"""
+
 import ast
 import shutil
 import uuid
@@ -11,6 +13,14 @@ from src.apps.plugin.core.migrations import generate_plugin_model_migration, lat
 
 
 def _snapshot_state(path):
+    """从迁移文件中读取 PLUGIN_MODEL_STATE 快照。
+
+    Args:
+        path: 迁移文件的路径对象。
+
+    Returns:
+        该迁移文件记录的最新模型状态列表。
+    """
     return next(
         ast.literal_eval(node.value) for node in ast.parse(path.read_text()).body
         if isinstance(node, ast.Assign) and node.targets[0].id == "PLUGIN_MODEL_STATE"
@@ -18,6 +28,21 @@ def _snapshot_state(path):
 
 
 def assert_named_migration_rollback(plugin_path, manifest_models, fields_by_model, last_number, tmp_path):
+    """验证插件模型迁移的字段回滚语义与迁移文件生成行为。
+
+    Args:
+        plugin_path: 插件根目录路径。
+        manifest_models: 插件清单声明的模型定义列表。
+        fields_by_model: 按模型名分组的待校验字段名映射。
+        last_number: 当前最新迁移的序号。
+        tmp_path: pytest 提供的临时目录，用于构造迁移副本。
+
+    Returns:
+        无返回值；断言失败时抛出 AssertionError。
+
+    Raises:
+        AssertionError: 字段快照、数据库默认值或生成的迁移文件不符合契约时抛出。
+    """
     plugin = plugin_path.name
     migration_path = plugin_path / "backend" / "plugin_migrations"
     previous = next(migration_path.glob(f"{last_number:04}_*.py"))

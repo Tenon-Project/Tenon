@@ -16,7 +16,10 @@ from src.plugin_sdk.context import PluginContext as SdkPluginContext
 
 
 class _FakePlugin:
+    """构造一个仅承载插件上下文的最小假插件对象。"""
+
     def __init__(self, plugin_id: str, permissions: list):
+        """按给定权限初始化插件上下文。"""
         self.plugin_id = plugin_id
         self.context = LegacyPluginContext(
             plugin_id, None, None, permissions, "/tmp", sandbox_disabled=False
@@ -24,6 +27,7 @@ class _FakePlugin:
 
 
 def _gateway(permissions: list, plugin_id: str = "site_watch") -> PluginCapabilityGateway:
+    """构造绑定到指定权限集合的能力网关。"""
     return PluginCapabilityGateway(_FakePlugin(plugin_id, permissions), {})
 
 
@@ -32,6 +36,7 @@ GRANT_ALL = ["screen.hook", "screen.transform_data", "screen.inject_panel", "scr
 
 @pytest.fixture(autouse=True)
 def clean_registry():
+    """在用例前后清空大屏 Hook 注册表，避免用例间相互污染。"""
     registry = ScreenHookRegistry()
     registry.clear()
     yield
@@ -39,6 +44,7 @@ def clean_registry():
 
 
 def test_granted_permissions_register_transform_data_hook():
+    """验证授权齐备时 transform_data Hook 成功注册并可被调用。"""
     transform = lambda data: {**data, "top": {**data.get("top", {}), "monitor_site_count": 1}}
     result = _gateway(GRANT_ALL).call("screen.hook.register", "transform_data", transform)
     assert result == {"plugin_id": "site_watch", "hook_type": "transform_data"}
@@ -50,6 +56,7 @@ def test_granted_permissions_register_transform_data_hook():
 
 
 def test_register_inject_stat_requires_fine_grained_permission():
+    """验证仅有通用 screen.hook 权限时无法注册 inject_stat 类 Hook。"""
     gateway = _gateway(["screen.hook"])
     config = {"action": "add", "id": "sitewatch.sites", "label": "监控站点"}
     with pytest.raises(PermissionError):
@@ -57,18 +64,21 @@ def test_register_inject_stat_requires_fine_grained_permission():
 
 
 def test_register_transform_data_requires_base_screen_hook():
+    """验证缺少通用 screen.hook 权限时即使有细粒度权限也被拒绝。"""
     gateway = _gateway(["screen.transform_data"])
     with pytest.raises(PermissionError):
         gateway.call("screen.hook.register", "transform_data", lambda d: d)
 
 
 def test_register_rejects_unknown_hook_type():
+    """验证未知 Hook 类型被拒绝，不会写入注册表。"""
     gateway = _gateway(GRANT_ALL)
     with pytest.raises(ValueError):
         gateway.call("screen.hook.register", "teleport_panel", {})
 
 
 def test_unloading_plugin_unregisters_its_hooks():
+    """验证插件卸载时其注册的所有 Hook 一并注销。"""
     _gateway(GRANT_ALL).call(
         "screen.hook.register", "transform_data", lambda d: d
     )
@@ -77,21 +87,27 @@ def test_unloading_plugin_unregisters_its_hooks():
 
 
 class _RecordingGateway:
+    """记录所有网关调用的假网关，用于校验 SDK 委托行为。"""
+
     def __init__(self):
+        """初始化调用记录与插件目录占位属性。"""
         self.calls: list[tuple] = []
         # 与真实网关契约一致：SdkPluginContext 直接读取该属性。
         self.plugin_dir = ""
 
     def call(self, operation, *args, **kwargs):
+        """记录一次网关调用并返回空结果。"""
         self.calls.append((operation, args, kwargs))
         return None
 
     @property
     def permissions(self):
+        """返回该假网关持有的权限集合。"""
         return ("screen.hook", "screen.transform_data")
 
 
 def test_sdk_context_delegates_screen_hook_registration_to_gateway():
+    """验证 SDK 上下文把 Hook 注册委托给网关的通用操作。"""
     gateway = _RecordingGateway()
     sdk_context = SdkPluginContext("site_watch", gateway)
     transform = lambda data: data

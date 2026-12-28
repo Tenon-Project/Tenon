@@ -27,23 +27,31 @@ NODE_UUID = "node-uuid-a"
 
 
 class _FakeFileRpc:
+    """记录节点 RPC 调用的假文件服务客户端。"""
+
     calls: list[dict[str, Any]] = []
 
     def artifact_upload(self, node_uuid: str, **kwargs):
+        """记录一次制品上传下发并返回成功结果。"""
         type(self).calls.append({"node_uuid": node_uuid, **kwargs})
         return {"ok": True}
 
     @classmethod
     def reset(cls):
+        """清空类级别的调用记录，供用例之间隔离。"""
         cls.calls = []
 
 
 class _FakeStorage:
+    """返回固定预签名信息的假对象存储适配器。"""
+
     def __init__(self, plugin_id: str):
+        """绑定插件标识并初始化调用记录。"""
         self._plugin_id = plugin_id
         self.put_calls: list[dict] = []
 
     def presigned_put_url(self, plugin_id, key, *, expires_seconds, content_type, max_size_bytes):
+        """记录预签名参数并返回带固定签名的预签名 PUT 结果。"""
         self.put_calls.append({
             "plugin_id": plugin_id,
             "key": key,
@@ -64,6 +72,7 @@ class _FakeStorage:
 
 
 def _node_access_ok(actor, node_uuid):
+    """校验操作者是否有权访问目标节点，越权时抛出 PermissionError。"""
     if actor.is_superuser:
         return
     allowed = set(actor.allowed_nodes or ())
@@ -73,6 +82,7 @@ def _node_access_ok(actor, node_uuid):
 
 @pytest.fixture(autouse=True)
 def _locmem_cache():
+    """切换到本地内存缓存并在用例前后清空，避免缓存串扰。"""
     with override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}):
         from django.core.cache import cache
         cache.clear()
@@ -82,18 +92,21 @@ def _locmem_cache():
 
 @pytest.fixture(autouse=True)
 def _mute_audit():
+    """屏蔽审计写入，让用例专注断言端口自身行为。"""
     with patch("src.apps.plugin.core.port_adapters.write_registered_audit"):
         yield
 
 
 @pytest.fixture
 def fake_rpc():
+    """提供一个干净的假文件 RPC 客户端。"""
     _FakeFileRpc.reset()
     yield _FakeFileRpc()
 
 
 @pytest.fixture
 def adapter(fake_rpc):
+    """构造接入假存储、节点权限校验与固定时钟的制品上传端口适配器。"""
     storage = _FakeStorage(PLUGIN_ID)
     return ArtifactUploadPortAdapter(
         storage_adapter_factory=lambda pid: storage,
@@ -105,10 +118,12 @@ def adapter(fake_rpc):
 
 @pytest.fixture
 def actor():
+    """提供一个超管身份的操作者上下文。"""
     return ActorContext(user_id=42, is_superuser=True)
 
 
 def _request(**overrides):
+    """构造制品上传请求，可通过关键字参数覆盖默认字段。"""
     base = dict(
         plugin_id=PLUGIN_ID,
         node_uuid=NODE_UUID,
@@ -124,6 +139,7 @@ def _request(**overrides):
 
 
 def test_request_upload_returns_handle_with_request_id(adapter, actor):
+    """验证申请上传返回带 request_id 与插件命名空间前缀的对象键句柄。"""
     handle = adapter.request_upload(actor, _request())
     assert isinstance(handle, ArtifactUploadHandle)
     assert handle.plugin_id == PLUGIN_ID
@@ -133,6 +149,7 @@ def test_request_upload_returns_handle_with_request_id(adapter, actor):
 
 
 def test_request_upload_dispatches_signed_node_rpc(adapter, actor, fake_rpc):
+    """验证申请上传会下发携带预签名 URL 的节点 RPC，且该方法要求关键级签名。"""
     handle = adapter.request_upload(actor, _request())
     assert len(_FakeFileRpc.calls) == 1
     call = _FakeFileRpc.calls[0]
@@ -146,6 +163,7 @@ def test_request_upload_dispatches_signed_node_rpc(adapter, actor, fake_rpc):
 
 
 def test_request_upload_emits_audit_event(adapter, actor):
+    """验证申请上传会写审计事件，且审计内容不泄露预签名 URL 的签名参数。"""
     captured: dict = {}
 
     def _capture(**kwargs):
@@ -164,6 +182,7 @@ def test_request_upload_emits_audit_event(adapter, actor):
 
 
 def test_get_status_returns_pending_initially(adapter, actor):
+    """验证刚申请上传时状态为 pending 且校验字段尚未填充。"""
     handle = adapter.request_upload(actor, _request())
     result = adapter.get_status(PLUGIN_ID, actor.user_id, handle.request_id)
     assert isinstance(result, ArtifactUploadResult)
@@ -174,6 +193,7 @@ def test_get_status_returns_pending_initially(adapter, actor):
 
 
 def test_get_status_returns_completed_after_node_result(adapter, actor):
+    """验证节点回报结果后状态转为 completed 并带回校验和与大小。"""
     handle = adapter.request_upload(actor, _request())
     update_artifact_upload_status(
         handle.request_id,
@@ -193,6 +213,7 @@ def test_get_status_returns_completed_after_node_result(adapter, actor):
 
 
 def test_node_result_too_large_marked_failed(adapter, actor):
+    """验证节点回报的实际大小超限时状态先转 verifying，复核后判定为 failed。"""
     from src.apps.plugin.core.port_adapters import verify_artifact_upload_worker
 
     handle = adapter.request_upload(actor, _request(max_size_bytes=1024))

@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_proto_contract_three_way_parity_and_legacy_cleanup() -> None:
+    """验证 Proto 契约在各端保持一致，且旧协议契约目录与脚本已彻底移除。"""
     assert not (REPO_ROOT / "src" / "protocol-contract").exists(), "legacy protocol-contract must stay deleted"
     assert not (REPO_ROOT / "scripts" / "check_action_registry_parity.py").exists(), (
         "legacy check_action_registry_parity.py must stay deleted"
@@ -32,6 +33,7 @@ def test_proto_contract_three_way_parity_and_legacy_cleanup() -> None:
 
 
 def test_go_policy_gate_rejects_security_metadata_drift(tmp_path: Path) -> None:
+    """验证 Go 侧安全元数据发生漂移时门禁会报错拦截。"""
     policies = {item.full_method: item for item in extract_method_policies(DEFAULT_DESCRIPTOR)}
     go_text = DEFAULT_GO_POLICY.read_text(encoding="utf-8")
     changed_go_text = go_text.replace("Critical:         true,", "Critical:         false,", 1)

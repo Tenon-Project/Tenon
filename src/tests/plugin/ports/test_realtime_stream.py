@@ -1,10 +1,11 @@
-"""RealtimeStreamPort unit tests.
+"""实时流端口的单元测试。
 
-Verify:
-- chunks delivered in FIFO order via channels_adapter
-- close emits terminal event then unregisters
-- open rejects stream IDs outside ``plugin/<plugin_id>/`` namespace
-- subscription ticket URL embeds ws_ticket and TTL
+验证以下契约：
+
+- 分块经 channels_adapter 按 FIFO 顺序投递；
+- 关闭时先发终止事件再注销注册表；
+- 打开时拒绝 ``plugin/<plugin_id>/`` 命名空间之外的流 ID；
+- 订阅票据 URL 内嵌 ws_ticket 与有效期。
 """
 from __future__ import annotations
 
@@ -36,37 +37,45 @@ from src.apps.plugin.ports.realtime import (
 
 
 class _FakeChannelsAdapter:
-    """Records every group send so tests can assert ordering and content."""
+    """记录每一次分组发送，便于用例断言顺序与内容。"""
 
     def __init__(self):
+        """初始化调用记录列表。"""
         self.calls: list[tuple[str, dict]] = []
 
     def send_to_group_sync(self, group_name: str, event: dict) -> None:
+        """同步记录一次分组发送。"""
         self.calls.append((group_name, dict(event)))
 
     async def send_to_group(self, group_name: str, event: dict) -> None:  # pragma: no cover
+        """异步记录一次分组发送。"""
         self.calls.append((group_name, dict(event)))
 
 
 @pytest.fixture
 def fake_channels():
+    """提供一个干净的假 channels 适配器。"""
     return _FakeChannelsAdapter()
 
 
 @pytest.fixture
 def fake_eventstream_calls():
+    """提供一个空的 eventstream 调用记录列表。"""
     return []
 
 
 @pytest.fixture
 def fake_eventstream(fake_eventstream_calls):
+    """提供一个记录 eventstream 发送调用的替身函数。"""
     def _send(channel, event_type, data):
+        """记录一次 eventstream 发送调用。"""
         fake_eventstream_calls.append((channel, event_type, dict(data)))
     return _send
 
 
 @pytest.fixture(autouse=True)
 def reset_adapter():
+    """在用例前后重置适配器单例与注册表缓存，避免用例间串扰。"""
     RealtimeStreamPortAdapter.reset()
     yield
     instance = RealtimeStreamPortAdapter._instance
@@ -78,6 +87,7 @@ def reset_adapter():
 
 @pytest.fixture
 def adapter(fake_channels, fake_eventstream):
+    """构造接入假 channels 与 eventstream 的实时流端口适配器。"""
     return RealtimeStreamPortAdapter(
         channels_adapter=fake_channels,
         eventstream_send=fake_eventstream,
@@ -86,6 +96,7 @@ def adapter(fake_channels, fake_eventstream):
 
 
 def _owner(user_id: int = 7, is_superuser: bool = False) -> ActorContext:
+    """构造一个操作者上下文，用于标识流的归属者。"""
     return ActorContext(user_id=user_id, is_superuser=is_superuser)
 
 
@@ -96,6 +107,7 @@ def _spec(
     user_id: int = 7,
     shared: bool = False,
 ) -> StreamSpec:
+    """构造一份字段完整的流规格声明。"""
     safe_local = local or f"job-stdout/{uuid.uuid4()}"
     return StreamSpec(
         stream_id=f"plugin/{plugin_id}/{safe_local}",
@@ -107,7 +119,10 @@ def _spec(
 
 
 class TestRealtimeStreamPortAdapterContract:
+    """实时流端口适配器的核心契约。"""
+
     def test_open_returns_handle_with_opened_at(self, adapter):
+        """验证打开流返回带开启时间戳的句柄。"""
         spec = _spec()
         before = int(time.time())
         handle = adapter.open_stream("sample-plugin", spec)
@@ -118,7 +133,7 @@ class TestRealtimeStreamPortAdapterContract:
         assert before <= handle.opened_at <= after
 
     def test_open_validates_stream_id_prefix(self, adapter):
-        """Stream ID outside plugin namespace must be rejected."""
+        """验证插件命名空间之外的流 ID 被拒绝。"""
         bad_spec = StreamSpec(
             stream_id="other-plugin/x",
             owner_actor_context=_owner(),
@@ -136,13 +151,14 @@ class TestRealtimeStreamPortAdapterContract:
             adapter.open_stream("sample-plugin", wrong_namespace)
 
     def test_open_rejects_duplicate(self, adapter):
+        """验证重复打开同一流 ID 被拒绝。"""
         spec = _spec()
         adapter.open_stream("sample-plugin", spec)
         with pytest.raises(ValueError, match="流已存在"):
             adapter.open_stream("sample-plugin", spec)
 
     def test_stream_chunks_arrive_in_order(self, adapter, fake_channels):
-        """Pushed events forward via channels_adapter in FIFO order."""
+        """验证推送的事件经 channels_adapter 按 FIFO 顺序投递。"""
         spec = _spec()
         adapter.open_stream("sample-plugin", spec)
 
@@ -170,6 +186,7 @@ class TestRealtimeStreamPortAdapterContract:
             assert payload["stream_id"] == spec.stream_id
 
     def test_push_event_unknown_stream_raises(self, adapter):
+        """验证向未打开的流推送事件抛出 StreamNotFound。"""
         with pytest.raises(StreamNotFound):
             adapter.push_event(
                 "sample-plugin",
@@ -178,6 +195,7 @@ class TestRealtimeStreamPortAdapterContract:
             )
 
     def test_push_event_namespace_mismatch_rejected(self, adapter):
+        """验证用其他插件身份推送本插件的流被拒绝。"""
         spec = _spec()
         adapter.open_stream("sample-plugin", spec)
         with pytest.raises(ValueError, match="plugin/other/"):
@@ -188,6 +206,7 @@ class TestRealtimeStreamPortAdapterContract:
             )
 
     def test_close_emits_terminal_event(self, adapter, fake_channels):
+        """验证关闭流时先发出终止事件再从注册表注销。"""
         spec = _spec()
         adapter.open_stream("sample-plugin", spec)
         adapter.push_event(
@@ -207,11 +226,13 @@ class TestRealtimeStreamPortAdapterContract:
         assert not adapter._registered(spec.stream_id)
 
     def test_close_idempotent(self, adapter):
+        """验证关闭不存在的流是幂等空操作。"""
         adapter.close_stream("sample-plugin", "plugin/sample-plugin/missing")
 
     def test_sse_transport_uses_eventstream_sender(
         self, adapter, fake_eventstream_calls, fake_channels,
     ):
+        """验证 SSE 传输走 eventstream 发送器而非 channels 分组。"""
         spec = _spec(local="logs/sse", transport="sse")
         adapter.open_stream("sample-plugin", spec)
         adapter.push_event(
@@ -234,8 +255,10 @@ class TestRealtimeStreamPortAdapterContract:
 
 
 class TestSubscriptionTicket:
+    """订阅票据的签发与 URL 绑定。"""
+
     def test_issue_ticket_returns_url_with_expiry(self, adapter, settings):
-        """Ticket URL embeds path-bound ws_ticket and reports expires_at."""
+        """验证票据 URL 内嵌与路径绑定的 ws_ticket 并上报过期时间。"""
         spec = _spec()
         adapter.open_stream("sample-plugin", spec)
         ticket = adapter.issue_subscription_ticket(
@@ -250,6 +273,7 @@ class TestSubscriptionTicket:
         assert ticket.expires_at > int(time.time())
 
     def test_issue_ticket_for_sse_transport_uses_sse_url(self, adapter):
+        """验证 SSE 传输的票据使用 SSE 订阅路径。"""
         spec = _spec(local="logs/sse", transport="sse")
         adapter.open_stream("sample-plugin", spec)
         ticket = adapter.issue_subscription_ticket(
@@ -262,6 +286,7 @@ class TestSubscriptionTicket:
         )
 
     def test_issue_ticket_requires_actor_context(self, adapter):
+        """验证签发票据必须提供类型化的操作者上下文。"""
         spec = _spec()
         adapter.open_stream("sample-plugin", spec)
         with pytest.raises(ValueError, match="ActorContext"):
@@ -348,6 +373,8 @@ class TestSharedStreamPolicy:
 
 
 class TestDtoValidation:
+    """流相关 DTO 的类型与取值校验。"""
+
     @pytest.mark.parametrize('shared', ['false', '0', 0, 1, None, [], {}])
     def test_malformed_cached_shared_flag_cannot_relax_subscription_scope(self, adapter, shared: object) -> None:
         """畸形缓存不能将私有流提升为共享流。"""
@@ -364,10 +391,12 @@ class TestDtoValidation:
             another_process.issue_subscription_ticket('sample-plugin', spec.stream_id, ActorContext(user_id=42))
 
     def test_stream_spec_requires_actor_context(self):
+        """验证流规格必须提供操作者上下文。"""
         with pytest.raises(ValueError, match="ActorContext"):
             StreamSpec(stream_id="plugin/x/y", owner_actor_context=None, transport="ws")
 
     def test_stream_spec_shared_must_be_bool(self):
+        """验证 shared 标记只接受布尔值。"""
         with pytest.raises(ValueError, match="shared"):
             StreamSpec(
                 stream_id="plugin/x/y",
@@ -376,6 +405,7 @@ class TestDtoValidation:
             )
 
     def test_stream_spec_rejects_unknown_transport(self):
+        """验证未知的传输类型被拒绝。"""
         with pytest.raises(ValueError, match="transport"):
             StreamSpec(
                 stream_id="plugin/x/y",
@@ -384,26 +414,34 @@ class TestDtoValidation:
             )
 
     def test_stream_event_seq_must_be_non_negative(self):
+        """验证事件序号不能为负数。"""
         with pytest.raises(ValueError, match="seq"):
             StreamEvent(seq=-1, event_type="x", data={}, ts=1)
 
     def test_stream_event_data_must_be_dict(self):
+        """验证事件数据必须是字典。"""
         with pytest.raises(ValueError, match="data"):
             StreamEvent(seq=0, event_type="x", data="not a dict", ts=1)  # type: ignore[arg-type]
 
     def test_stream_handle_opened_at_must_be_non_negative(self):
+        """验证句柄的开启时间不能为负数。"""
         with pytest.raises(ValueError, match="opened_at"):
             StreamHandle(stream_id="plugin/x/y", opened_at=-1)
 
 
 class TestChannelsGroupSanitization:
+    """流 ID 到 channels 分组名的清洗规则。"""
+
     def test_slashes_become_dots(self):
+        """验证斜杠被替换为点号。"""
         assert stream_id_to_channels_group("plugin/a/b/c") == "plugin.a.b.c"
 
     def test_invalid_chars_become_underscore(self):
+        """验证非法字符被替换为下划线。"""
         assert stream_id_to_channels_group("plugin/a/b@c") == "plugin.a.b_c"
 
     def test_alnum_dot_hyphen_underscore_preserved(self):
+        """验证字母数字、点号、连字符与下划线原样保留。"""
         assert (
             stream_id_to_channels_group("plugin/a/b-c_d.e")
             == "plugin.a.b-c_d.e"

@@ -8,6 +8,7 @@ from src.gen.tenon_proto.tenon.node.v1 import command_pb2
 
 
 def test_exec_shell_single_policy_and_proto_contract() -> None:
+    """验证单条 Shell 执行方法的签名策略、请求字段与异步事件处理器均已对齐。"""
     assert METHOD_POLICIES["/tenon.node.v1.CommandExecutionService/ExecShellSingle"].critical is True
     req_fields = set(command_pb2.ExecShellSingleRequest.DESCRIPTOR.fields_by_name)
     assert {"request_id", "shell", "base_path", "timeout_seconds", "capture_stdout", "max_output_lines"}.issubset(req_fields)

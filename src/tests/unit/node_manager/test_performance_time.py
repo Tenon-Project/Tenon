@@ -1,3 +1,5 @@
+"""节点性能遥测查询的时间范围与时区归一化测试。"""
+
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -9,6 +11,7 @@ from src.apps.node_manager.services.performance_query import parse_performance_r
 
 
 def test_performance_api_uses_default_utc_range() -> None:
+    """验证未指定时间范围时性能接口默认查询最近 24 小时的 UTC 区间。"""
     fake_user = SimpleNamespace(id=1, pk=1)
     fake_node = SimpleNamespace(uuid="node-1")
     fake_request = SimpleNamespace(GET={"device": "_all"})
@@ -39,6 +42,7 @@ def test_performance_api_uses_default_utc_range() -> None:
 
 @override_settings(TIME_ZONE="America/New_York")
 def test_performance_query_normalizes_default_timezone_input_to_utc() -> None:
+    """验证无时区标注的查询时间按站点时区解释后归一化为 UTC。"""
     query, errors = parse_performance_record_query({
         "device": "cpu",
         "start_time": "2026-07-14T08:00:00",

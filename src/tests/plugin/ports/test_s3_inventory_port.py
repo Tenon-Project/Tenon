@@ -1,3 +1,5 @@
+"""S3 清单读取端口的分页聚合、签名与权限门测试。"""
+
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -24,15 +26,20 @@ SECRET_VALUE = (
 
 
 def _xml(value: str) -> bytes:
+    """把 XML 文本编码为请求响应所需的字节串。"""
     return value.encode("utf-8")
 
 
 class _ScriptedTransport:
+    """按预设脚本依次返回响应的假 S3 传输层。"""
+
     def __init__(self, responses):
+        """绑定响应脚本与调用记录列表。"""
         self.responses = list(responses)
         self.calls = []
 
     def request(self, method, url, *, headers):
+        """记录一次请求并弹出下一条预设响应；脚本耗尽即断言失败。"""
         self.calls.append((method, url, dict(headers)))
         if not self.responses:
             raise AssertionError("unexpected S3 request")
@@ -41,17 +48,22 @@ class _ScriptedTransport:
 
 
 class _SecretPort:
+    """返回固定清单凭据的假 Secret 端口。"""
+
     def __init__(self, *, owner="sample-plugin", value=SECRET_VALUE):
+        """绑定凭据归属插件、凭据值与请求记录列表。"""
         self.owner = owner
         self.value = value
         self.requests = []
 
     def resolve(self, request):
+        """记录一次解析请求并返回固定凭据。"""
         self.requests.append(request)
         return SimpleNamespace(plugin_id=self.owner, value=self.value)
 
 
 def _request(**changes):
+    """构造一份字段合法的 S3 清单读取请求，可通过关键字参数覆盖默认值。"""
     values = {
         "plugin_id": "sample-plugin",
         "egress": "s3_inventory",
@@ -67,6 +79,7 @@ def _request(**changes):
 
 
 def _adapter(responses, *, secret_port=None):
+    """构造接入预设响应脚本与固定时钟的清单端口适配器。"""
     transport = _ScriptedTransport(responses)
     adapter = S3InventoryPortAdapter(
         endpoint_url="https://s3.example.test:9443",
@@ -78,6 +91,7 @@ def _adapter(responses, *, secret_port=None):
 
 
 def test_inventory_aggregates_versions_latest_objects_and_multipart_parts():
+    """验证跨分页聚合版本、最新对象与分片部件的统计，且签名头不含明文密钥。"""
     responses = [
         (200, _xml("""<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Enabled</Status></VersioningConfiguration>""")),
         (200, _xml("""
@@ -163,11 +177,13 @@ def test_inventory_aggregates_versions_latest_objects_and_multipart_parts():
     ),
 )
 def test_inventory_request_rejects_invalid_inputs(changes):
+    """验证清单请求拒绝空标识、非法桶名/区域、跨插件引用与越界上限。"""
     with pytest.raises((TypeError, ValueError)):
         _request(**changes)
 
 
 def test_inventory_request_repr_does_not_expose_prefix():
+    """验证请求 repr 不暴露前缀路径与凭据明文。"""
     request = _request(prefix="tenant/private/repository")
 
     assert "tenant/private/repository" not in repr(request)
@@ -175,6 +191,7 @@ def test_inventory_request_repr_does_not_expose_prefix():
 
 
 def test_inventory_rejects_non_advancing_version_cursor():
+    """验证版本游标不前进时按协议错误终止，避免无限翻页。"""
     responses = [
         (200, _xml("<VersioningConfiguration/>")),
         (200, _xml("""
@@ -196,6 +213,7 @@ def test_inventory_rejects_non_advancing_version_cursor():
 
 
 def test_inventory_enforces_total_request_budget_without_partial_result():
+    """验证请求预算耗尽时直接报错，不返回部分统计结果。"""
     adapter, _transport = _adapter([
         (200, _xml("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")),
     ])
@@ -205,6 +223,7 @@ def test_inventory_enforces_total_request_budget_without_partial_result():
 
 
 def test_plugin_service_uses_exact_permission_and_s3_inventory_capability():
+    """验证 SDK 包装器要求精确权限，通配权限不放行。"""
     host = FakeHost(plugin_id="sample-plugin").grant("plugin.s3.inventory.read")
     service = PluginService("sample-plugin")
     service.set_context(host.context())
@@ -233,6 +252,7 @@ def test_plugin_service_uses_exact_permission_and_s3_inventory_capability():
 
 
 def test_runtime_gateway_binds_s3_inventory_to_declared_egress():
+    """验证运行时网关把清单读取绑定到清单声明的网络出口。"""
     manifest = {
         "network": {
             "egress": [{
@@ -268,6 +288,7 @@ def test_runtime_gateway_binds_s3_inventory_to_declared_egress():
 
 
 def test_runtime_gateway_rejects_wildcard_and_undeclared_egress():
+    """验证通配权限与未声明网络出口的调用均被拒绝。"""
     wildcard_context = SimpleNamespace(
         capability_set=build_runtime_capability_set("sample-plugin", {}, ["plugin.*"]),
         permissions=["plugin.*"],

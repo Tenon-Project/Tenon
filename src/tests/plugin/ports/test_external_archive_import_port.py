@@ -1,3 +1,5 @@
+"""外部归档导入端口的租约绑定、内容去重与权限分离测试。"""
+
 from __future__ import annotations
 
 import io
@@ -18,21 +20,29 @@ from src.plugin_sdk.testing.fake_host import FakeHost
 
 
 class _BytesDownloader:
+    """记录下载参数的假下载器，返回固定字节内容。"""
+
     def __init__(self, content: bytes):
+        """绑定预置内容与调用记录列表。"""
         self.content = content
         self.calls = []
 
     def get(self, url: str, *, egress: str, authorization_header: str = ""):
+        """记录一次下载请求并返回预置内容。"""
         self.calls.append((url, egress, authorization_header))
         return self.content
 
 
 class _SecretPort:
+    """记录解析请求的假 Secret 端口，返回固定明文值。"""
+
     def __init__(self, value: str = "secret-token"):
+        """绑定固定值与请求记录列表。"""
         self.value = value
         self.requests = []
 
     def resolve(self, request):
+        """记录一次 secret 解析请求并按请求上下文回显结果。"""
         self.requests.append(request)
         return SimpleNamespace(
             plugin_id=request.plugin_id,
@@ -43,20 +53,26 @@ class _SecretPort:
 
 
 class _MemoryStorage:
+    """基于字典的内存对象存储，用于统计实际写入次数。"""
+
     def __init__(self):
+        """初始化对象存储与写入计数。"""
         self.objects = {}
         self.write_count = 0
 
     def head(self, key: str):
+        """返回对象的字节大小元信息，不存在时返回 None。"""
         return {"size_bytes": len(self.objects[key])} if key in self.objects else None
 
     def write(self, key: str, data: bytes, *, content_type: str):
+        """写入对象并累加写入计数。"""
         self.write_count += 1
         self.objects[key] = bytes(data)
         return {"key": key, "size_bytes": len(data), "content_type": content_type}
 
 
 def _zip_bytes(entries: dict[str, bytes]) -> bytes:
+    """把给定的文件名到内容的映射打包为 ZIP 字节流。"""
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, content in entries.items():
@@ -65,6 +81,7 @@ def _zip_bytes(entries: dict[str, bytes]) -> bytes:
 
 
 def _lease_request(**changes) -> ExternalArchiveLeaseRequest:
+    """构造一份字段合法的归档租约申请，可通过关键字参数覆盖默认值。"""
     values = {
         "issuer_plugin_id": "dataset-owner",
         "caller_plugin_id": "sample-connector",
@@ -84,6 +101,7 @@ def _lease_request(**changes) -> ExternalArchiveLeaseRequest:
 
 
 def test_external_archive_import_writes_each_content_hash_once(tmp_path):
+    """验证相同内容只写一次对象存储，且临时目录在用例结束后被清理。"""
     archive_bytes = _zip_bytes({"data/a.txt": b"same", "data/b.txt": b"same"})
     storage = _MemoryStorage()
     adapter = ExternalArchiveImportPortAdapter(
@@ -116,6 +134,7 @@ def test_external_archive_import_writes_each_content_hash_once(tmp_path):
 
 
 def test_external_archive_import_injects_caller_project_secret(tmp_path):
+    """验证按调用方项目命名空间注入 Secret 构造认证头，命名空间不被篡改。"""
     downloader = _BytesDownloader(_zip_bytes({"data/a.txt": b"x"}))
     secret_port = _SecretPort()
     adapter = ExternalArchiveImportPortAdapter(
@@ -146,6 +165,7 @@ def test_external_archive_import_injects_caller_project_secret(tmp_path):
 
 
 def test_external_archive_lease_binds_caller_and_expiry(tmp_path):
+    """验证租约绑定调用方插件并受有效期约束，错调用方或过期均被拒绝。"""
     adapter = ExternalArchiveImportPortAdapter(
         downloader=_BytesDownloader(_zip_bytes({"a.txt": b"x"})),
         storage=_MemoryStorage(),
@@ -189,11 +209,13 @@ def test_external_archive_lease_binds_caller_and_expiry(tmp_path):
     ),
 )
 def test_external_archive_lease_request_rejects_invalid_inputs(changes):
+    """验证租约申请拒绝空调用方、前缀穿越、非正数上限等非法入参。"""
     with pytest.raises(ValueError):
         _lease_request(**changes)
 
 
 def test_plugin_service_external_archive_wrappers_use_separate_permissions():
+    """验证签发租约与导入归档由不同权限分别门控，且导入只接受本插件的 secret 引用。"""
     host = FakeHost(plugin_id="dataset-owner").grant(
         "plugin.external_archive.lease.issue",
         "plugin.external_archive.import",
@@ -234,6 +256,7 @@ def test_plugin_service_external_archive_wrappers_use_separate_permissions():
 
 
 def test_runtime_gateway_binds_archive_issue_and_import_to_current_plugin():
+    """验证运行时网关把租约签发与归档导入绑定到当前插件身份。"""
     permissions = {
         "plugin.external_archive.lease.issue",
         "plugin.external_archive.import",

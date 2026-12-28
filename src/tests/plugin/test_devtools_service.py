@@ -1,3 +1,9 @@
+"""插件开发者工具服务的单元测试。
+
+覆盖用户偏好的敏感值拦截与乐观版本、跟踪会话的幂等与容量上限、事件缓冲脱敏、
+Source Map 反解与索引暴露、诊断信息的契约面合并，以及模型行预览、审计作用域、
+探测默认 dry-run 与 Devtools 作业 Worker 的状态推进。
+"""
 from __future__ import annotations
 
 import os
@@ -16,8 +22,13 @@ from src.apps.plugin.services import devtools_service
 
 
 def test_redis_stream_capability_probe_rejects_partial_clients():
+    """验证能力探测拒绝缺少完整方法集的假 Redis 客户端。"""
+
     class PartialClient:
+        """只提供 xadd 的残缺客户端。"""
+
         def xadd(self):
+            """返回空值以模拟不完整的流客户端。"""
             return None
 
     assert devtools_service._redis_stream_supported(None) is False
@@ -26,6 +37,7 @@ def test_redis_stream_capability_probe_rejects_partial_clients():
 
 @pytest.mark.django_db(transaction=True)
 def test_user_preferences_reject_sensitive_values():
+    """验证用户偏好拒绝写入敏感键值。"""
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
 
@@ -47,6 +59,7 @@ def test_user_preferences_reject_sensitive_values():
 
 @pytest.mark.django_db(transaction=True)
 def test_user_preferences_use_optimistic_version():
+    """验证用户偏好走乐观版本号，过期版本触发冲突异常。"""
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
 
@@ -82,6 +95,7 @@ def test_user_preferences_use_optimistic_version():
 
 @pytest.mark.django_db(transaction=True)
 def test_trace_session_reuses_idempotency_key():
+    """验证相同幂等键复用同一个跟踪会话。"""
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
 
@@ -112,6 +126,7 @@ def test_trace_session_reuses_idempotency_key():
 
 @pytest.mark.django_db(transaction=True)
 def test_trace_session_reuses_active_session_for_same_user_plugin():
+    """验证同一用户在同一插件上复用活跃会话，不重复开新会话。"""
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
 
@@ -133,6 +148,7 @@ def test_trace_session_reuses_active_session_for_same_user_plugin():
 
 @pytest.mark.django_db(transaction=True)
 def test_trace_session_limits_active_sessions_per_plugin():
+    """验证活跃会话数达到单插件上限后拒绝新建。"""
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
 
@@ -156,6 +172,7 @@ def test_trace_session_limits_active_sessions_per_plugin():
 
 @pytest.mark.django_db(transaction=True)
 def test_trace_events_are_buffered_and_redacted():
+    """验证跟踪事件被缓冲，且敏感字段在读取前已脱敏。"""
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
 
@@ -188,6 +205,7 @@ def test_trace_events_are_buffered_and_redacted():
 
 @pytest.mark.django_db(transaction=True)
 def test_user_preferences_require_plugin_declared_permission():
+    """验证插件未声明偏好权限时读取偏好被拒绝。"""
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
 
@@ -205,6 +223,7 @@ def test_user_preferences_require_plugin_declared_permission():
 
 @pytest.mark.django_db(transaction=True)
 def test_symbolicate_stacktrace_uses_source_map_index():
+    """验证堆栈反解使用 Source Map 索引还原源文件位置。"""
     from src.apps.plugin.models import Plugin, PluginBuildArtifact
 
     plugin = Plugin.objects.create(
@@ -241,6 +260,7 @@ def test_symbolicate_stacktrace_uses_source_map_index():
 
 @pytest.mark.django_db(transaction=True)
 def test_source_map_index_exposes_flat_entries_for_workbench():
+    """验证 Source Map 索引为工作台暴露扁平条目与原始 sources。"""
     from src.apps.plugin.models import Plugin, PluginBuildArtifact
 
     plugin = Plugin.objects.create(
@@ -273,6 +293,7 @@ def test_source_map_index_exposes_flat_entries_for_workbench():
 
 @pytest.mark.django_db(transaction=True)
 def test_source_map_index_reports_unavailable_without_build_artifact():
+    """验证没有构建产物时 Source Map 索引上报为不可用。"""
     from src.apps.plugin.models import Plugin
 
     Plugin.objects.create(
@@ -337,6 +358,7 @@ def restart_service(payload):
 
 @pytest.mark.django_db(transaction=True)
 def test_diagnostics_falls_back_to_stored_manifest_when_local_yaml_is_invalid(tmp_path, monkeypatch):
+    """验证本地 plugin.yaml 非法时诊断回退到数据库中存储的清单。"""
     from src.apps.plugin.models import Plugin
 
     plugin_dir = tmp_path / "invalid-manifest-plugin"
@@ -357,6 +379,7 @@ def test_diagnostics_falls_back_to_stored_manifest_when_local_yaml_is_invalid(tm
 
 @pytest.mark.django_db(transaction=True)
 def test_diagnostics_exposes_hook_and_action_payload_schema(tmp_path, monkeypatch):
+    """验证诊断暴露 hook 与 action 的 payload schema 细节。"""
     from src.apps.plugin.models import Plugin
 
     plugin_dir = tmp_path / "schema-plugin"
@@ -398,6 +421,7 @@ def restart_service(payload):
 
 @pytest.mark.django_db(transaction=True)
 def test_diagnostics_reports_actual_frontend_sdk_and_ui_usage(tmp_path, monkeypatch):
+    """验证诊断按前端源码实际引用统计 SDK 与 UI 组件用量。"""
     from src.apps.plugin.models import Plugin
 
     plugin_dir = tmp_path / "usage-plugin"
@@ -481,6 +505,7 @@ def test_devtools_model_rows_are_bounded_to_plugin_models():
 
 @pytest.mark.django_db(transaction=True)
 def test_devtools_model_rows_include_database_foreign_key_relations():
+    """验证模型行预览带上数据库层面的外键关联信息。"""
     from src.apps.plugin.core.database import normalize_plugin_table_name
     from src.apps.plugin.models import Plugin
 
@@ -541,6 +566,7 @@ def test_devtools_model_rows_include_database_foreign_key_relations():
 
 @pytest.mark.django_db(transaction=True)
 def test_devtools_audit_records_are_scoped_to_plugin_prefix():
+    """验证审计记录按插件模块前缀限定作用域，不串插件。"""
     from src.apps.audit.models import Audit
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
@@ -564,6 +590,7 @@ def test_devtools_audit_records_are_scoped_to_plugin_prefix():
 
 @pytest.mark.django_db(transaction=True)
 def test_devtools_hook_and_action_probe_default_to_dry_run():
+    """验证 hook 与 action 探测默认以 dry-run 模式执行。"""
     from unittest.mock import MagicMock
 
     from src.apps.plugin.models import Plugin
@@ -602,6 +629,7 @@ def test_devtools_hook_and_action_probe_default_to_dry_run():
 
 @pytest.mark.django_db(transaction=True)
 def test_devtools_job_worker_updates_status_and_result():
+    """验证 Devtools 作业 Worker 推进状态、写入结果并反映到诊断。"""
     from unittest.mock import patch
 
     from src.apps.plugin.models import Plugin

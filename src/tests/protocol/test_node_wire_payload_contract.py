@@ -8,6 +8,7 @@ from src.apps.node_manager.services.telemetry_schemas import (
 
 
 def test_node_refresh_schema_accepts_expected_payload() -> None:
+    """验证节点基础信息结构解析器可接受字段完整的合法上报数据。"""
     payload, errors = parse_node_refresh_info_payload({
         "system": "Linux",
         "system_release": "6.12",
@@ -24,6 +25,7 @@ def test_node_refresh_schema_accepts_expected_payload() -> None:
 
 
 def test_telemetry_schema_accepts_expected_payload() -> None:
+    """验证标准遥测结构解析器可接受覆盖各族指标的合法数据。"""
     payload, errors = parse_telemetry_payload({
         "cpu": {"usage": 15.0, "core_usage": [10.0, 20.0]},
         "memory": {"total": 4096, "used": 2048},

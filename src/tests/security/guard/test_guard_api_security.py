@@ -103,6 +103,7 @@ def test_legacy_archives_requires_history_permission():
 
 
 def test_confirmation_deadline_is_visible_only_to_participants():
+    """确认挑战的截止时间只对参与者可见，其他用户看不到条目。"""
     from django.utils import timezone
     from src.apps.core.guard.models import GuardConfirmation
 
@@ -119,6 +120,7 @@ def test_confirmation_deadline_is_visible_only_to_participants():
 
 
 def test_offline_confirmation_phrase_and_ticket_survive_failed_validation(monkeypatch):
+    """离线确认的短语与票据在校验失败时不被消费，且校验修订号绑定。"""
     from src.apps.core.guard.api import views
     from src.apps.core.guard.models import GuardConfirmation
 
@@ -201,6 +203,7 @@ def test_im_callback_requires_signature_and_rejects_replay():
     body = json.dumps(payload)
 
     def signed_headers(nonce: str) -> dict[str, str]:
+        """按 HMAC-SHA256 规则为给定 nonce 生成签名请求头。"""
         timestamp = str(int(time.time()))
         signature = hmac.new(
             b"im-secret",
@@ -227,6 +230,7 @@ def test_im_callback_requires_signature_and_rejects_replay():
     seen_nonces: set[str] = set()
 
     def fake_add(key: str, value: str, timeout: int | None = None) -> bool:
+        """模拟 cache.add 的原子占位语义，用于识别 nonce 重放。"""
         if key.startswith("guard:im_callback_nonce:"):
             if key in seen_nonces:
                 return False
@@ -353,11 +357,15 @@ def test_reissue_confirmation_link_enforces_owner_and_state(monkeypatch):
     stored: dict[str, str] = {}
 
     class _FakeRedis:
+        """以内存字典模拟 Redis 的最小读写能力。"""
+
         def set(self, key, value, ex=None):
+            """写入键值并忽略过期时间。"""
             stored[key] = value
             return True
 
         def get(self, key):
+            """按键读取已写入的值。"""
             return stored.get(key)
 
     monkeypatch.setattr("src.apps.core.guard.confirm.offline.get_redis_client", lambda write=True: _FakeRedis())

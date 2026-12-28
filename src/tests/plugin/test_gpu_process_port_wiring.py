@@ -121,10 +121,14 @@ def test_plugin_context_gpu_process_sends_gateway_operations() -> None:
     from src.plugin_sdk.context import _PerProcessGpuApi
 
     class _RecordingGateway:
+        """记录网关调用的假网关。"""
+
         def __init__(self) -> None:
+            """初始化调用记录列表。"""
             self.calls: list[tuple] = []
 
         def call(self, operation, *args, **kwargs):
+            """记录一次网关调用并回显操作名。"""
             self.calls.append((operation, args, kwargs))
             return {"operation": operation}
 
@@ -156,6 +160,7 @@ def test_service_per_process_gpu_methods_use_context_api() -> None:
 
 
 def test_actor_coercion_accepts_valid_mapping() -> None:
+    """验证合法的映射形式被规范化为类型化的操作者上下文。"""
     actor = sdk_adapter._coerce_gpu_process_actor(
         {"user_id": 7, "is_superuser": False, "allowed_nodes": [NODE_UUID]},
     )
@@ -205,10 +210,12 @@ def test_actor_coercion_rejects_multi_node_scope() -> None:
     ],
 )
 def test_actor_coercion_rejects_invalid(bad_actor, reason: str) -> None:
+    """验证缺省身份、非法 user_id、错误容器类型与未知字段均被拒绝。"""
     with pytest.raises(ValueError):
         sdk_adapter._coerce_gpu_process_actor(bad_actor)
 
 
 def test_actor_coercion_rejects_missing_user_id() -> None:
+    """验证缺少 user_id 的操作者身份被拒绝。"""
     with pytest.raises(ValueError):
         sdk_adapter._coerce_gpu_process_actor({"is_superuser": True})

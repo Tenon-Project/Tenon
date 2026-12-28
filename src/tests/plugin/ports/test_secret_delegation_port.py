@@ -1,3 +1,5 @@
+"""Secret 委托端口的迁移语义、租约校验与权限分离测试。"""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -23,7 +25,10 @@ _TARGET_PLUGIN_ID = "sample-target"
 
 
 class _MemorySecrets:
+    """基于字典的内存 Secret 后端，覆盖存储、解析、描述、删除与认领。"""
+
     def __init__(self):
+        """初始化值存储、元数据、删除记录与认领记录。"""
         self.values = {}
         self.metadata = {}
         self.deleted = []
@@ -31,6 +36,7 @@ class _MemorySecrets:
         self.claims = {}
 
     def store(self, request):
+        """写入一条 Secret 并返回不含明文的引用信息。"""
         key = (request.plugin_id, request.namespace, request.key)
         self.values[key] = request.value
         self.metadata[key] = dict(request.metadata)
@@ -50,6 +56,7 @@ class _MemorySecrets:
         )
 
     def resolve(self, request):
+        """按三元组键解析出 Secret 明文值，缺失时抛 KeyError。"""
         key = (request.plugin_id, request.namespace, request.key)
         if key not in self.values:
             raise KeyError("secret not found")
@@ -66,6 +73,7 @@ class _MemorySecrets:
         )
 
     def describe(self, request):
+        """返回 Secret 的脱敏描述信息；已认领的键回显认领引用。"""
         key = (request.plugin_id, request.namespace, request.key)
         if key not in self.values:
             raise KeyError("secret not found")
@@ -87,12 +95,14 @@ class _MemorySecrets:
         )
 
     def delete(self, request):
+        """删除指定 Secret 并返回是否确实删掉了值。"""
         key = (request.plugin_id, request.namespace, request.key)
         self.deleted.append(key)
         self.metadata.pop(key, None)
         return self.values.pop(key, None) is not None
 
     def claim(self, request):
+        """认领一个目标键：同 token 同内容视为幂等重放，否则判冲突。"""
         from src.apps.plugin.ports.secrets import SecretClaimReference, SecretReference
         from src.plugin_sdk.errors import PluginConflictError
 
@@ -122,6 +132,7 @@ class _MemorySecrets:
 
 
 def _issue_request(**changes):
+    """构造一份字段合法的 Secret 委托签发申请，可通过关键字参数覆盖默认值。"""
     values = {
         "issuer_plugin_id": _SOURCE_PLUGIN_ID,
         "target_plugin_id": _TARGET_PLUGIN_ID,
@@ -137,6 +148,7 @@ def _issue_request(**changes):
 
 
 def test_secret_delegation_moves_secret_without_returning_plaintext_and_replays_idempotently():
+    """验证委托迁移只返回引用不返回明文，源 Secret 被删除且重放幂等。"""
     secrets = _MemorySecrets()
     secrets.values[(_SOURCE_PLUGIN_ID, "source-archive", "submission-1")] = (
         '{"username":"sm-u-7","password":"oauth-access"}'
@@ -184,6 +196,7 @@ def test_secret_delegation_moves_secret_without_returning_plaintext_and_replays_
 
 
 def test_secret_delegation_rejects_wrong_target_expiry_and_excessive_ttl():
+    """验证接收方不匹配、租约过期与超出 TTL 上限的签发均被拒绝。"""
     secrets = _MemorySecrets()
     secrets.values[(_SOURCE_PLUGIN_ID, "source-archive", "submission-1")] = "token"
     now = {"value": 1_000}
@@ -220,6 +233,7 @@ def test_secret_delegation_rejects_wrong_target_expiry_and_excessive_ttl():
 
 
 def test_retained_delegation_uses_a_fenced_claim_and_can_be_replayed_without_consuming_source(monkeypatch):
+    """验证保留源模式使用带栅栏的认领，重放不消耗源 Secret 且不泄露凭据。"""
     from src.plugin_sdk.service import SecretDelegationAcceptance
 
     secrets = _MemorySecrets()
@@ -246,12 +260,14 @@ def test_retained_delegation_uses_a_fenced_claim_and_can_be_replayed_without_con
 
 @pytest.mark.parametrize('value', ['true', 'false', 1, 0, None])
 def test_retained_source_mode_requires_an_explicit_boolean(value):
+    """验证保留源模式只接受显式布尔值，字符串与数字均被拒绝。"""
     with pytest.raises(ValueError):
         _issue_request(retain_source=value)
 
 
 @pytest.mark.parametrize('value', ['true', 'false', 1, 0, None])
 def test_claim_reactivation_policy_requires_a_boolean(value):
+    """验证认领重激活策略只接受显式布尔值。"""
     from src.apps.plugin.ports.secrets import SecretClaimRequest
 
     with pytest.raises(TypeError):
@@ -261,6 +277,7 @@ def test_claim_reactivation_policy_requires_a_boolean(value):
 
 @override_settings(USE_TZ=True, TIME_ZONE='Asia/Shanghai')
 def test_secret_delegation_interprets_naive_source_expiry_in_project_default_timezone():
+    """验证无时区的源 Secret 过期时间按项目默认时区解释。"""
     secrets = _MemorySecrets()
     secrets.values[(_SOURCE_PLUGIN_ID, "source-archive", "submission-1")] = "token"
     secrets.source_expiry = datetime(1970, 1, 1, 9, 30)
@@ -275,6 +292,7 @@ def test_secret_delegation_interprets_naive_source_expiry_in_project_default_tim
 
 
 def test_plugin_service_secret_delegation_wrappers_use_distinct_permissions():
+    """验证签发与接收由不同权限分别门控，接收结果只暴露目标插件的引用。"""
     issuer_host = FakeHost(plugin_id=_SOURCE_PLUGIN_ID).grant(
         "plugin.secret.delegate"
     )
@@ -310,6 +328,7 @@ def test_plugin_service_secret_delegation_wrappers_use_distinct_permissions():
 
 
 def test_runtime_gateway_binds_secret_delegation_to_current_plugin():
+    """验证运行时网关把委托操作绑定到当前插件身份，伪造签发方被拒绝。"""
     permissions = {
         "plugin.secret.delegate",
         "plugin.secret.delegation.accept",

@@ -1,3 +1,5 @@
+"""源码归档端口的 SSH 凭据处理、Git 元数据校验与出口白名单测试。"""
+
 from __future__ import annotations
 
 import json
@@ -7,6 +9,7 @@ import pytest
 
 
 def test_source_archive_gateway_binds_owner_and_rejects_forged_fields(monkeypatch):
+    """验证网关绑定当前插件身份，拒绝伪造字段、未声明出口与敌对回调对象。"""
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
     from src.apps.plugin.core import source_archive_adapter
 
@@ -24,11 +27,15 @@ def test_source_archive_gateway_binds_owner_and_rejects_forged_fields(monkeypatc
     with pytest.raises(PermissionError):
         gateway.call('source_archive.create_git', {**values, 'egress': 'undeclared'})
     class HostileDict(dict):
+        """在 values() 被调用时即断言失败，用于探测宿主是否回调插件对象。"""
+
         def values(self):
             raise AssertionError('插件回调不应在宿主执行')
     with pytest.raises(ValueError):
         gateway.call('source_archive.create_git', HostileDict(values))
     class HostileString(str):
+        """在 __hash__ 被调用时即断言失败，用于探测宿主是否哈希插件对象。"""
+
         def __hash__(self):
             raise AssertionError('插件回调不应在宿主执行')
     with pytest.raises(ValueError):
@@ -52,6 +59,7 @@ def test_source_archive_gateway_binds_owner_and_rejects_forged_fields(monkeypatc
     *({field: 'bad' + character} for field in ('commit_subject', 'commit_author') for character in ('\x7f', '\x80', '\x9b')),
 ])
 def test_source_archive_rejects_invalid_commit_metadata(values):
+    """验证归档结果拒绝含控制字符、超长或类型非法的提交元数据。"""
     from src.apps.plugin.ports.source_archive import SourceArchiveResult
 
     with pytest.raises(ValueError):
@@ -60,12 +68,14 @@ def test_source_archive_rejects_invalid_commit_metadata(values):
 
 
 def test_archive_reads_head_commit_metadata_without_email_and_normalizes_tabs(monkeypatch):
+    """验证读取 HEAD 提交元数据时不含邮箱字段，且制表符被规范化为空格。"""
     from src.apps.plugin.core import source_archive_adapter as adapter
     from src.apps.plugin.ports.source_archive import GitSourceArchiveRequest
 
     commands = []
 
     def git(args, **options):
+        """记录 git 调用并校验固定的安全 git 配置，按参数返回预设输出。"""
         commands.append(args)
         environment = options['environment']
         assert environment['GIT_CONFIG_VALUE_0'] == 'false'
@@ -106,6 +116,7 @@ def test_source_network_target_returns_resolved_address_without_ip_class_checks(
 
 
 def test_source_network_target_binds_declared_host_port_scheme_and_resolved_address(monkeypatch):
+    """验证目标解析绑定声明的主机、端口与协议，并返回固定的解析地址。"""
     from src.apps.plugin.core import network_policy
 
     monkeypatch.setattr(network_policy.socket, 'getaddrinfo', lambda *args, **kwargs: [(2, 1, 6, '', ('93.184.216.34', 443))])
@@ -117,6 +128,7 @@ def test_source_network_target_binds_declared_host_port_scheme_and_resolved_addr
 
 
 def test_source_archive_accepts_only_git_user_for_ssh_urls():
+    """验证 SSH 仓库地址只接受 git 用户，且拒绝命令注入形态的地址。"""
     from src.apps.plugin.core.source_archive_adapter import _validate_repository_url
 
     assert (
@@ -132,6 +144,7 @@ def test_source_archive_accepts_only_git_user_for_ssh_urls():
 
 
 def test_explicit_loopback_egress_keeps_pinned_dns_and_host_key_checks(monkeypatch):
+    """验证显式回环出口仍固定 DNS 解析结果并强制严格主机密钥校验。"""
     from pathlib import Path
     from src.apps.plugin.core import source_archive_adapter as adapter
     from src.apps.plugin.core import network_policy
@@ -146,6 +159,7 @@ def test_explicit_loopback_egress_keeps_pinned_dns_and_host_key_checks(monkeypat
     commands = []
 
     def git(args, **options):
+        """记录 git 调用并校验 SSH 包装脚本中的固定解析与主机密钥配置。"""
         commands.append(args)
         wrapper = Path(options['environment']['GIT_SSH']).read_text()
         assert 'HostName="127.0.0.1"' in wrapper
@@ -176,6 +190,7 @@ def test_explicit_loopback_egress_keeps_pinned_dns_and_host_key_checks(monkeypat
     ({'hosts': ['localhost'], 'schemes': ['ssh'], 'ports': [443]}, 'https://localhost:443/repo.git'),
 ])
 def test_archive_still_enforces_declared_port_host_and_scheme(monkeypatch, definition, url):
+    """验证归档仍强制声明的端口、主机与协议白名单，且拒绝先于凭据读取。"""
     from src.apps.plugin.core import source_archive_adapter as adapter
     from src.apps.plugin.core import network_policy
     from src.apps.plugin.ports.source_archive import GitSourceArchiveRequest
@@ -189,6 +204,7 @@ def test_archive_still_enforces_declared_port_host_and_scheme(monkeypatch, defin
 
 
 def test_source_archive_ssh_secret_is_written_to_bounded_private_files(tmp_path):
+    """验证 SSH 私钥只写入 0600 权限的私有临时文件，不经环境变量传递。"""
     from src.apps.plugin.core.source_archive_adapter import (
         _SshCredential,
         _git_environment,
@@ -237,6 +253,7 @@ def test_source_archive_ssh_secret_is_written_to_bounded_private_files(tmp_path)
     },
 ])
 def test_source_archive_rejects_malformed_ssh_secrets(payload):
+    """验证畸形或缺字的 SSH 凭据载荷被拒绝。"""
     from src.apps.plugin.core.source_archive_adapter import _parse_credential
 
     with pytest.raises(ValueError):

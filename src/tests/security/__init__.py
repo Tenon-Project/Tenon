@@ -1,1 +1,1 @@
-"""Security test package namespace."""
+"""安全测试包命名空间。"""

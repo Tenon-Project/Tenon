@@ -59,10 +59,12 @@ SECURITY_USER_GROUPS: tuple[tuple[str, str], ...] = (
     ("sec_ordinary_user", "test_ordinary_user"),
 )
 
+#: 固定禁用用户用户名（用于验证禁用账户的会话与权限被拒绝）
 DISABLED_USERNAME = "sec_disabled_user"
 
 
 def _group_key(name: str) -> str:
+    """把固定夹具的权限组名转换为权限组唯一 key。"""
     if name == SUPER_ADMIN_FIXTURE_NAME:
         return SUPER_ADMIN_GROUP_KEY
     if "(" in name and name.endswith(")"):
@@ -175,6 +177,7 @@ def get_or_create_test_group(
 
 
 def _write_group_nodes(group: PermissionGroup, nodes: tuple[str, ...]) -> None:
+    """为权限组写入全局上下文的授权节点（幂等）。"""
     for node in nodes:
         GroupPermissionNode.objects.get_or_create(
             group=group,
@@ -272,6 +275,7 @@ def make_user_super_admin(user: User) -> PermissionGroup:
 
 
 def _sync_groups() -> dict[str, PermissionGroup]:
+    """按固定清单同步权限组的启用状态、权重与授权节点。"""
     groups: dict[str, PermissionGroup] = {}
     for name, legacy_codes in SECURITY_GROUP_LEGACY_NODES:
         key = _group_key(name)
@@ -296,6 +300,7 @@ def _sync_groups() -> dict[str, PermissionGroup]:
 
 
 def _ensure_user(username: str, *, email: str, disable: bool = False) -> User:
+    """取得或创建固定测试用户，并按需同步禁用状态。"""
     hashed, salt = encrypt_password("TestPass123!")
     user, created = User.objects.get_or_create(
         userName=username,
