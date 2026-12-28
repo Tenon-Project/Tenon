@@ -1,27 +1,24 @@
-"""Shared conftest for all plugins — isolates per-plugin import namespaces.
+"""所有插件共用的 conftest —— 隔离各插件的导入命名空间。
 
-Plugins ship divergent copies of ``backend/`` plus their own ``tests/`` helper
-packages (``e2e/``, ``security/`` …).  Running several plugin suites in one
-session means ``sys.modules`` and ``sys.path`` are shared, so a module cached
-for one plugin can be reused for another — or a *regular* package in an earlier
-plugin can shadow a *namespace* package in a later one.
+各插件都自带一份独立的 ``backend/`` 副本，以及自己的 ``tests/`` 辅助包
+（``e2e/``、``security/`` …）。同一会话里跑多个插件的测试套件意味着
+``sys.modules`` 与 ``sys.path`` 是共享的，因此为某个插件缓存的模块可能被
+另一个插件复用；先前插件里的**常规包**还会遮蔽后续插件的**命名空间包**。
 
-Two distinct collisions need different treatment:
+两类冲突需要分别处理：
 
-* **Helper packages** (``e2e/``, ``security/`` …) are purged wholesale, because
-  each plugin's copy is a different package.
-* **Test modules** (``test_*.py``) are only purged when *another* plugin also
-  publishes that stem.  A plugin's own tests import each other by bare name
-  (``from test_v3_lifecycle import _host``), so its own copies must survive,
-  and the module currently being collected must never be dropped.
+* **辅助包**（``e2e/``、``security/`` …）整体清除，因为各插件的副本本就是
+  不同的包。
+* **测试模块**（``test_*.py``）只在*另一个*插件也发布了同名 stem 时才清除。
+  插件自己的测试之间会按裸名互相导入（``from test_v3_lifecycle import
+  _host``），所以它自己的副本必须保留，且当前正在收集的模块绝不能被丢弃。
 
-``tests/`` is put on ``sys.path`` so suites can import same-directory helpers by
-bare name.  That turns ``tests/`` into a namespace root for *top-level* modules,
-so a suite that writes ``from .sibling import x`` needs its ``tests/`` directory
-to stay a real package (``tests/__init__.py``); relative imports inside
-sub-packages are unaffected.
+``tests/`` 会被加入 ``sys.path``，使套件能按裸名导入同目录的辅助模块。这
+会让 ``tests/`` 成为*顶层*模块的命名空间根，因此写了 ``from .sibling import
+x`` 的套件需要它的 ``tests/`` 目录保持为真正的包（``tests/__init__.py``）；
+子包内部的相对导入不受影响。
 
-All of it is a no-op for tests outside the plugin directory tree.
+以上逻辑对插件目录树之外的测试全部是空操作。
 """
 from __future__ import annotations
 
@@ -33,16 +30,16 @@ import pytest
 
 _PLUGINS_DIR = Path(__file__).resolve().parent
 
-# ``backend`` is always isolated: every plugin ships a divergent copy of it.
+# ``backend`` 恒需隔离：每个插件都自带一份有差异的副本。
 _ALWAYS_ISOLATED: frozenset[str] = frozenset({"backend"})
 
-# Directories under ``tests/`` that hold fixtures consumed via ``Path`` rather
-# than ``import``.  Several plugins share these names, but nothing imports them.
+# ``tests/`` 下通过 ``Path`` 而非 ``import`` 消费的夹具目录。多个插件共用
+# 这些名字，但没有任何模块会导入它们。
 _NON_IMPORTABLE_DIRS: frozenset[str] = frozenset({"__pycache__", "data", "logs"})
 
 
 def _plugin_helper_packages(plugin_dir: Path) -> set[str]:
-    """Return bare-importable helper package names published by *plugin_dir*."""
+    """返回 *plugin_dir* 发布的、可按裸名导入的辅助包名。"""
     tests_dir = plugin_dir / "tests"
     if not tests_dir.is_dir():
         return set()
@@ -54,12 +51,12 @@ def _plugin_helper_packages(plugin_dir: Path) -> set[str]:
 
 
 def _plugin_test_modules(plugin_dir: Path) -> set[str]:
-    """Return bare-importable test module stems published by *plugin_dir*.
+    """返回 *plugin_dir* 发布的、可按裸名导入的测试模块 stem。
 
-    ``--import-mode=importlib`` gives collected files unique module names, but a
-    test may still import a sibling by bare name (``from test_http_api import
-    _request``).  Those imports resolve through ``sys.modules``/``sys.path`` and
-    therefore collide across plugins that publish the same stem.
+    ``--import-mode=importlib`` 会给收集到的文件唯一的模块名，但测试仍可能
+    按裸名导入同目录兄弟模块（``from test_http_api import _request``）。这类
+    导入经 ``sys.modules``/``sys.path`` 解析，因此会在发布相同 stem 的插件
+    之间冲突。
     """
     tests_dir = plugin_dir / "tests"
     if not tests_dir.is_dir():
@@ -72,14 +69,13 @@ def _plugin_test_modules(plugin_dir: Path) -> set[str]:
 
 
 def _plugin_shared_modules(plugin_dir: Path) -> set[str]:
-    """Return bare-importable **non-test** helper module stems published by *plugin_dir*.
+    """返回 *plugin_dir* 发布的、可按裸名导入的**非测试**辅助模块 stem。
 
-    Suites publish same-directory helpers (``_fixture_loader``,
-    ``training_core_test_factories`` …) that are imported by bare name because
-    ``tests/`` sits on ``sys.path``.  Unlike ``test_*.py``, these are not covered
-    by the collected-module isolation above, yet they collide exactly the same
-    way: whichever plugin imports first wins, and every later plugin resolves
-    the helper against the wrong ``__file__``.
+    套件会发布同目录辅助模块（``_fixture_loader``、
+    ``training_core_test_factories`` …），因为 ``tests/`` 在 ``sys.path`` 上，
+    它们按裸名被导入。与 ``test_*.py`` 不同，这些不受上面的收集模块隔离覆盖，
+    但冲突方式完全一样：先导入的插件胜出，后续插件都会把该辅助模块解析到
+    错误的 ``__file__``。
     """
     tests_dir = plugin_dir / "tests"
     if not tests_dir.is_dir():
@@ -94,13 +90,12 @@ def _plugin_shared_modules(plugin_dir: Path) -> set[str]:
 
 
 def _build_roots() -> dict[str, str]:
-    """Map plugin-id → absolute root for every plugin on disk.
+    """为磁盘上每个插件建立 插件 id → 绝对根目录 的映射。
 
-    Supports both layouts: flat (``<root>/<plugin-id>/plugin.yaml``) and one
-    nested group level (``<root>/<group>/<plugin-id>/plugin.yaml``).  Only
-    directories carrying a ``plugin.yaml`` are plugins; group directories,
-    caches and helper directories that happen to live under the plugin root
-    are ignored so they never become an isolation target.
+    同时支持两种布局：平铺（``<root>/<plugin-id>/plugin.yaml``）与嵌套一层
+    分组（``<root>/<group>/<plugin-id>/plugin.yaml``）。只有直接携带
+    ``plugin.yaml`` 的目录才算插件；插件根下恰好存在的分组目录、缓存目录与
+    辅助目录会被忽略，永不成为隔离目标。
     """
     roots: dict[str, str] = {}
     for entry in sorted(_PLUGINS_DIR.iterdir()):
@@ -129,8 +124,8 @@ for _plugin_id, _root in _PLUGIN_ROOTS.items():
     for _name in _plugin_shared_modules(Path(_root)):
         _shared_module_owners.setdefault(_name, set()).add(_plugin_id)
 
-# ``__init__`` is published by every test package; it is never a bare-import
-# target of its own, and purging it would break package imports.
+# ``__init__`` 由每个测试包发布；它本身从来不是裸名导入目标，清除它会破坏
+# 包导入。
 _COLLIDING_PACKAGES: frozenset[str] = _ALWAYS_ISOLATED | frozenset(
     name
     for name, owners in _package_owners.items()
@@ -143,9 +138,8 @@ _COLLIDING_TEST_MODULES: frozenset[str] = frozenset(
     if len(owners) > 1 and name != "__init__"
 )
 
-# Same-directory helpers (``_fixture_loader`` …) published by several plugins.
-# They are imported by bare name through ``sys.path``, so a stale entry silently
-# resolves against the wrong plugin's directory.
+# 多个插件发布的同目录辅助模块（``_fixture_loader`` …）。它们经 ``sys.path``
+# 按裸名导入，因此一条过期缓存会静默解析到错误插件的目录。
 _COLLIDING_SHARED_MODULES: frozenset[str] = frozenset(
     name
     for name, owners in _shared_module_owners.items()
@@ -157,7 +151,7 @@ _OWN_TEST_MODULES: dict[str, frozenset[str]] = {}
 
 
 def _detect_plugin_id(path: Path) -> str | None:
-    """Return the plugin id owning *path*, or ``None`` when outside ``plugins/``.
+    """返回 *path* 所属的插件 id；不在 ``plugins/`` 之下时返回 ``None``。
 
     内置根支持平铺（``<root>/<plugin-id>/``）与一层分组嵌套
     （``<root>/<group>/<plugin-id>/``）两种布局：从测试文件路径向上回溯，
@@ -181,7 +175,7 @@ def _detect_plugin_id(path: Path) -> str | None:
 
 
 def _own_test_modules(plugin_id: str) -> frozenset[str]:
-    """Return the test module stems published by *plugin_id* (cached)."""
+    """返回 *plugin_id* 发布的测试模块 stem（带缓存）。"""
     cached = _OWN_TEST_MODULES.get(plugin_id)
     if cached is None:
         root = _PLUGIN_ROOTS.get(plugin_id)
@@ -193,7 +187,7 @@ def _own_test_modules(plugin_id: str) -> frozenset[str]:
 
 
 def _purge_colliding_packages() -> None:
-    """Drop cached modules published under a colliding top-level package name."""
+    """清除以冲突顶层包名发布的缓存模块。"""
     stale = [
         key for key in sys.modules if key.split(".", 1)[0] in _COLLIDING_PACKAGES
     ]
@@ -202,10 +196,10 @@ def _purge_colliding_packages() -> None:
 
 
 def _purge_backend_packages() -> None:
-    """Drop only cached ``backend`` modules.
+    """只清除缓存的 ``backend`` 模块。
 
-    Used between tests: plugins keep their loaded instance in a
-    ``backend/__init__`` global, so helper packages must not be disturbed here.
+    用于测试之间：插件把已加载的实例保存在 ``backend/__init__`` 全局变量里，
+    所以此处不得动辅助包。
     """
     stale = [
         key for key in sys.modules if key.split(".", 1)[0] in _ALWAYS_ISOLATED
@@ -227,19 +221,17 @@ def _module_belongs_to_plugin(module: object, plugin_root: str) -> bool:
 
 
 def _purge_colliding_test_modules(plugin_id: str, owning_module_name: str) -> None:
-    """Drop cached sibling test modules that belong to *other* plugins.
+    """清除属于**其它**插件的同名兄弟测试模块缓存。
 
-    Two constraints keep this safe:
+    两条约束保证安全：
 
-    * the module currently being collected is preserved — purging it would
-      leave collected functions bound to a dead module object and break
-      module-level fixtures;
-    * a cached module whose source file lives inside the owning plugin's root
-      is preserved — its own tests import each other by bare name, and those
-      imports must keep working.
+    * 当前正在收集的模块必须保留 —— 清除它会让已收集的函数绑定到失效的模块
+      对象上，并破坏模块级夹具；
+    * 源文件位于归属插件根内的缓存模块必须保留 —— 它自己的测试之间按裸名
+      互相导入，这些导入必须继续可用。
 
-    The ownership test is by **source path**, not by module name: a plugin that
-    happens to publish the same stem must still get a foreign copy evicted.
+    归属判定按**源文件路径**而非模块名：即使某个插件恰好发布了同名 stem，
+    它的外部副本仍必须被逐出。
     """
     plugin_root = _PLUGIN_ROOTS[plugin_id]
     stale = [
@@ -254,13 +246,12 @@ def _purge_colliding_test_modules(plugin_id: str, owning_module_name: str) -> No
 
 
 def _foreign_shared_module_owners(plugin_id: str) -> dict[str, str]:
-    """Return colliding helper stems currently cached from *another* plugin.
+    """返回当前缓存自**其它**插件的冲突辅助模块 stem。
 
-    A bare-name helper import (``from _fixture_loader import load_test_module``)
-    resolves through ``sys.modules``, so a copy imported by an earlier plugin
-    wins for every later one and the helper resolves paths against the wrong
-    ``__file__``.  The copy itself carries its origin, so the conflict is
-    detectable from the cached module's source path.
+    裸名辅助导入（``from _fixture_loader import load_test_module``）经
+    ``sys.modules`` 解析，因此先前插件导入的副本会对之后所有插件胜出，辅助
+    模块的路径解析会落在错误的 ``__file__`` 上。副本本身携带来源信息，所以
+    这个冲突可以从缓存模块的源文件路径检测出来。
     """
     plugin_root = _PLUGIN_ROOTS.get(plugin_id)
     if plugin_root is None:
@@ -278,14 +269,13 @@ def _foreign_shared_module_owners(plugin_id: str) -> dict[str, str]:
 
 
 def _purge_foreign_colliding_packages(plugin_id: str) -> None:
-    """Drop cached colliding-package modules owned by *other* plugins.
+    """清除归属**其它**插件的冲突包缓存模块。
 
-    ``pytest_collectstart`` isolates collection, but a long-running earlier
-    plugin can still import its own ``e2e``/``security`` helper package at
-    *runtime* (worker paths, lazy imports), leaving a foreign copy in
-    ``sys.modules``.  A later plugin's relative imports (``from . import X``)
-    then resolve through ``__package__`` into the foreign package.  Purge only
-    foreign copies so the owning plugin's caches stay warm.
+    ``pytest_collectstart`` 只隔离收集阶段，但先前长时间运行的插件仍可能在
+    *运行期*导入自己的 ``e2e``/``security`` 辅助包（worker 路径、惰性导入），
+    在 ``sys.modules`` 里留下外部副本。后续插件的相对导入（``from . import
+    X``）会经 ``__package__`` 解析到那个外部包上。这里只清除外部副本，以保留
+    归属插件自己的缓存热度。
     """
     plugin_root = _PLUGIN_ROOTS.get(plugin_id)
     if plugin_root is None:
@@ -302,19 +292,17 @@ def _purge_foreign_colliding_packages(plugin_id: str) -> None:
 
 
 def _activate_plugin_root(plugin_id: str) -> None:
-    """Prioritise *plugin_id*'s own import paths.
+    """把 *plugin_id* 自己的导入路径提到最前。
 
-    ``<plugin_root>/tests`` goes first for suites that import same-directory
-    helpers by bare name, then ``<plugin_root>`` so ``import backend`` resolves
-    to the plugin's own copy.
+    ``<plugin_root>/tests`` 排在最前，供按裸名导入同目录辅助模块的套件使用；
+    随后是 ``<plugin_root>``，使 ``import backend`` 解析到本插件的副本。
 
-    Putting ``tests/`` on ``sys.path`` makes it a namespace root for *top-level*
-    modules only.  Relative imports (``from .sibling import x``) still work
-    because they live inside sub-packages (``tests/runtime/``, ``tests/e2e/`` …)
-    that keep their own ``__init__.py``.
+    把 ``tests/`` 放进 ``sys.path`` 只会让它成为*顶层*模块的命名空间根。相对
+    导入（``from .sibling import x``）仍可用，因为它们位于自带 ``__init__.py``
+    的子包内（``tests/runtime/``、``tests/e2e/`` …）。
     """
     root = _PLUGIN_ROOTS[plugin_id]
-    # Inserting at index 0 reverses order, so list tests/ last.
+    # 在索引 0 插入会反转顺序，因此把 tests/ 放在最后遍历。
     for candidate in (root, str(Path(root) / "tests")):
         if candidate in sys.path:
             sys.path.remove(candidate)
@@ -322,12 +310,11 @@ def _activate_plugin_root(plugin_id: str) -> None:
 
 
 def _isolate(plugin_id: str, *, current_module: str = "") -> None:
-    """Reset shared module state and re-prioritise *plugin_id*'s import paths.
+    """复位共享模块状态，并把 *plugin_id* 的导入路径重新提到最前。
 
-    Other plugins' ``tests/`` dirs are left on ``sys.path`` but pushed behind
-    this plugin's entries.  Removing them would break a plugin that is reloaded
-    later in the session: its modules would no longer be importable, and a
-    half-restored plugin re-registers its scheduler jobs.
+    其它插件的 ``tests/`` 目录仍留在 ``sys.path`` 上，只是被排到本插件条目
+    之后。移除它们会破坏会话中后续被重新加载的插件：它的模块将无法再被导入，
+    而半恢复状态的插件会重新注册自己的调度任务。
     """
     _purge_colliding_packages()
     _purge_colliding_test_modules(plugin_id, current_module)
@@ -335,7 +322,7 @@ def _isolate(plugin_id: str, *, current_module: str = "") -> None:
 
 
 def pytest_collectstart(collector: pytest.Collector) -> None:
-    """Isolate import namespaces before each collected module is imported."""
+    """在每个被收集模块导入之前隔离其导入命名空间。"""
     path = getattr(collector, "path", None)
     if path is None:
         return
@@ -361,13 +348,12 @@ def pytest_collectstart(collector: pytest.Collector) -> None:
 
 @pytest.fixture(autouse=True)
 def _isolate_plugin_imports(request: pytest.FixtureRequest) -> None:
-    """Keep each test bound to its own plugin's ``backend`` module.
+    """让每个测试绑定到自己插件的 ``backend`` 模块。
 
-    This mirrors the original behaviour exactly: purge ``backend`` and put the
-    owning plugin root first.  Nothing else is touched per test — pruning other
-    plugins' ``sys.path`` entries here makes a plugin that is reloaded mid-run
-    (``load_plugin`` after a previous test unloaded it) register its scheduler
-    jobs twice, which surfaces as ``调度任务已存在`` errors.
+    完全复刻原有行为：清除 ``backend`` 并把归属插件根提到最前。每个测试之间
+    不再动别的任何东西 —— 在这里裁掉其它插件的 ``sys.path`` 条目，会让运行中途
+    被重新加载的插件（前一个测试 unload 之后再 ``load_plugin``）重复注册调度
+    任务，表现为 ``调度任务已存在`` 错误。
     """
     plugin_id = _detect_plugin_id(Path(str(request.fspath)))
     if plugin_id is None:

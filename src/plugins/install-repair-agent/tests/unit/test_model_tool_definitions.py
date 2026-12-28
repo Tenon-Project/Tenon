@@ -1,3 +1,4 @@
+"""安装修复工具在宿主 Agent 模型侧的可见性与契约测试。"""
 from src.tests.plugin_modules import plugin_paths_for
 from dataclasses import asdict
 from pathlib import Path
@@ -20,6 +21,15 @@ from src.apps.agent.tools.plugin_tools import _spec_from_operation
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", sorted(PermissionMode.ALL))
 async def test_repair_tool_model_contract(monkeypatch, mode):
+    """修复工具在各权限模式下对模型暴露的定义必须与声明一致。
+
+    写模式允许时才暴露工具，且描述、JSON Schema 与审批标记逐字段对齐；
+    只读模式不得暴露任何工具。
+
+    Args:
+        monkeypatch: pytest 夹具，用于替换宿主的工具规格来源。
+        mode: 参数化的权限模式。
+    """
     module = build_repair_operation_module()
     declaration = module.operations[0]
     spec = _spec_from_operation(module.module_id, module.hook_name, asdict(declaration))
@@ -27,6 +37,15 @@ async def test_repair_tool_model_contract(monkeypatch, mode):
     captured = {}
 
     def respond(messages, info):
+        """捕获模型可见的工具定义并返回固定文本响应。
+
+        Args:
+            messages: 模型收到的消息序列，本函数未使用。
+            info: 模型上下文，携带本次可见的工具定义。
+
+        Returns:
+            仅含一段文本的模型响应。
+        """
         captured.update({tool.name: tool for tool in info.function_tools})
         return ModelResponse(parts=[TextPart("已读取工具定义")])
 

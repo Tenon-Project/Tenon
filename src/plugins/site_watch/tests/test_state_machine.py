@@ -19,11 +19,21 @@ class _FakeRecord:
     """模拟仓储记录：可变字段字典 + 固定主键。"""
 
     def __init__(self, record_id: object, fields: dict):
+        """绑定记录主键与字段字典副本。
+
+        Args:
+            record_id: 记录主键。
+            fields: 初始字段字典。
+        """
         self.key = type("Key", (), {"id": record_id})()
         self.fields = dict(fields)
 
     def apply(self, changes: dict) -> None:
-        """模拟 update：把变更合入字段字典。"""
+        """模拟 update：把变更合入字段字典。
+
+        Args:
+            changes: 待合入的字段变更。
+        """
         self.fields.update(changes)
 
 
@@ -31,20 +41,49 @@ class _FakeRepository:
     """记录 update 调用的单模型仓储。"""
 
     def __init__(self, records: dict):
+        """绑定主键到记录的映射并初始化更新日志。
+
+        Args:
+            records: 主键到记录的映射。
+        """
         self._records = records
         self.updates: list[tuple[object, dict]] = []
 
     def get(self, key):  # noqa: ANN001
+        """按主键返回记录。
+
+        Args:
+            key: 记录键。
+
+        Returns:
+            对应记录；不存在时返回 None。
+        """
         return self._records.get(key.id)
 
     def list(self, query):  # noqa: ANN001
+        """返回包含全部记录的分页结果。
+
+        Args:
+            query: 数据查询对象，本伪仓储忽略其过滤条件。
+
+        Returns:
+            含总数与全部记录的分页结果对象。
+        """
         class _Page:
+            """承载全部记录的最小分页结果。"""
+
             total = len(self._records)
             records = list(self._records.values())
 
         return _Page()
 
     def update(self, key, changes):  # noqa: ANN001
+        """把变更合入记录并记录本次更新。
+
+        Args:
+            key: 记录键。
+            changes: 变更载荷，可为 UpdateRecord 或普通字典。
+        """
         # 插件实现传入 UpdateRecord（namedtuple，单一 changes 字段）。
         payload = changes.changes if hasattr(changes, "changes") else changes
         record = self._records.get(key.id)
@@ -57,9 +96,22 @@ class _FakeData:
     """按模型名分发的伪数据层；未知模型返回空仓储。"""
 
     def __init__(self, repositories: dict):
+        """绑定模型名到仓储的映射。
+
+        Args:
+            repositories: 模型名到伪仓储的映射。
+        """
         self._repositories = repositories
 
     def repository(self, name: str):  # noqa: ANN001
+        """按模型名返回仓储，缺失时按需创建空仓储。
+
+        Args:
+            name: 模型名。
+
+        Returns:
+            对应的伪仓储。
+        """
         return self._repositories.setdefault(name, _FakeRepository({}))
 
 
@@ -67,16 +119,34 @@ class _FakeContext:
     """状态机测试所需的最小上下文。"""
 
     def __init__(self, repositories: dict):
+        """构造带数据层、消息收集列表与空设置的上下文。
+
+        Args:
+            repositories: 模型名到伪仓储的映射。
+        """
         self.data = _FakeData(repositories)
         self.sent_messages: list[dict] = []
         self.settings: dict = {}
 
     # 通知入口与插件实现保持一致
     def messages(self):  # noqa: ANN001 — 占位避免误导
+        """占位方法：本测试不触发通知投递。
+
+        Raises:
+            NotImplementedError: 始终抛出，表示该路径不应被走到。
+        """
         raise NotImplementedError
 
 
 def _endpoint_record(**overrides) -> _FakeRecord:
+    """构造处于待处理状态的端点记录，可按需覆盖字段。
+
+    Args:
+        **overrides: 需要覆盖的字段值。
+
+    Returns:
+        端点伪记录。
+    """
     fields = {
         "site_id": "site-1",
         "name": "首页",
@@ -94,6 +164,14 @@ def _endpoint_record(**overrides) -> _FakeRecord:
 
 
 def _rule_record(**overrides) -> _FakeRecord:
+    """构造启用的告警规则记录，可按需覆盖字段。
+
+    Args:
+        **overrides: 需要覆盖的字段值。
+
+    Returns:
+        告警规则伪记录。
+    """
     fields = {
         "endpoint_id": "ep-1",
         "failure_threshold": None,
@@ -107,16 +185,41 @@ def _rule_record(**overrides) -> _FakeRecord:
 
 
 def _build_ctx(endpoint: _FakeRecord, rule: _FakeRecord | None) -> _FakeContext:
+    """构造挂载了指定端点与告警规则的测试上下文。
+
+    Args:
+        endpoint: 端点伪记录。
+        rule: 告警规则伪记录；None 表示该端点无规则。
+
+    Returns:
+        最小测试上下文。
+    """
     repositories = {"Endpoint": _FakeRepository({"ep-1": endpoint})}
     repositories["AlertRule"] = _FakeRepository({} if rule is None else {"rule-1": rule})
     return _FakeContext(repositories)
 
 
 def _probe_ok(latency_ms: float = 12.0) -> ProbeResult:
+    """构造探测成功的结论。
+
+    Args:
+        latency_ms: 探测耗时毫秒数。
+
+    Returns:
+        成功的探测结果 DTO。
+    """
     return ProbeResult(ok=True, kind="http", latency_ms=latency_ms, status_code=200)
 
 
 def _probe_down(error_kind: str = "connect_failure") -> ProbeResult:
+    """构造探测失败的结论。
+
+    Args:
+        error_kind: 失败类别。
+
+    Returns:
+        失败的探测结果 DTO。
+    """
     return ProbeResult(ok=False, kind="http", latency_ms=0.0, error_kind=error_kind)
 
 

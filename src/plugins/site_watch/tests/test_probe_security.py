@@ -17,9 +17,22 @@ class _PermissionSet:
     """按声明集合回答权限检查。"""
 
     def __init__(self, allowed: set[str]):
+        """绑定已授权的权限码集合。
+
+        Args:
+            allowed: 被视为已授权的权限码集合。
+        """
         self._allowed = allowed
 
     def has_permission(self, permission: str) -> bool:
+        """判断权限码是否在授权集合内。
+
+        Args:
+            permission: 待检查的权限码。
+
+        Returns:
+            已授权返回 True，否则 False。
+        """
         return permission in self._allowed
 
 
@@ -27,6 +40,13 @@ class _Egress:
     """模拟 manifest 网络出口声明。"""
 
     def __init__(self, *, allow_private_network: bool, hosts=("*",), ports=()):
+        """绑定出口白名单配置。
+
+        Args:
+            allow_private_network: 是否允许访问私网地址。
+            hosts: 允许的主机白名单。
+            ports: 允许的端口白名单。
+        """
         self.allow_private_network = allow_private_network
         self.hosts = tuple(hosts)
         self.ports = tuple(ports)
@@ -50,6 +70,13 @@ def test_probe_requires_explicit_permission() -> None:
     "2001:0:0:0:0:0:80ff:fffe", "192.168.1.10", "2002:c0a8:105::",
 ])
 def test_host_probe_does_not_filter_by_ip_class(monkeypatch, host, allow_private):
+    """宿主探测不按 IP 类别过滤：回环、链路本地与 NAT64 等地址都须放行到执行器。
+
+    Args:
+        monkeypatch: pytest 夹具，用于替换 DNS 解析与探测处理器。
+        host: 参数化的目标主机地址。
+        allow_private: 参数化的私网访问开关。
+    """
     resolver = Mock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))])
     monkeypatch.setattr(executor.socket, "getaddrinfo", resolver)
     kind = "tcp" if host in {"192.168.1.10", "2002:c0a8:105::"} else "http"
@@ -72,6 +99,13 @@ def test_host_probe_does_not_filter_by_ip_class(monkeypatch, host, allow_private
 
 @pytest.mark.parametrize("host, port", [("other.example", 443), ("allowed.example", 8080)])
 def test_disallowed_egress_stops_before_dns_and_dispatch(monkeypatch, host, port):
+    """未列入出口白名单的主机或端口必须在 DNS 解析与派发之前就被拦下。
+
+    Args:
+        monkeypatch: pytest 夹具，用于替换 DNS 解析与探测处理器。
+        host: 参数化的目标主机。
+        port: 参数化的目标端口。
+    """
     resolver = Mock(side_effect=AssertionError("unexpected DNS lookup"))
     handler = Mock(side_effect=AssertionError("unexpected probe"))
     monkeypatch.setattr(executor.socket, "getaddrinfo", resolver)
@@ -88,6 +122,7 @@ def test_disallowed_egress_stops_before_dns_and_dispatch(monkeypatch, host, port
 
 
 def test_dns_failure_stops_before_dispatch(monkeypatch):
+    """DNS 解析失败时按目标被拦截处理，不得派发探测。"""
     monkeypatch.setattr(executor.socket, "getaddrinfo", Mock(side_effect=socket.gaierror()))
     handler = Mock()
     monkeypatch.setitem(executor._PROBE_HANDLERS, "http", handler)
@@ -111,6 +146,7 @@ def test_egress_host_allowlist_blocks_unlisted_host() -> None:
 
 
 def test_egress_wildcard_permits_public_address() -> None:
+    """通配主机白名单须放行公网地址。"""
     validate_target_for_egress(
         ProbeTarget(kind="http", host="1.1.1.1"),
         allow_private_network=True,

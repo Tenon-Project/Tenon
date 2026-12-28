@@ -18,10 +18,8 @@ MODULE_ID = "install-repair-agent"
 def build_repair_operation_module() -> AgentToolModuleDeclaration:
     """构造向宿主 Agent 注册的工具模块声明。
 
-    Returns
-    -------
-    AgentToolModuleDeclaration
-        模块声明；执行经 `invoke_operation` Hook 回到本插件。
+    Returns:
+        AgentToolModuleDeclaration: 模块声明；执行经 `invoke_operation` Hook 回到本插件。
     """
     return AgentToolModuleDeclaration(
         module_id=MODULE_ID,

@@ -19,6 +19,11 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
 
 def _effective_manifest() -> tuple[dict, dict]:
+    """加载插件并合并 Hook 声明与 YAML 清单。
+
+    Returns:
+        二元组：Hook 装饰器导出的清单字典，以及与 YAML 合并后的生效清单。
+    """
     loader = PluginLoader()
     manifest = loader.load_manifest(str(PLUGIN_DIR))
     plugin_class = loader._find_plugin_class(
@@ -36,6 +41,11 @@ def _effective_manifest() -> tuple[dict, dict]:
 
 
 def test_device_patrol_declares_its_v2_business_surface() -> None:
+    """插件必须完整声明自己的路由、模型、审计、前端与权限面。
+
+    同时锁定：不残留旧的 ``/patrol/`` 与分块上传路由，图片排序字段与唯一约束
+    就位，且不再申请与对象存储无关的宿主文件权限。
+    """
     hook_manifest, effective = _effective_manifest()
 
     assert len(effective["api_routes"]) == 7
@@ -98,6 +108,7 @@ def test_device_patrol_declares_its_v2_business_surface() -> None:
 
 
 def test_device_patrol_traverses_declared_reverse_and_forward_relations() -> None:
+    """已声明的反向与正向关系必须可遍历，未声明的关系必须被拒绝。"""
     host = (
         FakeHost(plugin_id="device_patrol")
         .with_user(7, "operator")

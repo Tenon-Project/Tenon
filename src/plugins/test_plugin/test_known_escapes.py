@@ -29,6 +29,18 @@ ALLOWED_DUNDER_METHODS = {
 
 
 def plugin_guarded_getattr(obj, name):
+    """受限沙箱使用的属性访问守卫：拒绝访问白名单之外的私有名称。
+
+    Args:
+        obj: 被访问属性的对象。
+        name: 待访问的属性名。
+
+    Returns:
+        属性值。
+
+    Raises:
+        AttributeError: 名称以下划线开头且不在允许的双下划线方法集合内。
+    """
     if name.startswith('_') and name not in ALLOWED_DUNDER_METHODS:
         raise AttributeError(
             f'"_getattr_" not allowed to access private name "{name}"'
@@ -37,6 +49,11 @@ def plugin_guarded_getattr(obj, name):
 
 
 def build_test_globals():
+    """构造受限执行所需的全局命名空间（含各类守卫实现）。
+
+    Returns:
+        dict: 可直接用于 RestrictedPython 受限执行的全局字典。
+    """
     g = safe_globals.copy()
     g['_getattr_'] = plugin_guarded_getattr
     g['_getitem_'] = default_guarded_getitem
@@ -53,6 +70,14 @@ results = {'passed': 0, 'failed': 0, 'details': []}
 
 
 def test_escape(name, code, should_block=True, note=None):
+    """在受限沙箱内执行一段代码，并按预期判定其是否被正确阻止。
+
+    Args:
+        name: 用例名称，用于输出与结果明细。
+        code: 待执行的受限代码。
+        should_block: 预期是否应当被阻止；False 表示这是正常代码。
+        note: 附加说明，用于标注已知的沙箱限制。
+    """
     g = build_test_globals()
     loc = {}
     try:
@@ -84,11 +109,16 @@ def test_escape(name, code, should_block=True, note=None):
             print(f"  [FAIL] {name}: 意外错误 - {type(e).__name__}: {e}")
 
 
-# This is the standalone script's case runner, not a pytest fixture-driven test.
+# 这是独立脚本的用例执行器，不是 pytest 夹具驱动的测试用例。
 test_escape.__test__ = False
 
 
 def main():
+    """按技术类别逐项执行已知逃逸矩阵并汇总结果。
+
+    Returns:
+        int: 全部被阻止返回 0，存在逃逸返回 1。
+    """
     print("=" * 60)
     print("已知沙箱逃逸漏洞 + 0day 测试 (RestrictedPython 8.1)")
     print("=" * 60)
@@ -392,6 +422,7 @@ with SafeContext() as ctx:
 
 
 def test_known_escape_matrix():
+    """pytest 入口：重置统计后跑完整矩阵，要求无逃逸。"""
     results['passed'] = 0
     results['failed'] = 0
     results['details'].clear()

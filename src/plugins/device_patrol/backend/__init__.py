@@ -1,3 +1,13 @@
+"""设备巡检插件后端。
+
+职责边界：
+
+- 巡检记录、图片与关联关系的持久化走插件私有数据仓储（``ctx.data``）；
+- 图片先经预签名 URL 直传对象存储的临时前缀，校验大小与 SHA-256 后再提升到
+  正式前缀，避免经 Panel 中转大文件；
+- 过期未完成的临时上传由 manifest 声明的周期任务投递给 Worker 清理；
+- 页面与仪表盘卡片以插件前端组件形式声明，权限按路由分别绑定。
+"""
 import hashlib
 import re
 import time
@@ -30,6 +40,11 @@ plugin = Plugin("device_patrol")
 
 @plugin.lifecycle("load")
 def on_load(_ctx):
+    """注册临时上传清理的 Worker 处理器。
+
+    Args:
+        _ctx: 插件宿主上下文。
+    """
     _ctx.workers.register_handler(
         TEMP_UPLOAD_CLEANUP_TASK_TYPE,
         cleanup_stale_device_patrol_temp_uploads_worker,
@@ -60,6 +75,17 @@ def _relative_object_storage_key(key: object) -> str:
 
 
 def _cleanup_limit(payload: object) -> int:
+    """校验清理任务的载荷并返回本轮删除上限。
+
+    Args:
+        payload: 任务载荷，只允许 ``limit`` 字段。
+
+    Returns:
+        本轮最多删除的对象数。
+
+    Raises:
+        ValueError: 载荷不是对象、含未知字段，或 ``limit`` 不是 1 到上限之间的整数。
+    """
     if not isinstance(payload, Mapping):
         raise ValueError("cleanup_temp_uploads payload 必须是对象")
     unknown = set(payload) - {"limit"}
@@ -115,11 +141,28 @@ def cleanup_stale_device_patrol_temp_uploads(
 
 
 def cleanup_stale_device_patrol_temp_uploads_worker(payload: object) -> dict[str, int]:
+    """Worker 入口：在插件沙箱与 SDK 上下文中执行临时上传清理。
+
+    Args:
+        payload: 任务载荷，语义同 ``cleanup_stale_device_patrol_temp_uploads``。
+
+    Returns:
+        含扫描、删除、跳过计数的统计字典。
+    """
     return cleanup_stale_device_patrol_temp_uploads(get_context(), payload)
 
 
 @plugin.route("records", methods=["GET", "POST"], required_permission=PATROL_VIEW_PERMISSION)
 def api_records(ctx, request, **_kwargs):
+    """巡检记录列表与创建。
+
+    Args:
+        ctx: 插件宿主上下文。
+        request: HTTP 请求；GET 走分页查询，POST 创建记录并建立图片关联。
+
+    Returns:
+        统一响应信封：GET 返回分页数据与统计，POST 返回创建结果。
+    """
     records = ctx.data.repository("Record")
     if request.method == "GET":
         query = RequestLoadQuery(request)
@@ -174,6 +217,16 @@ def api_records(ctx, request, **_kwargs):
 
 @plugin.route("records/<int:record_id>", methods=["GET", "PUT", "DELETE"], required_permission=PATROL_VIEW_PERMISSION)
 def api_record_detail(ctx, request, record_id, **_kwargs):
+    """单条巡检记录的查询、更新与删除。
+
+    Args:
+        ctx: 插件宿主上下文。
+        request: HTTP 请求；删除仅允许记录归属本人。
+        record_id: 记录主键。
+
+    Returns:
+        统一响应信封；记录不存在返回 404，删除越权返回权限不足。
+    """
     records = ctx.data.repository("Record")
     record = records.get(key=RecordKey(int(record_id)))
     if record is None:
@@ -206,6 +259,16 @@ def api_record_detail(ctx, request, record_id, **_kwargs):
 
 @plugin.route("images/<str:image_hash>", methods=["GET"], required_permission=PATROL_VIEW_PERMISSION)
 def api_image(ctx, _request, image_hash, **_kwargs):
+    """签发已上传巡检图片的只读预签名 URL。
+
+    Args:
+        ctx: 插件宿主上下文。
+        _request: HTTP 请求，本视图未使用。
+        image_hash: 图片的 SHA-256 哈希。
+
+    Returns:
+        统一响应信封：含预签名 URL 与哈希；哈希非法或对象不存在返回 404。
+    """
     image_hash = str(image_hash or "")
     if not _valid_hash(image_hash) or not ctx.object_storage.head(f"images/{image_hash}"):
         return api_error(message=i18n_text("api.plugin.device_patrol.imageNotFound", fallback="图片不存在"), http_status=404)
@@ -217,6 +280,16 @@ def api_image(ctx, _request, image_hash, **_kwargs):
 
 @plugin.route("upload/presign", methods=["POST"], required_permission=PATROL_VIEW_PERMISSION)
 def api_upload_presign(ctx, request, **_kwargs):
+    """为图片直传签发临时前缀的 PUT 预签名 URL；已存在同哈希对象时直接复用。
+
+    Args:
+        ctx: 插件宿主上下文。
+        request: HTTP 请求，载荷含文件名、SHA-256 哈希、大小与 MIME 类型。
+
+    Returns:
+        统一响应信封：含预签名 URL、必需请求头与有效期；参数非法或签发失败
+        时返回对应错误。
+    """
     try:
         data = RequestLoadJson(request)
     except Exception as exc:
@@ -257,6 +330,16 @@ def api_upload_presign(ctx, request, **_kwargs):
 
 @plugin.route("upload/complete", methods=["POST"], required_permission=PATROL_VIEW_PERMISSION)
 def api_upload_complete(ctx, request, **_kwargs):
+    """校验临时对象的大小与 SHA-256，通过后提升为正式对象并记审计。
+
+    Args:
+        ctx: 插件宿主上下文。
+        request: HTTP 请求，载荷含文件名、SHA-256 哈希与大小。
+
+    Returns:
+        统一响应信封；文件尚未上传、大小或哈希校验失败、保存失败时返回对应
+        错误，并已删除被判定为篡改的临时对象。
+    """
     try:
         data = RequestLoadJson(request)
     except Exception as exc:
@@ -292,6 +375,16 @@ def api_upload_complete(ctx, request, **_kwargs):
 
 @plugin.route("records/<int:record_id>/images/reorder", methods=["POST"], required_permission=PATROL_EDIT_PERMISSION)
 def api_reorder_images(ctx, request, record_id, **_kwargs):
+    """按提交的顺序重写记录内图片的排序位置。
+
+    Args:
+        ctx: 插件宿主上下文。
+        request: HTTP 请求，载荷含 ``order`` 数组。
+        record_id: 记录主键。
+
+    Returns:
+        统一响应信封；记录不存在返回 404，缺少 ``order`` 返回参数不完整。
+    """
     record = ctx.data.repository("Record").get(key=RecordKey(int(record_id)))
     if record is None:
         return api_error(message=i18n_text("api.plugin.device_patrol.notFound", fallback="记录不存在"), http_status=404)
@@ -315,6 +408,16 @@ def api_reorder_images(ctx, request, record_id, **_kwargs):
 
 @plugin.route("records/<int:record_id>/images", methods=["PUT"], required_permission=PATROL_EDIT_PERMISSION)
 def api_edit_images(ctx, request, record_id, **_kwargs):
+    """增量增删记录关联的图片，并清理因此失去关联的图片对象。
+
+    Args:
+        ctx: 插件宿主上下文。
+        request: HTTP 请求，载荷含 ``add`` 与 ``remove`` 哈希数组。
+        record_id: 记录主键。
+
+    Returns:
+        统一响应信封；记录不存在返回 404，哈希格式非法返回参数错误。
+    """
     record = ctx.data.repository("Record").get(key=RecordKey(int(record_id)))
     if record is None:
         return api_error(message=i18n_text("api.plugin.device_patrol.notFound", fallback="记录不存在"), http_status=404)
@@ -349,11 +452,13 @@ def api_edit_images(ctx, request, record_id, **_kwargs):
 
 @plugin.audit_action("上传图片", module="巡检记录", description="上传巡检记录图片")
 def audit_upload_image():
+    """声明「上传图片」审计项；实际写入由 ``_audit_upload`` 完成。"""
     return None
 
 
 @plugin.frontend_component("page", name="PatrolPage", entry="PatrolPage.vue", route="/plugins/device_patrol/page", menu_title="设备巡检", menu_title_key="plugin.device_patrol.menu.title", menu_section="operations", menu_icon="mdi-shield-check-outline", menu_order=50, required_permission=PATROL_VIEW_PERMISSION, frontend_dependencies=["viewerjs"], styles=["PatrolPage.extra.css"], props={"apiBase": "/api/plugins/device_patrol"})
 def patrol_page():
+    """注册设备巡检页面及其菜单入口。"""
     return None
 
 
@@ -381,10 +486,20 @@ def patrol_page():
     props={"apiBase": "/api/plugins/device_patrol"},
 )
 def patrol_dashboard():
+    """注册设备巡检仪表盘卡片。"""
     return None
 
 
 def _images_for_record(ctx, record):
+    """读取记录关联的图片列表，优先复用记录上已展开的反向关系。
+
+    Args:
+        ctx: 插件宿主上下文。
+        record: 巡检记录。
+
+    Returns:
+        含哈希与排序位置的字典列表；关系缺失时为空列表。
+    """
     links = record.relations.get("record_images")
     if links is None:
         links = ctx.data.repository("Record").related(
@@ -403,6 +518,16 @@ def _images_for_record(ctx, record):
 
 
 def _record_to_dict(ctx, record, users=None):
+    """把巡检记录仓储记录转换为接口响应字典。
+
+    Args:
+        ctx: 插件宿主上下文。
+        record: 巡检记录。
+        users: 预取的用户摘要映射；缺省时按记录归属单独查询。
+
+    Returns:
+        接口响应字典。
+    """
     if users is None:
         users = _summaries(ctx, (_field(record, "user_id"),))
     user = users.get(_field(record, "user_id"), {})
@@ -410,10 +535,28 @@ def _record_to_dict(ctx, record, users=None):
 
 
 def _find_image(ctx, image_hash):
+    """按哈希在图片仓储中查找记录。
+
+    Args:
+        ctx: 插件宿主上下文。
+        image_hash: 图片 SHA-256 哈希。
+
+    Returns:
+        图片记录；哈希非法或不存在时返回 None。
+    """
     return _find_image_with(ctx.data.repository("Image"), image_hash)
 
 
 def _find_image_with(repository, image_hash):
+    """在指定图片仓储中按哈希查找记录。
+
+    Args:
+        repository: 图片仓储。
+        image_hash: 图片 SHA-256 哈希。
+
+    Returns:
+        图片记录；哈希非法或不存在时返回 None。
+    """
     if not _valid_hash(image_hash):
         return None
     page = repository.list(DataQuery(filters=(DataFilter("image_hash", "eq", image_hash),), page_size=1))
@@ -421,10 +564,25 @@ def _find_image_with(repository, image_hash):
 
 
 def _find_or_create_image(repository, image_hash):
+    """按哈希查找图片记录，不存在时以幂等键创建。
+
+    Args:
+        repository: 图片仓储。
+        image_hash: 图片 SHA-256 哈希。
+
+    Returns:
+        已存在或新建的图片记录。
+    """
     return _find_image_with(repository, image_hash) or repository.create(CreateRecord({"image_hash": image_hash}), idempotency_key=f"image:{image_hash}")
 
 
 def _cleanup_unlinked_images(ctx, image_hashes):
+    """删除已无任何记录关联的图片记录与对象；对象删除失败仅告警。
+
+    Args:
+        ctx: 插件宿主上下文。
+        image_hashes: 待检查的图片哈希序列。
+    """
     images, relations = ctx.data.repository("Image"), ctx.data.repository("RecordImage")
     for image_hash in image_hashes:
         image = _find_image_with(images, image_hash)
@@ -441,6 +599,14 @@ def _cleanup_unlinked_images(ctx, image_hashes):
 
 
 def _actor(ctx):
+    """读取当前最终用户身份；不可用时返回 None。
+
+    Args:
+        ctx: 插件宿主上下文。
+
+    Returns:
+        含主键、用户名与真实姓名的字典；不可用时为 None。
+    """
     try:
         user = ctx.users.get_current_profile()
         return {"id": int(user.user_id), "userName": user.username, "realName": user.real_name}
@@ -449,6 +615,15 @@ def _actor(ctx):
 
 
 def _summaries(ctx, user_ids):
+    """批量读取用户摘要；查询失败时返回空映射。
+
+    Args:
+        ctx: 插件宿主上下文。
+        user_ids: 待查询的用户主键序列。
+
+    Returns:
+        用户主键到摘要字典的映射。
+    """
     ids = tuple(sorted({int(user_id) for user_id in user_ids if user_id not in (None, "")}))
     if not ids:
         return {}
@@ -460,12 +635,28 @@ def _summaries(ctx, user_ids):
 
 
 def _audit_upload(ctx, file_name, file_hash):
+    """写入「上传图片」审计记录；身份不可用时跳过。
+
+    Args:
+        ctx: 插件宿主上下文。
+        file_name: 原始文件名，超长时截断。
+        file_hash: 图片 SHA-256 哈希。
+    """
     actor = _actor(ctx)
     if actor:
         ctx.audit.write(actor["id"], "上传图片", "巡检记录", f"{str(file_name)[:200]} (sha256: {file_hash})")
 
 
 def _request_idempotency_key(request, *parts):
+    """优先使用请求头显式幂等键，否则由载荷摘要导出。
+
+    Args:
+        request: HTTP 请求。
+        *parts: 参与摘要计算的载荷片段。
+
+    Returns:
+        幂等键字符串（显式键最长 128 字符）。
+    """
     headers = request.headers or {}
     supplied = str(headers.get("Idempotency-Key") or headers.get("idempotency-key") or "").strip()
     if supplied:
@@ -475,14 +666,39 @@ def _request_idempotency_key(request, *parts):
 
 
 def _valid_hash(value):
+    """判断值是否为合法的 64 位十六进制 SHA-256 哈希。
+
+    Args:
+        value: 待校验的值。
+
+    Returns:
+        合法返回 True，否则 False。
+    """
     return bool(_SHA256_RE.fullmatch(str(value or "")))
 
 
 def _field(record, name):
+    """读取仓储记录字段。
+
+    Args:
+        record: 仓储记录。
+        name: 字段名。
+
+    Returns:
+        字段值；不存在时为 None。
+    """
     return record.fields.get(name)
 
 
 def _format_datetime(value):
+    """把仓储返回的时间统一为 UTC ISO 字符串。
+
+    Args:
+        value: 原始时间值（``datetime`` 或 ISO 文本）。
+
+    Returns:
+        UTC ISO 字符串；值为 None 时返回 None，无法解析时原样返回文本。
+    """
     if value is None:
         return None
     if isinstance(value, datetime):
@@ -496,12 +712,34 @@ def _format_datetime(value):
 
 
 def _result_value(value, name, default=None):
+    """从对象存储端口响应中读取指定字段。
+
+    Args:
+        value: 端口响应，必须是映射。
+        name: 字段名。
+        default: 字段缺失时的回落值。
+
+    Returns:
+        字段值。
+
+    Raises:
+        ValueError: 端口响应不是映射。
+    """
     if isinstance(value, Mapping):
         return value.get(name, default)
     raise ValueError("对象存储端口响应必须是对象")
 
 
 def _positive_int(value, *, default):
+    """把查询参数解析为正整数，非法或非正时回落到默认值。
+
+    Args:
+        value: 原始参数值。
+        default: 回落值。
+
+    Returns:
+        解析后的正整数。
+    """
     try:
         parsed = int(value)
     except (TypeError, ValueError):
@@ -510,9 +748,18 @@ def _positive_int(value, *, default):
 
 
 def _json_error(exc):
+    """把 JSON 解析失败转换为统一错误响应。
+
+    Args:
+        exc: 解析过程中抛出的异常。
+
+    Returns:
+        含解析失败信息的错误响应。
+    """
     Log.error(exc)
     return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback=f"JSON解析失败:{exc}", detail=str(exc)))
 
 
 def _identity_error():
+    """当前用户身份不可用时返回统一错误。"""
     return api_fail(message=i18n_text(MSG_PERMISSION_DENIED, fallback="当前用户身份不可用"), code="PERMISSION_DENIED")

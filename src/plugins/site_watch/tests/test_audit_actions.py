@@ -40,6 +40,11 @@ _CJK = re.compile(r"[\u4e00-\u9fff]")
 
 
 def _source() -> str:
+    """读取插件后端源码文本，供静态断言使用。
+
+    Returns:
+        ``backend/__init__.py`` 的完整源码。
+    """
     return BACKEND_INIT.read_text(encoding="utf-8")
 
 

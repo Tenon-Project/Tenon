@@ -1,3 +1,4 @@
+"""安装修复插件的独立加载集成测试：不含数据插件时也能完成加载与工具注册。"""
 import shutil
 
 import pytest
@@ -11,6 +12,12 @@ from src.tests.plugin_modules import plugin_paths_for
 
 @pytest.mark.django_db(transaction=True)
 def test_repair_agent_loads_without_a_data_plugin(settings, tmp_path):
+    """插件在无数据模型依赖时应能加载，并向宿主注册 Agent 工具模块。
+
+    Args:
+        settings: pytest-django 注入的设置对象，用于指向临时插件目录。
+        tmp_path: pytest 注入的临时目录，作为内置与外置插件根。
+    """
     paths = plugin_paths_for(__file__)
     settings.BUILTIN_PLUGINS_DIR = str(tmp_path / 'builtin')
     settings.PLUGINS_DIR = str(tmp_path / 'external')

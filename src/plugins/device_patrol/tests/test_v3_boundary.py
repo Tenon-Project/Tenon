@@ -1,3 +1,4 @@
+"""设备巡检插件的 v3 数据边界、上传安全与清理任务测试。"""
 import importlib.util
 import hashlib
 from datetime import datetime, timezone
@@ -18,6 +19,11 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
 
 def _backend_module():
+    """按文件路径加载插件后端模块，避免依赖宿主插件加载器。
+
+    Returns:
+        已执行完毕的后端模块对象。
+    """
     spec = importlib.util.spec_from_file_location("device_patrol_v3_backend", PLUGIN_DIR / "backend" / "__init__.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -26,6 +32,11 @@ def _backend_module():
 
 
 def _host():
+    """构造已声明巡检模型、图片关系与用户的测试宿主。
+
+    Returns:
+        预置了 Record / Image / RecordImage 模型与正反向关系的 FakeHost。
+    """
     host = FakeHost(plugin_id="device_patrol").with_user(7, "alice", real_name="Alice", email="alice@example.test")
     host.declare_model(
         "Record",
@@ -57,6 +68,7 @@ def _host():
 
 
 def test_device_patrol_uses_v3_repositories_and_declared_relations():
+    """清单须为 API-v2/SDK-v3 声明，后端只经 v3 仓储与声明关系读写。"""
     manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"))
     source = (PLUGIN_DIR / "backend" / "__init__.py").read_text(encoding="utf-8")
     assert manifest["api_version"] == 2
@@ -83,6 +95,7 @@ def test_device_patrol_uses_v3_repositories_and_declared_relations():
 
 
 def test_patrol_list_keeps_image_order_without_per_image_queries(monkeypatch):
+    """列表须保持图片排序，且关联展开超限时降级为不展开而非逐图查询。"""
     module = _backend_module()
     host = _host()
     ctx = host.context()
@@ -106,6 +119,7 @@ def test_patrol_list_keeps_image_order_without_per_image_queries(monkeypatch):
     call_data = host.gateway.call_data
 
     def enforce_limit(model, operation, query):
+        """带 Record 关联展开即抛配额错误，用于验证降级分支。"""
         if model == "Record" and operation == "list" and query.include:
             raise PluginQuotaError("关联展开记录数超过上限")
         return call_data(model, operation, query)
@@ -119,6 +133,7 @@ def test_patrol_list_keeps_image_order_without_per_image_queries(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_patrol_database_batches_links_and_orders_by_position(django_assert_num_queries):
+    """真实数据库下，列表须批量取关联并按 position 排序，且 SQL 条数受控。"""
     from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
     from src.apps.plugin.core.database import PluginModelRegistry, register_api_v2_models
     from src.apps.plugin.core.manifest_v2 import normalize_api_v2_data_contract
@@ -172,6 +187,7 @@ def test_patrol_database_batches_links_and_orders_by_position(django_assert_num_
 
 
 def test_device_patrol_datetime_payload_preserves_utc_offset():
+    """带 UTC 时区的巡检时间必须原样保留偏移量输出。"""
     module = _backend_module()
 
     assert module._format_datetime(
@@ -180,6 +196,7 @@ def test_device_patrol_datetime_payload_preserves_utc_offset():
 
 
 def test_device_patrol_uses_configured_system_timezone_for_naive_values():
+    """无时区的巡检时间必须按部署时区解释后再转 UTC。"""
     module = _backend_module()
 
     with patch("src.plugin_sdk.time._DEPLOYMENT_TIME_ZONE", "America/New_York"):
@@ -193,6 +210,7 @@ def test_device_patrol_uses_configured_system_timezone_for_naive_values():
 
 
 def test_device_patrol_presign_rejects_non_sha256_object_names():
+    """上传预签名必须拒绝非 SHA-256 的对象名，避免路径注入。"""
     module = _backend_module()
     host = _host()
     context = host.context()
@@ -212,6 +230,7 @@ def test_device_patrol_presign_rejects_non_sha256_object_names():
 
 
 def test_device_patrol_upload_complete_deletes_tampered_temp_object():
+    """临时对象哈希与声明不符时必须删除该对象且不提升到正式前缀。"""
     module = _backend_module()
     host = _host()
     context = host.context()
@@ -235,6 +254,7 @@ def test_device_patrol_upload_complete_deletes_tampered_temp_object():
 
 
 def test_device_patrol_upload_complete_promotes_verified_object_and_audits():
+    """校验通过的临时对象须提升为正式对象、删除临时副本并写审计。"""
     module = _backend_module()
     host = _host()
     context = host.context()
@@ -261,6 +281,7 @@ def test_device_patrol_upload_complete_promotes_verified_object_and_audits():
 
 
 def test_device_patrol_image_presign_requires_valid_existing_object():
+    """图片读取预签名必须要求合法且已存在的对象哈希。"""
     module = _backend_module()
     host = _host()
     context = host.context()
@@ -276,6 +297,7 @@ def test_device_patrol_image_presign_requires_valid_existing_object():
 
 
 def test_device_patrol_image_returns_scoped_presigned_url():
+    """图片读取返回的预签名 URL 必须落在本插件的对象命名空间内。"""
     module = _backend_module()
     host = _host()
     context = host.context()
@@ -293,14 +315,26 @@ def test_device_patrol_image_returns_scoped_presigned_url():
 
 
 def test_device_patrol_cleanup_only_deletes_expired_temp_objects_in_its_namespace():
+    """清理任务只删本插件临时前缀下已过期的对象，越界与未过期条目必须跳过。"""
     module = _backend_module()
     now = 1_800_000_000
 
     class Storage:
+        """只记录删除调用的伪对象存储。"""
+
         def __init__(self):
+            """初始化空的删除记录。"""
             self.deleted = []
 
         def list(self, prefix):
+            """按前缀返回混合了越界、过期与未过期条目的元数据。
+
+            Args:
+                prefix: 期望的临时前缀，断言必须与插件常量一致。
+
+            Returns:
+                三条对象元数据组成的元组。
+            """
             assert prefix == module.TEMP_UPLOAD_PREFIX
             return (
                 {
@@ -318,6 +352,14 @@ def test_device_patrol_cleanup_only_deletes_expired_temp_objects_in_its_namespac
             )
 
         def delete(self, key):
+            """记录被删除的对象键。
+
+            Args:
+                key: 相对对象键。
+
+            Returns:
+                固定返回 True，表示删除成功。
+            """
             self.deleted.append(key)
             return True
 
@@ -338,6 +380,7 @@ def test_device_patrol_cleanup_only_deletes_expired_temp_objects_in_its_namespac
 
 
 def test_device_patrol_load_registers_its_cleanup_worker():
+    """插件加载必须注册本插件命名空间内的清理任务处理器。"""
     module = _backend_module()
     host = _host()
     context = host.context()

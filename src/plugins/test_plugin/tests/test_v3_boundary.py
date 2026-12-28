@@ -1,3 +1,4 @@
+"""test_plugin 的 API-v2 SDK 边界测试：清单声明与后端实现均不得触碰旧版契约。"""
 import importlib.util
 from pathlib import Path
 
@@ -11,6 +12,11 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
 
 def _backend_module():
+    """按文件路径独立加载后端模块，避免受插件包导入影响。
+
+    Returns:
+        已执行的后端模块对象。
+    """
     spec = importlib.util.spec_from_file_location("test_plugin_v3_backend", PLUGIN_DIR / "backend" / "__init__.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -19,6 +25,11 @@ def _backend_module():
 
 
 def _host():
+    """按 V3 契约声明 TestResult 仓储与 test_state 缓存命名空间的测试宿主。
+
+    Returns:
+        完成模型与缓存声明的 FakeHost 实例。
+    """
     return FakeHost(plugin_id="test_plugin").with_user(9, "tester", email="tester@example.test").declare_model(
         "TestResult",
         fields={"id": "int", "owner_user_id": "int", "result_key": "str", "value": "json", "version": "int"},
@@ -32,6 +43,7 @@ def _host():
 
 
 def test_test_plugin_uses_v3_repository_user_client_and_cache_namespace():
+    """清单与后端源码均使用 V3 契约，且仓储、缓存链路可真实跑通。"""
     manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"))
     source = (PLUGIN_DIR / "backend" / "__init__.py").read_text(encoding="utf-8")
     assert manifest["api_version"] == 2

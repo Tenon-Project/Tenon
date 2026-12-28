@@ -13,6 +13,11 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
 
 def _effective_manifest() -> tuple[dict, dict]:
+    """加载插件并合并 Hook 声明与 YAML 清单。
+
+    Returns:
+        二元组：Hook 装饰器导出的清单字典，以及与 YAML 合并后的生效清单。
+    """
     loader = PluginLoader()
     manifest = loader.load_manifest(str(PLUGIN_DIR))
     plugin_class = loader._find_plugin_class(
@@ -30,6 +35,10 @@ def _effective_manifest() -> tuple[dict, dict]:
 
 
 def test_duty_records_declares_its_v2_business_surface() -> None:
+    """插件必须完整声明自己的路由、模型、前端与权限项。
+
+    同时锁定不残留旧的 ``/duty/`` 路由前缀。
+    """
     hook_manifest, effective = _effective_manifest()
 
     assert len(effective["api_routes"]) == 4

@@ -144,6 +144,11 @@ def test_migrate_missing_plugin_table_fails_closed(legacy_tables, monkeypatch) -
     original = connection.introspection.table_names
 
     def _without_plugin_tables() -> list[str]:
+        """返回剔除插件表之后的表名列表，模拟插件表缺失。
+
+        Returns:
+            不含 site_watch 插件表的表名列表。
+        """
         return [
             name
             for name in original()

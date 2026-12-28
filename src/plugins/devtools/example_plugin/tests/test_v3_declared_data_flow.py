@@ -1,3 +1,4 @@
+"""示例插件的 v3 声明数据流、事件幂等与清单编译测试。"""
 from __future__ import annotations
 
 import asyncio
@@ -15,6 +16,11 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_backend_module():
+    """按文件路径加载插件后端模块，避免依赖宿主插件加载器。
+
+    Returns:
+        已执行完毕的后端模块对象。
+    """
     spec = importlib.util.spec_from_file_location(
         "example_plugin_v3_backend",
         PLUGIN_ROOT / "backend" / "__init__.py",
@@ -26,6 +32,11 @@ def _load_backend_module():
 
 
 def _declared_host() -> FakeHost:
+    """构造已声明计数模型、反向事件关系与缓存命名空间的测试宿主。
+
+    Returns:
+        预置了操作员的 FakeHost 实例。
+    """
     return (
         FakeHost(plugin_id="example_plugin")
         .with_user(7, "operator")
@@ -96,6 +107,7 @@ def _declared_host() -> FakeHost:
 
 
 def test_custom_event_persists_counter_and_reverse_event_then_updates_declared_cache():
+    """自定义事件须落库计数与反向事件记录，并刷新已声明的缓存命名空间。"""
     module = _load_backend_module()
     host = _declared_host()
 
@@ -123,6 +135,7 @@ def test_custom_event_persists_counter_and_reverse_event_then_updates_declared_c
 
 
 def test_replayed_event_is_idempotent_for_counter_and_reverse_record():
+    """重复投递同一事件不得重复累加计数或重复写入事件记录。"""
     module = _load_backend_module()
     host = _declared_host()
     event = PluginEvent(
@@ -140,6 +153,7 @@ def test_replayed_event_is_idempotent_for_counter_and_reverse_record():
 
 
 def test_example_greeting_uses_fixed_current_user_client_and_manifest_compiles():
+    """问候接口只经宿主用户服务取当前身份，且插件目录可通过严格沙箱校验。"""
     module = _load_backend_module()
     host = _declared_host()
 

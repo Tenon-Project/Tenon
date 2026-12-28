@@ -1,3 +1,4 @@
+"""auth-email-code 插件的清单契约、敏感缓存与收发流程测试。"""
 from __future__ import annotations
 from src.tests.plugin_modules import plugin_paths_for
 
@@ -23,26 +24,64 @@ ROOT = plugin_paths_for(__file__).root
 
 
 class _Cache:
+    """内存字典后端，用于替换宿主 Django 缓存以观察物理键。"""
+
     def __init__(self):
+        """初始化空存储。"""
         self.values = {}
 
     def get(self, key):
+        """按键读取缓存值。
+
+        Args:
+            key: 物理缓存键。
+
+        Returns:
+            缓存值；不存在时返回 None。
+        """
         return self.values.get(key)
 
     def set(self, key, value, timeout):
+        """写入缓存值。
+
+        Args:
+            key: 物理缓存键。
+            value: 待写入的值。
+            timeout: 过期秒数，本伪后端不实现过期。
+        """
         self.values[key] = value
 
     def add(self, key, value, timeout):
+        """仅当键不存在时写入。
+
+        Args:
+            key: 物理缓存键。
+            value: 待写入的值。
+            timeout: 过期秒数，本伪后端不实现过期。
+
+        Returns:
+            写入成功返回 True；键已存在返回 False。
+        """
         if key in self.values:
             return False
         self.values[key] = value
         return True
 
     def delete(self, key):
+        """删除缓存键；键不存在时静默忽略。
+
+        Args:
+            key: 物理缓存键。
+        """
         self.values.pop(key, None)
 
 
 def load_backend():
+    """按文件路径加载插件后端模块，避免依赖宿主插件加载器。
+
+    Returns:
+        已执行完毕的后端模块对象。
+    """
     spec = importlib.util.spec_from_file_location("auth_email_code_v3_backend_for_tests", ROOT / "backend" / "__init__.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -51,6 +90,11 @@ def load_backend():
 
 
 def _host():
+    """构造已声明模型与敏感缓存命名空间的测试宿主。
+
+    Returns:
+        预置了当前用户身份与插件设置的 FakeHost 实例。
+    """
     host = (
         FakeHost(plugin_id="auth-email-code")
         .declare_model(
@@ -88,6 +132,7 @@ def _host():
 
 
 def test_manifest_uses_declared_v3_data_contracts_only():
+    """清单只允许声明 v3 数据契约，且敏感缓存命名空间必须被安全矩阵覆盖。"""
     manifest = yaml.safe_load((ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     permissions = {item["permission"] for item in manifest["permissions"]}
 
@@ -104,6 +149,7 @@ def test_manifest_uses_declared_v3_data_contracts_only():
 
 
 def test_manifest_loads_with_django_secret_key_without_plugin_master_key(monkeypatch):
+    """未设置插件主密钥时，清单应以 Django SECRET_KEY 派生的密钥正常加载。"""
     monkeypatch.delenv("PLUGIN_SECRET_MASTER_KEY", raising=False)
     loader = PluginLoader()
     loader.invalidate_caches(str(ROOT))
@@ -118,6 +164,7 @@ def test_manifest_loads_with_django_secret_key_without_plugin_master_key(monkeyp
 
 
 def test_manifest_rejects_empty_django_secret_key_after_cache_invalidation(monkeypatch):
+    """SECRET_KEY 为空且存在历史插件主密钥时，加载必须 fail-fast 报错。"""
     monkeypatch.setenv("PLUGIN_SECRET_MASTER_KEY", "legacy-plugin-master-key")
     loader = PluginLoader()
     loader.invalidate_caches(str(ROOT))
@@ -131,6 +178,7 @@ def test_manifest_rejects_empty_django_secret_key_after_cache_invalidation(monke
 
 
 def test_sensitive_challenge_key_hides_user_id_and_rotates_to_a_cache_miss(monkeypatch):
+    """敏感命名空间的物理键不得泄露用户主键，且轮换主密钥后旧值应变为未命中。"""
     manifest = yaml.safe_load((ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     grant = normalize_api_v2_data_contract(manifest).cache_namespaces[0]
     backend = _Cache()
@@ -157,6 +205,7 @@ def test_sensitive_challenge_key_hides_user_id_and_rotates_to_a_cache_miss(monke
 
 
 def test_send_and_verify_use_current_user_service_and_sensitive_namespace(monkeypatch):
+    """收发验证码只认宿主注入的当前用户身份，且不落任何 v3 明文缓存。"""
     module = load_backend()
     host = _host()
     context = host.context()
@@ -182,6 +231,7 @@ def test_send_and_verify_use_current_user_service_and_sensitive_namespace(monkey
 
 
 def test_bind_confirm_writes_only_declared_repository(monkeypatch):
+    """绑定确认只写已声明的绑定仓储，且写入字段与宿主归属一致。"""
     module = load_backend()
     host = _host()
     context = host.context()
@@ -196,6 +246,7 @@ def test_bind_confirm_writes_only_declared_repository(monkeypatch):
 
 
 def test_email_masking_does_not_return_full_local_part():
+    """邮箱掩码不得回显完整本地部分。"""
     module = load_backend()
 
     assert module._mask_email("alice@example.test") == "al***e@example.test"

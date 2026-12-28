@@ -1,3 +1,4 @@
+"""站点观测列表接口的批量读取与 SQL 条数预算测试。"""
 from pathlib import Path
 
 from types import SimpleNamespace
@@ -13,6 +14,14 @@ from src.plugin_sdk.testing import FakeHost
 
 
 def _host(count):
+    """按清单声明站点与端点模型，并预置指定数量的端点数据。
+
+    Args:
+        count: 归属于站点 1 的端点数量。
+
+    Returns:
+        已填充数据的 FakeHost 实例。
+    """
     manifest = yaml.safe_load((Path(__file__).parents[1] / "plugin.yaml").read_text())
     host = FakeHost(plugin_id="site_watch")
     for model in manifest["database_models"]:
@@ -36,6 +45,7 @@ def _host(count):
 
 
 def test_sites_batch_matches_individual_queries_and_bounds_large_site():
+    """批量取端点的结果必须与逐站点查询一致，且单站点端点数受分页上限约束。"""
     for count, budget in ((40, 1), (205, 2)):
         host = _host(count)
         ctx = host.context()
@@ -58,6 +68,12 @@ def test_sites_batch_matches_individual_queries_and_bounds_large_site():
 
 @pytest.mark.django_db(transaction=True)
 def test_sites_use_four_sql_statements_for_twenty_sites(plugin_tables_ready, django_assert_num_queries):
+    """真实数据库下，20 个站点的列表接口只允许 4 条 SQL，且端点归属正确。
+
+    Args:
+        plugin_tables_ready: 会话级夹具，按清单物化插件表。
+        django_assert_num_queries: Django 断言夹具，用于锁定 SQL 条数。
+    """
     from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
     from src.apps.plugin.core.database import PluginModelRegistry
     from src.apps.plugin.core.manifest_v2 import normalize_api_v2_data_contract

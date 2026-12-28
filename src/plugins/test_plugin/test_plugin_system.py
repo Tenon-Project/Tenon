@@ -16,7 +16,15 @@ import requests
 
 
 class PluginTestRunner:
+    """基于真实 HTTP 接口的插件系统端到端测试执行器。"""
+
     def __init__(self, base_url: str, token: str):
+        """绑定服务地址与访问令牌，并初始化结果统计。
+
+        Args:
+            base_url: 服务基址，末尾斜杠会被去掉。
+            token: JWT 访问令牌。
+        """
         self.base_url = base_url.rstrip('/')
         self.token = token
         self.headers = {
@@ -29,6 +37,14 @@ class PluginTestRunner:
         self.skipped = 0
 
     def log(self, category: str, test_name: str, status: str, detail: str = ''):
+        """记录一条用例结果并累计通过、失败与跳过计数。
+
+        Args:
+            category: 用例所属类别。
+            test_name: 用例名称。
+            status: 结果状态，取 ``PASS`` / ``FAIL`` / ``SKIP``。
+            detail: 结果明细，失败时用于定位原因。
+        """
         entry = {
             'category': category,
             'test': test_name,
@@ -48,18 +64,59 @@ class PluginTestRunner:
             print(f"  [SKIP] {test_name}: {detail}")
 
     def get(self, path: str):
+        """携带令牌发起 GET 请求。
+
+        Args:
+            path: 接口路径。
+
+        Returns:
+            requests.Response: 原始响应对象。
+        """
         resp = requests.get(f"{self.base_url}{path}", headers=self.headers, timeout=10)
         return resp
 
     def post(self, path: str, data: dict = None):
+        """携带令牌发起 POST 请求。
+
+        Args:
+            path: 接口路径。
+            data: 请求体字典，按 JSON 序列化发送。
+
+        Returns:
+            requests.Response: 原始响应对象。
+        """
         resp = requests.post(f"{self.base_url}{path}", headers=self.headers, json=data, timeout=10)
         return resp
 
     def assert_status(self, resp, expected=200, msg=''):
+        """断言响应的 HTTP 状态码符合预期。
+
+        Args:
+            resp: 待校验的响应对象。
+            expected: 期望的状态码。
+            msg: 附加说明，保留用于扩展错误提示。
+
+        Raises:
+            AssertionError: 状态码与期望不一致。
+        """
         if resp.status_code != expected:
             raise AssertionError(f"HTTP状态码不匹配: 期望 {expected}, 实际 {resp.status_code}, 响应: {resp.text[:200]}")
 
     def assert_json_field(self, resp, field, expected_value=None, msg=''):
+        """断言响应 JSON 含指定字段，并可选校验其取值。
+
+        Args:
+            resp: 待校验的响应对象。
+            field: 字段名。
+            expected_value: 期望取值；为 None 时只校验字段存在。
+            msg: 附加说明，保留用于扩展错误提示。
+
+        Returns:
+            dict: 响应的完整 JSON 数据。
+
+        Raises:
+            AssertionError: 字段缺失或取值与期望不一致。
+        """
         data = resp.json()
         if field not in data:
             raise AssertionError(f"响应缺少字段: {field}")
@@ -404,6 +461,11 @@ class PluginTestRunner:
             self.log('auth', '未认证访问拒绝(反向)', 'FAIL', f'应该返回403, 实际 {resp.status_code}')
 
     def run_all(self):
+        """按类别依次执行全部用例并汇总结果。
+
+        Returns:
+            bool: 无失败用例返回 True，否则返回 False。
+        """
         print("=" * 60)
         print("插件系统完整测试")
         print("=" * 60)
@@ -470,6 +532,7 @@ class PluginTestRunner:
 
 
 def main():
+    """解析命令行参数并驱动测试执行器，按结果设置进程退出码。"""
     parser = argparse.ArgumentParser(description='插件系统完整测试脚本')
     parser.add_argument('--base-url', default='http://localhost:8000', help='服务器地址')
     parser.add_argument('--token', required=True, help='JWT访问令牌')

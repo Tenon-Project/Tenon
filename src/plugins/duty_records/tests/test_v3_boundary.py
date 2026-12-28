@@ -1,3 +1,4 @@
+"""值班记录插件的 v3 数据边界、时区处理与越权代签测试。"""
 import importlib.util
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +16,11 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
 
 def _backend_module():
+    """按文件路径加载插件后端模块，避免依赖宿主插件加载器。
+
+    Returns:
+        已执行完毕的后端模块对象。
+    """
     spec = importlib.util.spec_from_file_location("duty_records_v3_backend", PLUGIN_DIR / "backend" / "__init__.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -23,6 +29,11 @@ def _backend_module():
 
 
 def _host():
+    """构造已声明值班记录模型的测试宿主。
+
+    Returns:
+        预置了操作员与 Record 模型的 FakeHost 实例。
+    """
     return FakeHost(plugin_id="duty_records").with_user(7, "alice", email="alice@example.test").declare_model(
         "Record",
         fields={
@@ -39,6 +50,7 @@ def _host():
 
 
 def test_duty_records_uses_v3_repository_and_fixed_user_client():
+    """清单须为 API-v2/SDK-v3 声明，后端只经 v3 仓储与宿主用户服务读写。"""
     manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"))
     source = (PLUGIN_DIR / "backend" / "__init__.py").read_text(encoding="utf-8")
     assert manifest["api_version"] == 2
@@ -64,6 +76,7 @@ def test_duty_records_uses_v3_repository_and_fixed_user_client():
 
 
 def test_duty_record_datetime_payload_preserves_utc_offset():
+    """带 UTC 时区的值班时间必须原样保留偏移量输出。"""
     module = _backend_module()
 
     assert module._format_datetime(
@@ -72,6 +85,7 @@ def test_duty_record_datetime_payload_preserves_utc_offset():
 
 
 def test_duty_records_use_configured_system_timezone_for_naive_values():
+    """无时区的值班时间与月份区间都必须按部署时区解释。"""
     module = _backend_module()
 
     with patch("src.plugin_sdk.time._DEPLOYMENT_TIME_ZONE", "America/New_York"):
@@ -88,6 +102,7 @@ def test_duty_records_use_configured_system_timezone_for_naive_values():
 
 
 def test_duty_records_rejects_cross_user_checkin_without_manage_permission():
+    """无管理权限的用户代签他人必须被拒绝，且不得留下任何记录。"""
     module = _backend_module()
     host = _host()
     context = host.context()
@@ -104,6 +119,7 @@ def test_duty_records_rejects_cross_user_checkin_without_manage_permission():
 
 
 def test_duty_records_manager_can_check_in_a_visible_user():
+    """持有管理权限的用户可为可见用户代签，登记人与值班人分别记录。"""
     module = _backend_module()
     host = _host().with_user(
         7,
@@ -132,6 +148,7 @@ def test_duty_records_manager_can_check_in_a_visible_user():
 
 
 def test_duty_records_list_is_scoped_to_current_user_without_manage_permission():
+    """无管理权限时列表只能看到本人记录，他人记录不得泄露。"""
     module = _backend_module()
     host = _host()
     context = host.context()

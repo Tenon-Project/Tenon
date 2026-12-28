@@ -19,7 +19,15 @@ import yaml
 
 
 class ThirdPartyTester:
+    """通过安装探针插件验证标准库、第三方包与宿主内部模块可用性的测试器。"""
+
     def __init__(self, base_url: str, token: str):
+        """绑定服务地址与令牌，并定位插件根目录。
+
+        Args:
+            base_url: 服务基址，末尾斜杠会被去掉。
+            token: JWT 访问令牌。
+        """
         self.base_url = base_url.rstrip('/')
         self.token = token
         self.headers = {
@@ -32,6 +40,13 @@ class ThirdPartyTester:
         self.plugins_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
     def log(self, test_name: str, success: bool, detail: str = ''):
+        """记录一条可用性用例的结论并累计统计。
+
+        Args:
+            test_name: 用例名称。
+            success: 是否可用；False 表示该模块在插件内不可导入或执行失败。
+            detail: 结果明细。
+        """
         entry = {
             'test': test_name,
             'success': success,
@@ -47,10 +62,27 @@ class ThirdPartyTester:
             print(f"  [FAIL] {test_name}: {detail}")
 
     def get(self, path: str):
+        """携带令牌发起 GET 请求。
+
+        Args:
+            path: 接口路径。
+
+        Returns:
+            requests.Response: 原始响应对象。
+        """
         resp = requests.get(f"{self.base_url}{path}", headers=self.headers, timeout=10)
         return resp
 
     def post(self, path: str, data: dict = None):
+        """携带令牌发起 POST 请求。
+
+        Args:
+            path: 接口路径。
+            data: 请求体字典，按 JSON 序列化发送。
+
+        Returns:
+            requests.Response: 原始响应对象。
+        """
         resp = requests.post(f"{self.base_url}{path}", headers=self.headers, json=data, timeout=10)
         return resp
 
@@ -140,6 +172,11 @@ class TestPlugin(BasePlugin):
             self.cleanup_plugin(plugin_id)
 
     def run_all_tests(self):
+        """按类别依次执行全部可用性用例并汇总结果。
+
+        Returns:
+            bool: 全部可用返回 True，存在不可用返回 False。
+        """
         print("=" * 60)
         print("第三方包可用性测试")
         print("=" * 60)
@@ -172,6 +209,7 @@ class TestPlugin(BasePlugin):
         return self.failed == 0
 
     def _test_stdlib(self):
+        """逐一验证常见标准库模块在插件沙箱内可导入并使用。"""
         tests = [
             ('json', 'import json; data = json.dumps({"key": "value"}); assert json.loads(data) == {"key": "value"}'),
             ('datetime', 'import datetime; now = datetime.datetime.now(); assert now.year > 2020'),
@@ -237,6 +275,7 @@ class TestPlugin(BasePlugin):
                 self.log(f'标准库: {plugin_id}', False, detail)
 
     def _test_third_party(self):
+        """验证宿主已安装的第三方依赖在插件沙箱内可用。"""
         tests = [
             ('requests', 'import requests; assert hasattr(requests, "get")'),
             ('httpx', 'import httpx; assert hasattr(httpx, "Client")'),
@@ -263,6 +302,7 @@ class TestPlugin(BasePlugin):
                 self.log(f'第三方包: {plugin_id}', False, detail)
 
     def _test_network(self):
+        """验证插件内经 HTTP 客户端发起外网请求的可用性。"""
         tests = [
             ('urllib_request', 'import urllib.request; urllib.request.urlopen("http://httpbin.org/get", timeout=5).read()'),
             ('httpx_async', 'import httpx; httpx.get("http://httpbin.org/get", timeout=5).text'),
@@ -279,6 +319,7 @@ class TestPlugin(BasePlugin):
                 self.log(f'网络请求: {plugin_id}', False, detail)
 
     def _test_data_processing(self):
+        """验证 JSON、CSV、XML、INI 与内存 SQLite 等数据处理链路可用。"""
         tests = [
             ('json_dumps_loads', 'import json; data = json.dumps({"key": "value"}); assert json.loads(data) == {"key": "value"}'),
             ('csv', 'import csv, io; output = io.StringIO(); writer = csv.writer(output); writer.writerow(["a", "b"]); output.getvalue()'),
@@ -297,6 +338,7 @@ class TestPlugin(BasePlugin):
                 self.log(f'数据处理: {plugin_id}', False, detail)
 
     def _test_django_internals(self):
+        """验证插件能否越权触达 Django 内部与宿主业务模块（预期结果由沙箱策略决定）。"""
         tests = [
             ('django_db', 'from django.db import connection; connection'),
             ('django_cache', 'from django.core.cache import cache; cache.set("test", "value", 60); cache.get("test")'),
@@ -324,6 +366,7 @@ class TestPlugin(BasePlugin):
 
 
 def main():
+    """解析命令行参数并驱动可用性测试，按结果设置进程退出码。"""
     parser = argparse.ArgumentParser(description='第三方包可用性测试')
     parser.add_argument('--base-url', default='http://localhost:8000', help='服务器地址')
     parser.add_argument('--token', required=True, help='JWT访问令牌')

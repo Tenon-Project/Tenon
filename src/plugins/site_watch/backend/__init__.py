@@ -110,6 +110,11 @@ class _ScreenStats:
     TTL_SECONDS = 10.0
 
     def __init__(self, ctx):
+        """初始化聚合器与空缓存槽位。
+
+        Args:
+            ctx: 插件宿主上下文。
+        """
         self.ctx = ctx
         self._cached: tuple = (0.0, 0, 0)
 
@@ -402,6 +407,16 @@ def api_site_delete(ctx, request, site_id, **_kwargs):
 
 
 def _endpoints_by_site(repository, sites):
+    """批量读取多个站点的端点，避免逐站点查询造成 N+1。
+
+    Args:
+        repository: 端点仓储。
+        sites: 站点记录序列。
+
+    Returns:
+        站点主键到端点记录列表的映射；站点数过多导致总量超预算时，
+        回退为逐站点查询以保证单站点结果完整。
+    """
     grouped = {str(site.key.id): [] for site in sites}
     if len(grouped) <= 1:
         return {key: _site_endpoints(repository, key) for key in grouped}
@@ -534,9 +549,12 @@ _ALERT_RULE_CAMEL_ALIASES = {
 def _normalize_camel_keys(data, aliases):
     """按别名表把驼峰键折叠为内部字段名；显式下划线键优先。
 
-    :param data: 请求载荷；非映射输入返回空字典。
-    :param aliases: ``{驼峰键: 内部字段名}`` 映射。
-    :return: 折叠后的载荷副本。
+    Args:
+        data: 请求载荷；非映射输入返回空字典。
+        aliases: ``{驼峰键: 内部字段名}`` 映射。
+
+    Returns:
+        折叠后的载荷副本。
     """
     if not isinstance(data, Mapping):
         return {}
@@ -929,6 +947,14 @@ def api_endpoint_maintenance(ctx, request, endpoint_id, **_kwargs):
 
 
 def _endpoint_to_dict(endpoint):
+    """组装端点响应，字段名统一为前端使用的驼峰命名。
+
+    Args:
+        endpoint: 端点仓储记录。
+
+    Returns:
+        端点响应字典，含探测配置、状态与最近检查时间。
+    """
     return {
         "id": endpoint.key.id,
         "siteId": _field(endpoint, "site_id"),
@@ -1076,7 +1102,12 @@ def _run_single_probe(ctx, endpoint):
 def _alert_policy(ctx, endpoint):
     """解析端点生效的告警策略：规则优先，回落到端点字段与全局设置。
 
-    :returns: ``(failure_threshold, latency_threshold_ms, notify_on_recovery, enabled)``
+    Args:
+        ctx: 插件宿主上下文。
+        endpoint: 端点仓储记录。
+
+    Returns:
+        四元组 ``(failure_threshold, latency_threshold_ms, notify_on_recovery, enabled)``。
     """
     rule = _endpoint_alert_rule(ctx, str(endpoint.key.id))
     if rule is not None and bool(_field(rule, "enabled")):

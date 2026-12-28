@@ -21,6 +21,11 @@ class _FakeSiteRecord:
     """模拟仓储返回的站点记录。"""
 
     def __init__(self, domain: str):
+        """初始化站点域名。
+
+        Args:
+            domain: 站点域名，可含 scheme 前缀。
+        """
         self.fields = {"domain": domain}
 
 
@@ -28,6 +33,11 @@ class _FakeEndpointRecord:
     """模拟仓储返回的端点记录。"""
 
     def __init__(self, **overrides):
+        """按默认探测配置初始化，可用关键字覆盖单个字段。
+
+        Args:
+            **overrides: 需要覆盖的字段值。
+        """
         self.fields = {
             "name": "首页",
             "site_id": "site-1",
@@ -51,9 +61,22 @@ class _FakeRepository:
     """只提供 get 的站点仓储。"""
 
     def __init__(self, record):
+        """绑定要返回的站点记录。
+
+        Args:
+            record: 站点记录；None 表示站点缺失。
+        """
         self._record = record
 
     def get(self, key):  # noqa: ANN001 — 与仓储签名保持一致
+        """返回绑定的站点记录，忽略键值。
+
+        Args:
+            key: 记录键，本伪仓储不使用。
+
+        Returns:
+            绑定的站点记录。
+        """
         return self._record
 
 
@@ -61,9 +84,22 @@ class _FakeData:
     """模拟 ctx.data。"""
 
     def __init__(self, site_record):
+        """绑定站点记录。
+
+        Args:
+            site_record: 站点记录。
+        """
         self._site_record = site_record
 
     def repository(self, name: str):  # noqa: ANN001
+        """只允许访问 Site 仓储，其它模型名视为用例错误。
+
+        Args:
+            name: 模型名，必须是 ``Site``。
+
+        Returns:
+            站点伪仓储。
+        """
         assert name == "Site"
         return _FakeRepository(self._site_record)
 
@@ -72,6 +108,11 @@ class _FakeContext:
     """只暴露数据层的最小上下文。"""
 
     def __init__(self, site_record):
+        """构造带数据层的上下文。
+
+        Args:
+            site_record: 站点记录。
+        """
         self.data = _FakeData(site_record)
 
 

@@ -18,6 +18,14 @@ _ARGUMENT_FIELDS = frozenset({"task_id", "command", "idempotency_key"})
 
 
 def _invalid(message: str) -> dict:
+    """构造参数校验失败的统一响应。
+
+    Args:
+        message: 面向调用方的失败说明。
+
+    Returns:
+        含 ``success``/``error``/``message`` 的失败字典。
+    """
     return {"success": False, "error": "invalid_args", "message": message}
 
 

@@ -16,6 +16,14 @@ PLUGIN_ROOTS = (plugin_paths_for(__file__).root,)
 
 
 def _backend_source(plugin_root: Path) -> str:
+    """拼接插件后端全部 Python 源码，供静态越界断言使用。
+
+    Args:
+        plugin_root: 插件根目录。
+
+    Returns:
+        按文件名排序拼接后的源码文本。
+    """
     return "\n".join(
         path.read_text(encoding="utf-8")
         for path in sorted((plugin_root / "backend").rglob("*.py"))

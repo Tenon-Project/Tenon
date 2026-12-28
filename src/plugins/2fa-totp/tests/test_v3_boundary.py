@@ -1,3 +1,4 @@
+"""2fa-totp 插件的 API-v2 SDK 边界与绑定流程测试。"""
 import importlib.util
 from pathlib import Path
 
@@ -11,6 +12,11 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
 
 def _backend_module():
+    """按文件路径加载插件后端模块，避免依赖宿主插件加载器。
+
+    Returns:
+        已执行完毕的后端模块对象。
+    """
     spec = importlib.util.spec_from_file_location("totp_v3_backend", PLUGIN_DIR / "backend" / "__init__.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -19,6 +25,11 @@ def _backend_module():
 
 
 def test_totp_uses_v3_repository_and_never_imports_base_plugin():
+    """清单须为 API-v2/SDK-v3 声明，后端不得引用旧插件基类或 Django ORM。
+
+    同时在 FakeHost 上跑通「发起绑定 → 确认绑定」链路，确认读写只经过
+    已声明的 v3 仓储。
+    """
     manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"))
     source = (PLUGIN_DIR / "backend" / "__init__.py").read_text(encoding="utf-8")
     assert manifest["api_version"] == 2

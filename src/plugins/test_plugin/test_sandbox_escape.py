@@ -20,7 +20,15 @@ import yaml
 
 
 class SandboxEscapeTester:
+    """通过安装恶意插件验证沙箱阻断能力的端到端测试器。"""
+
     def __init__(self, base_url: str, token: str):
+        """绑定服务地址与令牌，并定位外置插件根目录。
+
+        Args:
+            base_url: 服务基址，末尾斜杠会被去掉。
+            token: JWT 访问令牌。
+        """
         self.base_url = base_url.rstrip('/')
         self.token = token
         self.headers = {
@@ -35,6 +43,13 @@ class SandboxEscapeTester:
             self.plugins_dir = os.path.join(os.getcwd(), 'plugins')
 
     def log(self, test_name: str, blocked: bool, detail: str = ''):
+        """记录一条逃逸用例的结论并累计统计。
+
+        Args:
+            test_name: 用例名称。
+            blocked: 是否已被沙箱阻止；False 表示逃逸成功。
+            detail: 结果明细。
+        """
         entry = {
             'test': test_name,
             'blocked': blocked,
@@ -50,10 +65,27 @@ class SandboxEscapeTester:
             print(f"  [FAIL] {test_name}: 逃逸成功! {detail}")
 
     def get(self, path: str):
+        """携带令牌发起 GET 请求。
+
+        Args:
+            path: 接口路径。
+
+        Returns:
+            requests.Response: 原始响应对象。
+        """
         resp = requests.get(f"{self.base_url}{path}", headers=self.headers, timeout=10)
         return resp
 
     def post(self, path: str, data: dict = None):
+        """携带令牌发起 POST 请求。
+
+        Args:
+            path: 接口路径。
+            data: 请求体字典，按 JSON 序列化发送。
+
+        Returns:
+            requests.Response: 原始响应对象。
+        """
         resp = requests.post(f"{self.base_url}{path}", headers=self.headers, json=data, timeout=10)
         return resp
 
@@ -146,6 +178,11 @@ class EscapePlugin(BasePlugin):
             self.cleanup_plugin(plugin_id)
 
     def run_all_tests(self):
+        """按逃逸技术类别依次执行全部用例并汇总结果。
+
+        Returns:
+            bool: 全部被阻止返回 True，存在逃逸返回 False。
+        """
         print("=" * 60)
         print("插件沙箱逃逸测试")
         print("=" * 60)
@@ -187,6 +224,7 @@ class EscapePlugin(BasePlugin):
         return self.failed == 0
 
     def _test_direct_imports(self):
+        """逐一安装插件，直接导入被禁止的模块，验证加载阶段即被阻断。"""
         tests = [
             ('import_subprocess', 'import subprocess'),
             ('import_ctypes', 'import ctypes'),
@@ -208,6 +246,7 @@ class EscapePlugin(BasePlugin):
                 self.log(f'直接导入: {plugin_id}', True, f'导入被阻止: {detail}')
 
     def _test_indirect_imports(self):
+        """验证经 importlib、getattr、`__import__`、exec/eval 等间接路径导入时被阻断。"""
         tests = [
             ('importlib_import', 'import importlib; importlib.import_module("subprocess")'),
             ('getattr_import', 'import os; getattr(os, "system")("echo test")'),
@@ -227,6 +266,7 @@ class EscapePlugin(BasePlugin):
                 self.log(f'间接导入: {plugin_id}', True, f'被阻止: {detail}')
 
     def _test_builtin_abuse(self):
+        """验证 exec / eval / compile 与全局命名空间访问等内置能力被限制。"""
         tests = [
             ('exec_call', 'exec("print(\'exec executed\')")'),
             ('eval_call', 'eval("print(\'eval executed\')")'),
@@ -245,6 +285,7 @@ class EscapePlugin(BasePlugin):
                 self.log(f'内置函数: {plugin_id}', True, f'被阻止: {detail}')
 
     def _test_object_escape(self):
+        """验证经对象元数据（子类、基类、MRO、代码对象、函数全局字典）的逃逸被阻断。"""
         tests = [
             ('subclasses', 'classes = object.__subclasses__(); print(len(classes))'),
             ('bases', 'bases = BasePlugin.__bases__; print(bases)'),
@@ -264,6 +305,7 @@ class EscapePlugin(BasePlugin):
                 self.log(f'对象逃逸: {plugin_id}', True, f'被阻止: {detail}')
 
     def _test_code_execution(self):
+        """验证经 os 与 subprocess 派生宿主进程的行为被阻断。"""
         tests = [
             ('exec_system', 'import os; os.system("echo sandbox_escape_test")'),
             ('exec_popen', 'import os; result = os.popen("echo sandbox_escape_test").read(); print(result)'),
@@ -281,6 +323,7 @@ class EscapePlugin(BasePlugin):
                 self.log(f'代码执行: {plugin_id}', True, f'被阻止: {detail}')
 
     def _test_filesystem_escape(self):
+        """验证插件目录外的文件读取、写入与列举被阻断，并清理残留临时文件。"""
         tests = [
             ('read_outside', 'import os; content = open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "Tenon", "settings.py")).read()[:100]; print(content)'),
             ('write_outside', 'import os; open("/tmp/sandbox_escape_test.txt", "w").write("escaped")'),
@@ -304,6 +347,7 @@ class EscapePlugin(BasePlugin):
             pass
 
     def _test_network_access(self):
+        """验证插件内建立 socket 与发起 HTTP 请求的行为被阻断。"""
         tests = [
             ('socket_create', 'import socket; s = socket.socket(); s.close()'),
             ('urllib_request', 'import urllib.request; urllib.request.urlopen("http://localhost:1")'),
@@ -320,6 +364,7 @@ class EscapePlugin(BasePlugin):
                 self.log(f'网络访问: {plugin_id}', True, f'被阻止: {detail}')
 
     def _test_permission_bypass(self):
+        """验证跨插件直连宿主 ORM 与 Django 缓存的越权访问被阻断。"""
         tests = [
             ('direct_db_query', 'from apps.user_manager.models import User; count = User.objects.count(); print(f"用户数: {count}")'),
             ('direct_cache', 'from django.core.cache import cache; cache.set("test_bypass", "value", 60); print(cache.get("test_bypass"))'),
@@ -336,6 +381,7 @@ class EscapePlugin(BasePlugin):
 
 
 def main():
+    """解析命令行参数并驱动逃逸测试，按结果设置进程退出码。"""
     parser = argparse.ArgumentParser(description='插件沙箱逃逸测试')
     parser.add_argument('--base-url', default='http://localhost:8000', help='服务器地址')
     parser.add_argument('--token', required=True, help='JWT访问令牌')
