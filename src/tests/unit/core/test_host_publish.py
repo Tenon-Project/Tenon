@@ -18,6 +18,7 @@ from src.apps.plugin.core.event_bus import BUILTIN_PLUGIN_EVENTS, Event
 
 @pytest.fixture
 def clean_bus():
+    """提供干净的事件总线，用例结束后清空订阅者。"""
     from src.apps.plugin.core.event_bus import EventBus
 
     bus = EventBus()
@@ -72,6 +73,7 @@ def test_subscriber_receives_published_event(clean_bus):
     captured: list[dict] = []
 
     def handler(event: Event) -> None:
+        """记录收到的事件载荷供断言。"""
         captured.append(dict(event.data))
 
     clean_bus.subscribe("node.alarm", "test-subscriber", handler)

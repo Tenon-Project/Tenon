@@ -15,7 +15,10 @@ ROOT = Path(__file__).resolve().parents[4]
 
 
 class EnvironmentProfileTests(TestCase):
+    """部署环境配置与编排文件的契约测试。"""
+
     def test_entrypoint_only_marks_completed_sync(self):
+        """入口脚本只应在同步真正完成时标记 done。"""
         script = (ROOT / "scripts/docker-entrypoint.sh").read_text()
         for status, expected in [(0, "done"), (75, "retry"), (1, "")]:
             result = subprocess.run(
@@ -29,6 +32,7 @@ class EnvironmentProfileTests(TestCase):
             self.assertEqual(result.stdout.strip(), expected)
 
     def _load_compose(self, filename: str) -> dict:
+        """读取并解析指定的 Docker Compose 文件。"""
         return yaml.safe_load((ROOT / filename).read_text(encoding="utf-8"))
 
     def test_asgi_boot_orders_plugins_before_embedded_worker(self) -> None:
@@ -48,6 +52,14 @@ class EnvironmentProfileTests(TestCase):
         self.assertLess(load_call, worker_call)
 
     def _probe_settings(self, extra_env: dict[str, str]) -> dict:
+        """在子进程中加载 settings 并回传关键配置快照。
+
+        Args:
+            extra_env: 追加到子进程环境的键值对。
+
+        Returns:
+            包含 debug、数据库引擎、缓存位置等字段的字典。
+        """
         script = r"""
 import json
 import os
@@ -84,6 +96,7 @@ print(json.dumps({
         return json.loads(result.stdout.strip())
 
     def test_settings_select_sqlite_profile(self):
+        """强制 SQLite 时应选择 SQLite 后端并放宽缓存超时。"""
         payload = self._probe_settings({
             "DEBUG": "True",
             "DATABASE_URL": "",
@@ -96,6 +109,7 @@ print(json.dumps({
         self.assertGreater(payload["cache_options"]["socket_timeout"], 5)
 
     def test_settings_select_postgres_profile(self):
+        """配置 DATABASE_URL 且非调试模式时应选择 PostgreSQL。"""
         payload = self._probe_settings({
             "DEBUG": "False",
             "DATABASE_URL": "postgres://Tenon:Tenon@localhost:5432/sm_sys_data",
@@ -182,6 +196,7 @@ print(json.dumps({
             self.assertIn('"--ping-timeout", "30"', dockerfile)
 
     def test_dev_compose_profile(self):
+        """开发编排应包含完整依赖服务并复用应用镜像与环境。"""
         compose = self._load_compose("docker-compose.dev.yml")
         services = compose["services"]
 
@@ -211,6 +226,7 @@ print(json.dumps({
             self.assertEqual(service["depends_on"], {"django_app": {"condition": "service_healthy"}})
 
     def test_unified_compose_profile(self):
+        """统一编排应指向持久化依赖并使用可覆盖的应用镜像。"""
         compose = self._load_compose("docker-compose.yml")
         services = compose["services"]
         django_app = services["django_app"]
@@ -225,6 +241,7 @@ print(json.dumps({
         self.assertEqual(django_app["environment"]["REMOTE_DESKTOP_GATEWAY_VERIFY_SECRET"], "TenonRemoteDesktopGateway")
 
     def test_loongarch_compose_profile(self):
+        """龙芯编排应使用专用 Dockerfile 并指向持久化依赖。"""
         compose = self._load_compose("docker-compose.loongarch.yml")
         services = compose["services"]
         django_app = services["django_app"]

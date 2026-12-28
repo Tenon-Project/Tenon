@@ -1,3 +1,8 @@
+"""用户会话撤销事实的落库、幂等、投递与恢复测试。
+
+覆盖事务内落库与提交后派发、回滚不发布、幂等键冲突、队列不可用降级、
+调度补偿、消费失败重试与重复投递幂等、租约过期恢复以及超龄事实丢弃。
+"""
 from __future__ import annotations
 
 import uuid
@@ -16,6 +21,7 @@ pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.security]
 
 
 def test_revocation_fact_is_persisted_in_transaction_and_dispatched_after_commit(monkeypatch):
+    """撤销事实应在事务内落库，派发只在提交后发生。"""
     queued = []
     monkeypatch.setattr(
         service,
@@ -43,6 +49,7 @@ def test_revocation_fact_is_persisted_in_transaction_and_dispatched_after_commit
 
 
 def test_revocation_fact_rolls_back_without_publishing(monkeypatch):
+    """事务回滚后不得发布事件，也不留落库记录。"""
     queued = []
     monkeypatch.setattr(
         service,
@@ -64,6 +71,7 @@ def test_revocation_fact_rolls_back_without_publishing(monkeypatch):
 
 
 def test_revocation_fact_idempotency_reuses_exact_fact_and_rejects_conflict(monkeypatch):
+    """相同幂等键应复用同一条事实，跨用户复用应判为冲突。"""
     monkeypatch.setattr(service, "enqueue_user_session_revocation", lambda event_id: None)
     first = service.record_user_sessions_revoked(
         user_id=44,
@@ -87,6 +95,7 @@ def test_revocation_fact_idempotency_reuses_exact_fact_and_rejects_conflict(monk
 
 
 def test_committed_fact_is_enqueued_without_running_plugin_subscribers(monkeypatch):
+    """入队只投递 worker 任务，不在请求路径同步执行插件订阅者。"""
     from src.apps.workers.task_queue import TaskQueue
 
     calls = []
@@ -117,6 +126,7 @@ def test_committed_fact_is_enqueued_without_running_plugin_subscribers(monkeypat
 
 
 def test_queue_failure_leaves_fact_pending_for_scheduler(monkeypatch):
+    """队列不可用时应降级为 deferred 且错误信息不含敏感细节。"""
     from src.apps.workers.task_queue import TaskQueue
 
     record = _event(user_id=49)
@@ -136,6 +146,7 @@ def test_queue_failure_leaves_fact_pending_for_scheduler(monkeypatch):
 
 
 def test_scheduler_only_enqueues_due_facts(monkeypatch):
+    """调度补偿只入队已到期待投递的事实。"""
     due = _event(user_id=50)
     future = _event(user_id=51)
     UserSessionRevocationEvent.objects.filter(event_id=future.event_id).update(
@@ -156,6 +167,7 @@ def test_scheduler_only_enqueues_due_facts(monkeypatch):
 
 
 def test_offline_consumer_keeps_fact_pending_then_replays_after_recovery(monkeypatch):
+    """订阅者不可用时事实保持 pending，恢复后可重放投递。"""
     record = _event(user_id=46)
     from src.apps.plugin.core.event_bus import EventBus
 
@@ -206,6 +218,7 @@ def test_offline_consumer_keeps_fact_pending_then_replays_after_recovery(monkeyp
 
 
 def test_consumer_failure_is_retried_and_duplicate_delivery_is_idempotent_boundary(monkeypatch):
+    """消费失败应计数重试，重复投递不得二次触达订阅者。"""
     record = _event(user_id=47, reason="disable")
     from src.apps.plugin.core.event_bus import EventBus
 
@@ -213,6 +226,7 @@ def test_consumer_failure_is_retried_and_duplicate_delivery_is_idempotent_bounda
     monkeypatch.setattr(bus, "get_subscribers", lambda event_name: [object()])
 
     def fail(*args, **kwargs):
+        """模拟订阅者抛出含敏感细节的上游异常。"""
         raise RuntimeError("sensitive upstream detail")
 
     monkeypatch.setattr(bus, "publish_sync_strict", fail)
@@ -239,6 +253,7 @@ def test_consumer_failure_is_retried_and_duplicate_delivery_is_idempotent_bounda
 
 
 def test_expired_delivery_lease_is_recovered(monkeypatch):
+    """投递租约过期后事实应可被重新领取并投递成功。"""
     record = _event(user_id=48)
     UserSessionRevocationEvent.objects.filter(event_id=record.event_id).update(
         status=UserSessionRevocationEvent.STATUS_DELIVERING,
@@ -265,6 +280,7 @@ def test_expired_delivery_lease_is_recovered(monkeypatch):
     ],
 )
 def test_revocation_fact_rejects_invalid_internal_contract(kwargs, message):
+    """内部契约校验应拒绝非法用户标识、原因与幂等键。"""
     with pytest.raises(ValueError, match=message):
         service.record_user_sessions_revoked(**kwargs)
 
@@ -290,6 +306,7 @@ def _aged_event(
 
 
 def test_discard_stale_facts_marks_old_pending_as_terminal_ignoring_fresh():
+    """超龄 pending 事实应收敛为终态，未超龄与其他状态不受影响。"""
     stale = _aged_event(user_id=60, age_days=30)
     stale_disable = _aged_event(user_id=61, reason="disable", age_days=10)
     fresh = _aged_event(user_id=62, age_days=0)
@@ -323,6 +340,7 @@ def test_discard_stale_facts_marks_old_pending_as_terminal_ignoring_fresh():
 
 
 def test_discard_stale_facts_is_idempotent_and_stops_scheduler_catchup(monkeypatch):
+    """丢弃操作应幂等，且收敛后不再被调度补偿重新入队。"""
     _aged_event(user_id=65, age_days=20)
     assert service.discard_stale_user_session_revocations(older_than_days=1) == {
         "discarded": 1,
@@ -345,6 +363,7 @@ def test_discard_stale_facts_is_idempotent_and_stops_scheduler_catchup(monkeypat
 
 
 def test_discard_stale_facts_rejects_invalid_age():
+    """丢弃年龄参数为负值或非整数时应直接报错。"""
     with pytest.raises(ValueError, match="older_than_days"):
         service.discard_stale_user_session_revocations(older_than_days=-1)
     with pytest.raises(ValueError, match="older_than_days"):
@@ -352,6 +371,7 @@ def test_discard_stale_facts_rejects_invalid_age():
 
 
 def test_discard_command_dry_run_does_not_write_then_marks_terminal():
+    """管理命令 --dry-run 只统计不落库，正式执行后标记终态。"""
     from io import StringIO
     from django.core.management import call_command, CommandError
 
@@ -378,6 +398,7 @@ def test_discard_command_dry_run_does_not_write_then_marks_terminal():
 
 
 def _event(*, user_id: int, reason: str = "logout") -> UserSessionRevocationEvent:
+    """构造一条已到期待投递的撤销事实。"""
     now = timezone.now()
     return UserSessionRevocationEvent.objects.create(
         event_id=uuid.uuid4(),

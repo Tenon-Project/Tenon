@@ -1,3 +1,8 @@
+"""服务侧端点认证边界测试。
+
+覆盖镜像仓库 Basic 认证与远程桌面网关密钥认证在进入业务处理器前的
+放行与拒绝行为，确保凭证校验失败时不会触达下游处理逻辑。
+"""
 from __future__ import annotations
 
 import base64
@@ -19,19 +24,25 @@ from src.apps.node_manager.views import RemoteDesktopVerifyAPIView
 
 
 def _basic(username: str, password: str) -> str:
+    """构造 HTTP Basic 认证头的值。"""
     token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
     return f"Basic {token}"
 
 
 class ServiceEndpointAuthenticationTests(TestCase):
+    """服务侧端点的认证类与凭证校验测试。"""
+
     def setUp(self):
+        """初始化 DRF 请求工厂。"""
         self.factory = APIRequestFactory()
 
     def test_registry_auth_view_uses_custom_drf_authentication(self):
+        """镜像仓库认证视图必须挂载自定义 DRF 认证类。"""
         assert ContainerImageRegistryAuthAPIView.authentication_classes == [ContainerRegistryBasicAuthentication]
         assert ContainerImageRegistryAuthAPIView.permission_classes == [AllowAny]
 
     def test_registry_auth_rejects_missing_basic_before_handler(self):
+        """缺少 Basic 凭证时必须在进入处理器前返回 401。"""
         request = self.factory.get("/api/container-images/registry-auth")
         with patch("src.apps.container_image.api.image_manager.registry_auth_request", return_value=HttpResponse(status=204)) as handler:
             response = ContainerImageRegistryAuthAPIView.as_view()(request)
@@ -40,6 +51,7 @@ class ServiceEndpointAuthenticationTests(TestCase):
         handler.assert_not_called()
 
     def test_registry_auth_accepts_active_push_session_basic_credentials(self):
+        """有效推送会话的 Basic 凭证应通过认证并进入处理器。"""
         password = "push-secret"
         salt = "session-salt"
         session = ContainerImagePushSession.objects.create(
@@ -64,6 +76,7 @@ class ServiceEndpointAuthenticationTests(TestCase):
         handler.assert_called_once()
 
     def test_registry_auth_rejects_wrong_password_before_handler(self):
+        """密码错误时必须在进入处理器前返回 403。"""
         salt = "session-salt"
         session = ContainerImagePushSession.objects.create(
             repository="library/demo",
@@ -87,11 +100,13 @@ class ServiceEndpointAuthenticationTests(TestCase):
         handler.assert_not_called()
 
     def test_remote_desktop_verify_view_uses_custom_gateway_authentication(self):
+        """远程桌面验证视图必须挂载网关认证类。"""
         assert RemoteDesktopVerifyAPIView.authentication_classes == [RemoteDesktopGatewayAuthentication]
         assert RemoteDesktopVerifyAPIView.permission_classes == [AllowAny]
 
     @override_settings(REMOTE_DESKTOP={"GATEWAY_VERIFY_SECRET": "gateway-secret"})
     def test_remote_desktop_verify_rejects_missing_gateway_secret_before_handler(self):
+        """缺少网关密钥头时必须在进入处理器前返回 403。"""
         request = self.factory.post(
             "/api/nodes/remote-desktop/sessions/verify",
             {"token": "session-token", "role": "client"},
@@ -105,6 +120,7 @@ class ServiceEndpointAuthenticationTests(TestCase):
 
     @override_settings(REMOTE_DESKTOP={"GATEWAY_VERIFY_SECRET": "gateway-secret"})
     def test_remote_desktop_verify_accepts_gateway_secret_header(self):
+        """携带正确网关密钥头的请求应通过认证并进入处理器。"""
         request = self.factory.post(
             "/api/nodes/remote-desktop/sessions/verify",
             {"token": "session-token", "role": "client"},

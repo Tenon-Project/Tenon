@@ -1,3 +1,4 @@
+"""模块 manifest 注册表与路由聚合方式的单元测试。"""
 import unittest
 
 from src.tests.unit.core.django_bootstrap import bootstrap_django
@@ -11,7 +12,10 @@ from Tenon import urls as project_urls
 
 
 class ModuleRegistryTests(unittest.TestCase):
+    """模块注册表加载校验与路由聚合测试。"""
+
     def test_module_registry_loads_and_validates_current_manifests(self):
+        """注册表应能加载全部 manifest 且校验通过。"""
         registry = ModuleManifestRegistry()
         module_ids = {manifest.module_id for manifest in registry.manifests}
         self.assertIn("node_manager", module_ids)
@@ -19,6 +23,7 @@ class ModuleRegistryTests(unittest.TestCase):
         self.assertEqual(registry.validate(), [])
 
     def test_project_urls_use_manifest_aggregation_for_business_apps(self):
+        """业务路由必须来自 manifest 聚合，不得在全局手写。"""
         business_prefixes = {
             "api/auth/",
             "api/users/",

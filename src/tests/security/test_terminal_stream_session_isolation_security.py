@@ -19,7 +19,10 @@ from src.tests.base import BaseTestCase
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class TerminalStreamSessionIsolationSecurityTests(BaseTestCase):
+    """终端网关事件处理器的会话归属与节点隔离测试集。"""
+
     def test_session_created_ignores_unknown_node_or_missing_identity(self) -> None:
+        """节点不存在或缺少用户身份时不得落库终端记录。"""
         handle_terminal_session_created("00000000-0000-0000-0000-000000000000", {
             "session_id": "sess-orphan",
             "user_id": self.admin_user.id,
@@ -30,6 +33,7 @@ class TerminalStreamSessionIsolationSecurityTests(BaseTestCase):
         self.assertEqual(Node_TerminalRecord.objects.filter(session_id__startswith="sess-").count(), 0)
 
     def test_terminal_events_remain_scoped_to_their_own_node_and_session(self) -> None:
+        """终端事件与审计必须严格限定在所属节点和会话范围内。"""
         node_a = self.create_node("term-scope-a")
         node_b = self.create_node("term-scope-b")
 

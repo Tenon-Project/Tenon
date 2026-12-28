@@ -1,1 +1,1 @@
-"""Core unit test package namespace."""
+"""核心模块单元测试包命名空间。"""

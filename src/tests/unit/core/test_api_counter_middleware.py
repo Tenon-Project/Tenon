@@ -1,3 +1,4 @@
+"""API 调用计数中间件的降级、TDengine 落盘与待刷写索引测试。"""
 from unittest.mock import Mock, patch
 
 import time
@@ -9,15 +10,20 @@ from src.middleware.APICallCounterMiddleware import APICallCounterMiddleware
 
 
 class APICallCounterMiddlewareTests(SimpleTestCase):
+    """API 调用计数中间件的行为测试。"""
+
     def setUp(self):
+        """清空缓存，保证计数从零开始。"""
         super().setUp()
         cache.clear()
 
     def tearDown(self):
+        """用例结束后再次清空缓存。"""
         cache.clear()
         super().tearDown()
 
     def test_cache_write_failure_does_not_fail_api_request(self):
+        """缓存写入失败不得影响 API 请求正常返回。"""
         request = RequestFactory().get("/api/auth/status")
         response = Mock(status_code=200)
         middleware = APICallCounterMiddleware(lambda req: response)
@@ -28,6 +34,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         self.assertIs(result, response)
 
     def test_cache_key_failure_does_not_fail_api_request(self):
+        """缓存键构造失败同样不得影响 API 请求。"""
         request = RequestFactory().get("/api/auth/status")
         response = Mock(status_code=200)
         middleware = APICallCounterMiddleware(lambda req: response)
@@ -35,6 +42,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
             self.assertIs(middleware(request), response)
 
     def test_tdengine_persist_runs_when_circuit_is_closed(self):
+        """熔断关闭时应安排一次 TDengine 落盘。"""
         current_minute = 123456
         with (
             patch("src.middleware.APICallCounterMiddleware.cache.get", return_value=3),
@@ -49,6 +57,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         mock_write.assert_called_once_with('all', 3, current_minute)
 
     def test_tdengine_persist_skips_while_circuit_is_open(self):
+        """熔断开启期间应跳过落盘安排。"""
         current_minute = 123456
         with (
             patch("src.middleware.APICallCounterMiddleware.time.monotonic", return_value=100.0),
@@ -64,6 +73,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         mock_on_commit.assert_not_called()
 
     def test_tdengine_write_failure_opens_circuit(self):
+        """写入失败应打开熔断并设置恢复截止时间。"""
         with (
             patch("src.middleware.APICallCounterMiddleware.time.monotonic", return_value=100.0),
             patch("src.apps.tdengine.query.TDengineQuery.write_api_call_count", return_value=False),
@@ -78,6 +88,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         self.assertEqual(disabled_until, 160.0)
 
     def test_tdengine_schedule_skips_when_pending_queue_is_full(self):
+        """待写队列占满时应跳过提交，避免无界堆积。"""
         from src.middleware import APICallCounterMiddleware as module
 
         acquired = [
@@ -95,6 +106,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         mock_submit.assert_not_called()
 
     def test_tdengine_worker_skips_if_circuit_open_before_execution(self):
+        """执行前熔断已打开时 worker 应直接跳过写入。"""
         with patch("src.apps.tdengine.query.TDengineQuery.write_api_call_count") as mock_write:
             from src.middleware import APICallCounterMiddleware as module
 
@@ -129,6 +141,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         mock_persist.assert_not_called()
 
     def test_object_tickets_share_an_anonymous_counter_and_index_entry(self):
+        """对象票据路径应归并到同一匿名计数与索引条目。"""
         from src.apps.s3_storage.tickets import OBJECT_PROXY_PREFIX
         from src.middleware import APICallCounterMiddleware as module
 
@@ -144,6 +157,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         self.assertEqual(module._parse_pending_marker(marker), (10, OBJECT_PROXY_PREFIX))
 
     def test_long_paths_keep_distinct_counts_and_reversible_index_entries(self):
+        """超长路径应保持独立计数且索引条目可还原。"""
         from src.apps.dashboard.utils.api_call_count import get_hourly_api_path_call_count
         from src.middleware import APICallCounterMiddleware as module
 
@@ -203,6 +217,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         )
 
     def test_flush_does_not_write_open_minute(self):
+        """尚未关闭的分钟桶不应被刷写落盘。"""
         from src.middleware import APICallCounterMiddleware as module
 
         minute = 11
@@ -220,6 +235,7 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         mock_persist.assert_not_called()
 
     def test_pending_index_failure_removes_marker_so_next_request_can_retry(self):
+        """索引写入失败时应移除标记，让后续请求可重试。"""
         from src.middleware import APICallCounterMiddleware as module
 
         minute = 10
@@ -255,9 +271,11 @@ class _FakeZsetClient:
     """内存版 zset 客户端：只实现清扫/刷写用到的最少命令集合。"""
 
     def __init__(self, members: dict[str, int]):
+        """保存成员到分数的初始映射。"""
         self.members: dict[str, int] = dict(members)
 
     def zremrangebyscore(self, key: str, min_v: str, max_v: str | int) -> int:
+        """按分数区间删除成员并返回删除数量。"""
         assert min_v == "-inf"
         text = str(max_v)
         exclusive = text.startswith("(")
@@ -271,9 +289,11 @@ class _FakeZsetClient:
         return len(gone)
 
     def zcard(self, key: str) -> int:
+        """返回当前成员数量。"""
         return len(self.members)
 
     def zpopmin(self, key: str, count: int) -> list[tuple[str, int]]:
+        """弹出分数最小的若干成员。"""
         picked = sorted(self.members.items(), key=lambda kv: (kv[1], kv[0]))[:count]
         for k, _ in picked:
             del self.members[k]
@@ -282,6 +302,7 @@ class _FakeZsetClient:
     def zrangebyscore(
         self, key: str, min_v: str, max_v: str | int, start: int = 0, num: int | None = None
     ) -> list[str]:
+        """按分数升序返回区间内成员，支持分页参数。"""
         assert min_v == "-inf"
         text = str(max_v)
         exclusive = text.startswith("(")
@@ -294,6 +315,7 @@ class _FakeZsetClient:
         return ordered[start:start + num] if num else ordered
 
     def zrem(self, key: str, member: str) -> int:
+        """删除指定成员并返回是否删除成功。"""
         return self.members.pop(member, None) is not None
 
 
@@ -303,6 +325,7 @@ class PendingIndexSweepTests(SimpleTestCase):
     retention = 72 * 24 * 60
 
     def setUp(self):
+        """记录并重置模块级上限与降级状态。"""
         super().setUp()
         from src.middleware import APICallCounterMiddleware as module
 
@@ -312,6 +335,7 @@ class PendingIndexSweepTests(SimpleTestCase):
         module._reset_pending_index_cap_state()
 
     def tearDown(self):
+        """恢复上限与降级状态，避免污染其他用例。"""
         from src.middleware import APICallCounterMiddleware as module
 
         module._API_COUNT_PENDING_MAX_MEMBERS = self._old_max
@@ -349,6 +373,7 @@ class PendingIndexSweepTests(SimpleTestCase):
         failures: list[tuple[str, object]] = []
 
         def _note(cap: str, exc: object) -> bool:
+            """记录降级告警调用并返回固定结果。"""
             failures.append((cap, exc))
             return True
 
@@ -408,10 +433,14 @@ class PendingIndexSweepTests(SimpleTestCase):
         module = self.module
 
         class _BrokenClient:
+            """所有命令都抛异常的 Redis 客户端替身。"""
+
             def zremrangebyscore(self, *args: object, **kwargs: object) -> int:
+                """模拟区间删除命令失败。"""
                 raise RuntimeError("redis down")
 
             def zcard(self, *args: object, **kwargs: object) -> int:
+                """模拟基数查询命令失败。"""
                 raise RuntimeError("redis down")
 
         with patch.object(module, "degraded_note_failure") as mock_failure:

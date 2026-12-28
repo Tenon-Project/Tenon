@@ -42,6 +42,7 @@ def _settings(tmp_path, **overrides):
 
 
 def _s3():
+    """构造测试用 S3 存储配置。"""
     return {
         'ENDPOINT': 'http://127.0.0.1:9000', 'PUBLIC_ENDPOINT': 'http://127.0.0.1:9000',
         'ACCESS_KEY': 'test-access', 'SECRET_KEY': 'test-secret',
@@ -63,6 +64,7 @@ def host_settings(settings, tmp_path):
 
 
 def _invocation(plugin_id: str = 'training-core', actor_user_id: int = 7):
+    """构造插件调用上下文管理器，用于绑定调用方身份。"""
     return InvocationContextManager(PluginInvocationContext(
         plugin_id, plugin_id, 'plugin.route', 'route', actor_user_id=actor_user_id,
     ))
@@ -165,6 +167,7 @@ def test_sftp_hook_rate_limit_is_scoped_per_username(host_settings):
     factory = RequestFactory()
 
     def call(username: str):
+        """以指定用户名发起一次错误密码的认证 Hook 请求。"""
         request = factory.post(
             '/internal/sftp/auth/',
             data=json.dumps({'username': username, 'password': 'wrong-password'}),
@@ -241,6 +244,7 @@ def test_sftp_hook_ip_rate_limit_caps_username_rotation(host_settings, monkeypat
     factory = RequestFactory()
 
     def call(username: str):
+        """以轮换后的用户名发起认证请求，验证 IP 级限流是否生效。"""
         request = factory.post(
             '/internal/sftp/auth/',
             data=json.dumps({'username': username, 'password': 'wrong-password'}),

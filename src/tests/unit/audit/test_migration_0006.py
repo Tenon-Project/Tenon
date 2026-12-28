@@ -1,3 +1,4 @@
+"""审计 0006 迁移的历史数据回填测试。"""
 from importlib import import_module
 
 from django.db import connection
@@ -6,7 +7,10 @@ from django.test import TransactionTestCase
 
 
 class AuditMigration0006Tests(TransactionTestCase):
+    """审计应用 0006 迁移的回填与非空约束变更测试。"""
+
     def test_legacy_null_user_rows_are_backfilled_before_non_null_alter(self):
+        """旧的空用户行必须在非空约束变更前完成回填。"""
         executor = MigrationExecutor(connection)
         latest_leaf_nodes = executor.loader.graph.leaf_nodes()
         target_0005 = [('audit', '0005_alter_access_log_user_alter_audit_user_and_more')]

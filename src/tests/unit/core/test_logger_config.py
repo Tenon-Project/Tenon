@@ -29,6 +29,7 @@ def _collecting_sink() -> tuple[int, list[dict]]:
     records: list[dict] = []
 
     def _sink(message) -> None:
+        """把日志记录追加到收集列表。"""
         records.append(dict(message.record))
 
     sink_id = Log.add(_sink, level="TRACE")
@@ -48,16 +49,19 @@ class TestResolveLogLevel:
     """LOG_LEVEL 环境变量解析。"""
 
     def test_default_is_info(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """未设置 LOG_LEVEL 时应默认 INFO。"""
         monkeypatch.delenv("LOG_LEVEL", raising=False)
         assert resolve_log_level() == "INFO"
 
     def test_accepts_levels_case_insensitive(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """等级解析应忽略大小写与两侧空白。"""
         monkeypatch.setenv("LOG_LEVEL", "debug")
         assert resolve_log_level() == "DEBUG"
         monkeypatch.setenv("LOG_LEVEL", "  warning ")
         assert resolve_log_level() == "WARNING"
 
     def test_invalid_value_falls_back_to_info(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """非法等级应回退 INFO，且重复解析不重复告警。"""
         monkeypatch.setenv("LOG_LEVEL", "loud")
         assert resolve_log_level() == "INFO"
         # 再次解析不允许二次告警重复打印（只通知一次）
@@ -68,6 +72,7 @@ class TestSweepExpiredLogs:
     """跨 pid/跨日日志文件的启动清扫。"""
 
     def test_removes_log_files_older_than_retention(self, tmp_path: Path) -> None:
+        """超过保留期的日志文件应被删除，新文件保留。"""
         old_file = tmp_path / "2026-01-01.12345.log"
         old_file.write_text("old", encoding="utf-8")
         # 比默认保留期再老 10 天，保证落在 cutoff 之前
@@ -83,6 +88,7 @@ class TestSweepExpiredLogs:
         assert new_file.exists() is True
 
     def test_non_log_files_are_untouched(self, tmp_path: Path) -> None:
+        """非日志文件不应被清扫删除。"""
         old_txt = tmp_path / "old.txt"
         old_txt.write_text("x", encoding="utf-8")
         old_mtime = time.time() - (logger_module.LOG_RETENTION_DAYS + 10) * 86400
@@ -92,6 +98,7 @@ class TestSweepExpiredLogs:
         assert old_txt.exists() is True
 
     def test_missing_directory_is_safe(self, tmp_path: Path) -> None:
+        """日志目录不存在时应安全返回空列表。"""
         removed = _sweep_expired_logs(log_dir=str(tmp_path / "does-not-exist"))
         assert removed == []
 
@@ -179,6 +186,7 @@ class TestInterceptHandler:
     """stdlib → Loguru 的等级映射（Tenon/logger.py 的 InterceptHandler）。"""
 
     def test_stdlib_warning_reaches_loguru(self) -> None:
+        """标准库 WARNING 记录应经 InterceptHandler 透传到 Loguru。"""
         from Tenon.logger import InterceptHandler
 
         sink_id, records = _collecting_sink()
@@ -200,6 +208,7 @@ class TestInterceptHandler:
             Log.remove(sink_id)
 
     def test_exception_info_survives_intercept(self) -> None:
+        """exc_info 中的异常信息应在透传后仍可断言。"""
         from Tenon.logger import InterceptHandler
 
         sink_id, records = _collecting_sink()
@@ -224,6 +233,7 @@ class TestInterceptHandler:
             # "深层异常原因" 出现在该 tuple 里（或 str 化后包含）即可，
             # 不依赖具体字段名。
             def _exception_contains(item: dict, needle: str) -> bool:
+                """判断记录中的异常信息是否包含指定片段。"""
                 exc = item.get("exception")
                 if exc is None:
                     return False
@@ -242,6 +252,7 @@ class TestBoundedLogSize:
     """单文件大小轮换与总容量上限，防止高频错误日志撑爆磁盘。"""
 
     def test_size_env_resolution_with_invalid_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """容量环境变量缺省或非法时回退默认值，合法时生效。"""
         monkeypatch.delenv("LOG_MAX_FILE_BYTES", raising=False)
         monkeypatch.delenv("LOG_MAX_TOTAL_BYTES", raising=False)
         assert logger_module.resolve_log_max_file_bytes() == logger_module.DEFAULT_LOG_MAX_FILE_BYTES
@@ -263,6 +274,7 @@ class TestBoundedLogSize:
         tmp_path: Path,
         fresh_sinks: None,
     ) -> None:
+        """高频错误日志应触发轮换且总占用受上限约束。"""
         monkeypatch.setenv("LOG_MAX_FILE_BYTES", "512")
         monkeypatch.setenv("LOG_MAX_TOTAL_BYTES", "1536")
         monkeypatch.setattr(logger_module, "LOG_DIR", str(tmp_path / "logs"))
@@ -283,6 +295,7 @@ class TestBoundedLogSize:
         assert total_bytes <= 1536 + 512 + 256
 
     def test_sweep_prunes_oldest_when_total_bytes_exceeded(self, tmp_path: Path) -> None:
+        """总容量超限时应按最旧优先删除日志文件。"""
         now = time.time()
         f1 = tmp_path / "a.log"
         f2 = tmp_path / "b.log"

@@ -14,6 +14,7 @@ from src.apps.core.captcha.registry import CaptchaRegistry
 
 
 def _provider() -> dict[str, Any]:
+    """构造传统验证码服务商的声明字典。"""
     return {"id": "traditional", "type": "traditional", "enabled": True}
 
 

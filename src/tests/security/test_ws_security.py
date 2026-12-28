@@ -19,6 +19,7 @@ class WebSocketSecurityTest(TestCase):
     """WebSocket 安全基础测试"""
 
     def setUp(self):
+        """准备签名测试所需的 token、动作与载荷。"""
         self.test_token = "test_node_token_secret_12345"
         self.test_action = "execute:run_shell"
         self.test_payload = {"command": "ls -la"}
@@ -30,6 +31,7 @@ class WebSocketSecurityTest(TestCase):
             verify_token("invalid_token_string", token_type="access")
 
     def test_missing_node_route_fails_fast_offline(self):
+        """节点路由缺失时应快速失败并返回 NODE_OFFLINE。"""
         from src.apps.core.realtime.gateway_client import GatewayGrpcClient, GatewayRpcError
 
         client = GatewayGrpcClient(fallback_addr="")
@@ -125,24 +127,31 @@ class WebSocketSecurityTest(TestCase):
         called = {"value": False}
 
         async def handler(consumer, payload):
+            """记录动作处理器是否被触达。"""
             called["value"] = True
 
         class SignedConsumer(AsyncBaseConsumer):
+            """启用入站签名校验的最小 consumer 实现。"""
+
             actions = {"terminal:input": handler}
             verify_incoming_signatures = True
 
             def __init__(self):
+                """初始化连接作用域与发送缓冲区。"""
                 super().__init__()
                 self.scope = {"client": ("127.0.0.1", 12345), "node_uuid": "node-a"}
                 self.sent = []
 
             async def send(self, text_data=None, bytes_data=None, close=False):
+                """缓存下行消息用于断言。"""
                 self.sent.append(text_data)
 
             async def connect(self):
+                """连接回调占位实现。"""
                 pass
 
             async def disconnect(self, close_code):
+                """断开回调占位实现。"""
                 pass
 
         consumer = SignedConsumer()

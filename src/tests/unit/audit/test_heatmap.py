@@ -1,3 +1,4 @@
+"""审计热力图统计的日期范围与周起始契约测试。"""
 from datetime import timedelta
 
 from django.utils import timezone
@@ -8,7 +9,10 @@ from src.tests.base import BaseTestCase
 
 
 class AuditHeatmapTests(BaseTestCase):
+    """审计热力图聚合结果的形状与落位校验。"""
+
     def test_heatmap_supports_multiple_day_ranges_and_monday_first_rows(self):
+        """热力图应支持多种天数范围，且行以周一为首。"""
         audit = Audit.objects.create(
             user=self.admin_user,
             action="测试操作",
