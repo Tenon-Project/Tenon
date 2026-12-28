@@ -30,6 +30,7 @@ def test_source_archive_gateway_binds_owner_and_rejects_forged_fields(monkeypatc
         """在 values() 被调用时即断言失败，用于探测宿主是否回调插件对象。"""
 
         def values(self):
+            """宿主读取 values() 即视为回调插件对象，立即断言失败。"""
             raise AssertionError('插件回调不应在宿主执行')
     with pytest.raises(ValueError):
         gateway.call('source_archive.create_git', HostileDict(values))
@@ -37,6 +38,7 @@ def test_source_archive_gateway_binds_owner_and_rejects_forged_fields(monkeypatc
         """在 __hash__ 被调用时即断言失败，用于探测宿主是否哈希插件对象。"""
 
         def __hash__(self):
+            """宿主哈希该字符串即视为回调插件对象，立即断言失败。"""
             raise AssertionError('插件回调不应在宿主执行')
     with pytest.raises(ValueError):
         gateway.call('source_archive.create_git', {**values, 'ref': HostileString('main')})

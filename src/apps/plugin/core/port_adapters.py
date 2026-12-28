@@ -103,6 +103,7 @@ class ContainerImageCatalogPortAdapter:
         architecture: str = "",
         limit: int = 100,
     ):
+        """列出已就绪的宿主容器镜像（可按名称与架构过滤）。"""
         from src.apps.container_image.services.catalog import list_ready_container_images
 
         return list_ready_container_images(
@@ -117,9 +118,11 @@ class NodePortAdapter:
 
     @staticmethod
     def _node_base_info(node):
+        """返回节点的 node_baseinfo 关联对象。"""
         return node.node_baseinfo
 
     def list(self, online_only: bool = False):
+        """列出全部节点摘要；``online_only`` 时仅返回在线节点。"""
         from src.apps.node_manager.models import Node
         from src.apps.node_manager.services.online_state import is_node_online
         nodes = Node.objects.select_related('group', 'node_baseinfo').all()
@@ -152,6 +155,7 @@ class NodePortAdapter:
         return result
 
     def get(self, uuid: str):
+        """按 UUID 返回节点详情；节点不存在时返回 ``None``。"""
         from src.apps.node_manager.models import Node
         from src.apps.node_manager.services.online_state import is_node_online
         from src.apps.plugin.ports.node import NodeDetail
@@ -190,6 +194,7 @@ class NodePortAdapter:
             return None
 
         def _num(value: object) -> float:
+            """把遥测值收敛为 float；布尔或非法值归零。"""
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 return 0.0
             return float(value)
@@ -249,19 +254,23 @@ class CommandPortAdapter:
     STREAM_BLOCK_MS = 1000
 
     def execute(self, group_id: str, command: str, timeout: int = 30) -> str:
+        """向节点组派发集群命令执行任务并返回结果。"""
         from src.apps.group.commandExecution.api.execute import create_task_and_dispatch
         result = create_task_and_dispatch(group_id, command, timeout=timeout)
         return result
 
     @staticmethod
     def _handle_cache_key(handle_id: str) -> str:
+        """构造命令句柄状态的缓存键。"""
         return f"sm:command_handle:{handle_id}"
 
     def _load_handle_state(self, handle_id: str) -> dict | None:
+        """读取命令句柄状态；不存在或类型非法时返回 ``None``。"""
         value = cache.get(self._handle_cache_key(handle_id))
         return dict(value) if isinstance(value, dict) else None
 
     def _save_handle_state(self, handle_id: str, **updates) -> dict | None:
+        """合并更新命令句柄状态并刷新 TTL；句柄不存在时返回 ``None``。"""
         state = self._load_handle_state(handle_id)
         if state is None:
             return None
@@ -273,6 +282,7 @@ class CommandPortAdapter:
     def _normalize_actor_context(
         actor_context: CommandActor | dict,
     ) -> CommandActor:
+        """校验执行身份类型；仅接受冻结的 ActorContext / SystemActorContext。"""
         if isinstance(actor_context, (ActorContext, SystemActorContext)):
             return actor_context
         raise ValueError("actor_context 必须是 ActorContext 或 SystemActorContext")
@@ -330,6 +340,14 @@ class CommandPortAdapter:
         plugin_id: str = "",
         plugin_capabilities=None,
     ) -> None:
+        """按调用来源校验节点命令访问权限。
+
+        插件入口以宿主可信 invocation 身份为唯一权威；宿主内部直接调用
+        必须查库并走资源授权服务，绝不盲信自报身份。
+
+        Raises:
+            PermissionError: 身份不可信、用户不存在或无节点权限时抛出。
+        """
         from src.apps.core.authz.resource import default_resource_authz_service
         from src.apps.core.authz.service import AuthorizationDenied
         from src.apps.plugin.core.invocation import trusted_plugin_invocation_identity
@@ -381,6 +399,7 @@ class CommandPortAdapter:
 
     @staticmethod
     def _node_supports_command(node) -> bool:
+        """判断节点是否声明单节点命令能力且 execute_command 安全开关开启。"""
         capabilities = {
             str(item).strip()
             for item in (node.capabilities or ())
@@ -394,6 +413,12 @@ class CommandPortAdapter:
         )
 
     def _check_node_command_support(self, node_uuid: str) -> None:
+        """校验节点存在且启用通用单节点命令能力。
+
+        Raises:
+            ValueError: 节点不存在时抛出。
+            PermissionError: 节点未启用命令能力时抛出。
+        """
         from src.apps.node_manager.models import Node
 
         node = Node.objects.only("capabilities", "safe_flags").filter(uuid=node_uuid).first()
@@ -406,10 +431,12 @@ class CommandPortAdapter:
 
     @staticmethod
     def _shell_digest(shell: str) -> str:
+        """计算 shell 命令的 SHA-256 摘要（审计与句柄防篡改用）。"""
         return hashlib.sha256(shell.encode("utf-8")).hexdigest()
 
     @staticmethod
     def _append_text(existing: str, chunk: str, limit_bytes: int) -> str:
+        """拼接输出文本并按字节上限保留尾部内容。"""
         combined = (existing or "") + (chunk or "")
         encoded = combined.encode("utf-8", errors="replace")
         if len(encoded) <= limit_bytes:
@@ -423,6 +450,21 @@ class CommandPortAdapter:
         shell: str,
         **kwargs,
     ) -> CommandHandle:
+        """在节点上异步执行 shell 命令并返回命令句柄。
+
+        Args:
+            actor_context: 调用方执行身份（用户或后台系统）。
+            node_uuid: 目标节点 UUID。
+            shell: 待执行命令。
+            **kwargs: timeout_seconds / base_path / capture_stdout 等可选项。
+
+        Returns:
+            含 handle_id 的命令句柄。
+
+        Raises:
+            ValueError: 必填参数缺失或取值越界时抛出。
+            PermissionError: 节点访问或命令能力校验失败时抛出。
+        """
         actor = self._normalize_actor_context(actor_context)
         node_uuid = str(node_uuid or "").strip()
         shell = str(shell or "").strip()
@@ -617,10 +659,12 @@ class CommandPortAdapter:
         )
 
     def _stream_key(self, handle_id: str) -> str:
+        """构造命令输出 Redis Stream 的键。"""
         from src.apps.core.realtime.pending_result import STREAM_PREFIX
         return f"{STREAM_PREFIX}{handle_id}"
 
     def _read_stream_batch(self, handle_id: str, last_id: str) -> list[tuple[str, dict]]:
+        """从输出 Stream 读取一批事件；Redis 不可用时返回空列表。"""
         try:
             from src.apps.core.realtime.pending_result import get_redis_client
             client = get_redis_client(write=False)
@@ -649,6 +693,7 @@ class CommandPortAdapter:
 
     @staticmethod
     def _event_to_chunk(handle_id: str, event: dict) -> CommandOutputChunk | None:
+        """把 Stream 事件转换为输出分块；非法或非输出事件返回 ``None``。"""
         if not isinstance(event, dict):
             return None
         event_type = str(event.get("type") or "").strip()
@@ -670,6 +715,7 @@ class CommandPortAdapter:
         return CommandOutputChunk(handle_id=handle_id, stream=stream, seq=seq, bytes=payload)
 
     async def stream_command_output(self, handle_id: str):
+        """异步流式读取命令输出分块，直到完成哨兵或句柄终态。"""
         handle_id = str(handle_id or "").strip()
         if not handle_id:
             return
@@ -801,15 +847,18 @@ COMMAND_HANDLE_TTL = 3600
 
 
 def _command_handle_cache_key(handle_id: str) -> str:
+    """构造命令句柄状态的模块级缓存键。"""
     return f"{COMMAND_HANDLE_PREFIX}{handle_id}"
 
 
 def _load_command_handle_state(handle_id: str) -> dict | None:
+    """读取命令句柄状态；不存在或类型非法时返回 ``None``。"""
     value = cache.get(_command_handle_cache_key(handle_id))
     return dict(value) if isinstance(value, dict) else None
 
 
 def _save_command_handle_state(handle_id: str, **updates) -> dict | None:
+    """合并更新命令句柄状态并刷新 TTL；句柄不存在时返回 ``None``。"""
     state = _load_command_handle_state(handle_id)
     if state is None:
         return None
@@ -819,6 +868,7 @@ def _save_command_handle_state(handle_id: str, **updates) -> dict | None:
 
 
 def _update_command_output_state(handle_id: str, stream: str, payload: bytes, seq: int) -> dict | None:
+    """把一段命令输出追加进句柄状态（按字节上限截断并记录最大序号）。"""
     state = _load_command_handle_state(handle_id)
     if state is None:
         return None
@@ -835,6 +885,7 @@ def _update_command_output_state(handle_id: str, stream: str, payload: bytes, se
 
 
 def publish_command_output_chunk(handle_id: str, *, stream: str, seq: int, payload: bytes | str) -> dict:
+    """发布一段命令输出：更新句柄状态并向待处理结果存储推送事件。"""
     from src.apps.core.realtime.pending_result import pending_result_store
 
     data = payload if isinstance(payload, bytes) else str(payload or "").encode("utf-8", errors="replace")
@@ -858,6 +909,7 @@ def publish_command_completion_sentinel(
     truncated: bool = False,
     error: str = "",
 ) -> dict:
+    """发布命令完成哨兵事件，结束所有等待中的输出流。"""
     from src.apps.core.realtime.pending_result import pending_result_store
 
     event = {
@@ -881,6 +933,7 @@ def update_command_handle_completion(
     truncated: bool = False,
     error: str = "",
 ) -> dict | None:
+    """把命令句柄状态推进到终态（completed / failed）。"""
     state = _load_command_handle_state(str(handle_id))
     if state is None:
         return None
@@ -917,19 +970,23 @@ ARTIFACT_UPLOAD_ALLOWED_RESULT_FIELDS = {
 
 
 def artifact_upload_status_cache_key(request_id: str) -> str:
+    """构造制品上传状态的缓存键。"""
     return f"{ARTIFACT_UPLOAD_STATUS_PREFIX}{request_id}"
 
 
 def artifact_upload_verification_lock_key(request_id: str) -> str:
+    """构造制品校验锁的缓存键（去重重复回包）。"""
     return f"{ARTIFACT_UPLOAD_VERIFICATION_LOCK_PREFIX}{request_id}"
 
 
 def _read_artifact_upload_status(request_id: str) -> dict | None:
+    """读取制品上传状态；不存在或类型非法时返回 ``None``。"""
     value = cache.get(artifact_upload_status_cache_key(request_id))
     return dict(value) if isinstance(value, dict) else None
 
 
 def update_artifact_upload_status(request_id: str, **updates) -> dict | None:
+    """合并更新制品上传状态并刷新 TTL；状态不存在时返回 ``None``。"""
     state = _read_artifact_upload_status(request_id)
     if state is None:
         return None
@@ -939,6 +996,7 @@ def update_artifact_upload_status(request_id: str, **updates) -> dict | None:
 
 
 def _artifact_checksum_is_valid(value: object, algorithm: object) -> bool:
+    """校验摘要值是否为指定算法（sha256/sha512）的合法十六进制串。"""
     normalized_algorithm = str(algorithm or "").strip().lower()
     expected_length = {"sha256": 64, "sha512": 128}.get(normalized_algorithm)
     return (
@@ -1105,6 +1163,7 @@ def verify_artifact_upload_worker(payload: dict[str, object]) -> dict[str, objec
 
 
 def _emit_artifact_audit(state: dict, action_id: str, status: str, error: str = "") -> None:
+    """写入制品上传生命周期的注册审计；失败仅告警不阻断主流程。"""
     try:
         from src.apps.plugin.core.port_adapters import write_registered_audit
 
@@ -1123,6 +1182,7 @@ def _emit_artifact_audit(state: dict, action_id: str, status: str, error: str = 
 
 
 def write_registered_audit(**kwargs) -> None:
+    """写入注册审计动作（插件侧薄转发）；失败仅告警不抛出。"""
     plugin_id = str(kwargs.pop("plugin_id", "") or "")
     payload = dict(kwargs.pop("payload", None) or {})
     if plugin_id:
@@ -1155,6 +1215,11 @@ TELEMETRY_TAG_FIELDS = {
 
 
 def _validate_identifier(value: str, label: str = "标识符") -> str:
+    """校验标识符形状（字母/下划线开头）并返回去空白后的值。
+
+    Raises:
+        ValueError: 标识符非法时抛出。
+    """
     value = str(value or "").strip()
     if not IDENTIFIER_RE.match(value):
         raise ValueError(f"无效的{label}标识符: {value}")
@@ -1174,6 +1239,7 @@ class TelemetryPortAdapter:
         manifest_lookup=None,
         project_access_check=None,
     ):
+        """初始化遥测查询适配器并登记为默认实例。"""
         self._client = client
         self._metric_writer = metric_writer
         self._manifest_lookup = manifest_lookup or (lambda plugin_id: ())
@@ -1182,15 +1248,18 @@ class TelemetryPortAdapter:
 
     @classmethod
     def reset(cls):
+        """清除默认实例（测试与重载场景）。"""
         cls._default = None
 
     @classmethod
     def default(cls) -> "TelemetryPortAdapter":
+        """返回默认遥测适配器；未创建时按 manifest 查询惰性构造。"""
         if cls._default is None:
             cls._default = cls(manifest_lookup=_manifest_telemetry_access)
         return cls._default
 
     def _client_or_default(self):
+        """返回注入的 TDengine 客户端，缺省回落到全局客户端。"""
         if self._client is not None:
             return self._client
         from src.apps.tdengine.client import tdengine_client
@@ -1205,6 +1274,7 @@ class TelemetryPortAdapter:
 
     @staticmethod
     def _normalize_access_specs(specs) -> tuple[TelemetryAccessSpec, ...]:
+        """把 manifest 遥测访问声明转换为不可变 DTO 元组。"""
         normalized = []
         for item in specs or ():
             if isinstance(item, TelemetryAccessSpec):
@@ -1217,6 +1287,11 @@ class TelemetryPortAdapter:
         return tuple(normalized)
 
     def _resolve_access_spec(self, plugin_id: str, super_table: str) -> TelemetryAccessSpec:
+        """确认插件已声明该超级表的遥测访问并返回对应 spec。
+
+        Raises:
+            TelemetryAccessDenied: 插件未声明该超级表时抛出。
+        """
         _validate_identifier(super_table, "super_table")
         for spec in self._normalize_access_specs(self._manifest_lookup(plugin_id)):
             _validate_identifier(spec.super_table, "super_table")
@@ -1245,6 +1320,7 @@ class TelemetryPortAdapter:
 
     @staticmethod
     def _quote_value(value: object) -> str:
+        """把过滤值转换为可安全嵌入 SQL 的字面量。"""
         if isinstance(value, bool):
             return "1" if value else "0"
         if isinstance(value, int) and not isinstance(value, bool):
@@ -1265,6 +1341,7 @@ class TelemetryPortAdapter:
 
     @classmethod
     def _filter_sql(cls, item: TelemetryFilter) -> str:
+        """把单个过滤条件渲染为 TDengine WHERE 子句片段。"""
         field = cls._field_identifier(item.field)
         if item.op == "eq":
             return f"{field} = {cls._quote_value(item.value)}"
@@ -1282,6 +1359,7 @@ class TelemetryPortAdapter:
 
     @staticmethod
     def _find_filter(filters: tuple[TelemetryFilter, ...], field: str) -> TelemetryFilter | None:
+        """按字段名查找过滤条件；未找到返回 ``None``。"""
         for item in filters:
             if item.field == field:
                 return item
@@ -1295,6 +1373,11 @@ class TelemetryPortAdapter:
         spec: TelemetryAccessSpec,
         filters: tuple[TelemetryFilter, ...],
     ) -> tuple[TelemetryFilter, ...]:
+        """按 spec.scope 校验并补全查询过滤条件。
+
+        Raises:
+            TelemetryAccessDenied: scope 不支持、越权查询或身份缺失时抛出。
+        """
         if spec.scope == "all_nodes":
             return filters
         if spec.scope == "own_plugin":
@@ -1320,6 +1403,7 @@ class TelemetryPortAdapter:
 
     @staticmethod
     def _select_expr(aggregation: TelemetryAggregation | None) -> str:
+        """生成 SELECT 表达式；无聚合时返回 ``*``。"""
         if aggregation is None or aggregation.function == "none":
             return "*"
         return f"{aggregation.function.upper()}(*)"
@@ -1351,6 +1435,7 @@ class TelemetryPortAdapter:
 
     @classmethod
     def _row_from_mapping(cls, row: dict, *, from_fallback: bool = False) -> TelemetryRow:
+        """把 TDengine 返回的行映射转换为 TelemetryRow（tag 与值分流）。"""
         ts = cls._timestamp_to_milliseconds(row.get("ts"))
         tags = []
         values = []
@@ -1370,6 +1455,22 @@ class TelemetryPortAdapter:
         time_range: TelemetryTimeRange,
         aggregation: TelemetryAggregation | None = None,
     ) -> tuple[TelemetryRow, ...]:
+        """按插件 manifest 授权查询遥测超级表。
+
+        Args:
+            plugin_id: 发起查询的插件标识。
+            actor_context: 最终用户身份（project_scoped scope 必需）。
+            super_table: 目标超级表。
+            filters: 过滤条件元组。
+            time_range: 查询时间范围。
+            aggregation: 可选聚合（含分桶秒数）。
+
+        Returns:
+            遥测行元组，按时间升序。
+
+        Raises:
+            TelemetryAccessDenied: 插件未声明访问或 scope 校验失败时抛出。
+        """
         spec = self._resolve_access_spec(plugin_id, super_table)
         filters = tuple(filters or ())
         filters = self._apply_scope(
@@ -1539,6 +1640,7 @@ class TelemetryPortAdapter:
 
 
 def _manifest_telemetry_access(plugin_id: str) -> tuple[TelemetryAccessSpec, ...]:
+    """读取插件清单中的遥测访问声明并归一化为 DTO 元组。"""
     try:
         from src.apps.plugin.models import Plugin
         plugin = Plugin.objects.filter(name=plugin_id).first()
@@ -1562,6 +1664,7 @@ def _manifest_telemetry_write(plugin_id: str) -> tuple[TelemetryWriteSpec, ...]:
 
 
 def default_telemetry_port_adapter() -> TelemetryPortAdapter:
+    """返回进程级默认遥测端口适配器。"""
     return TelemetryPortAdapter.default()
 
 
@@ -1649,6 +1752,7 @@ class LocalServicePortAdapter:
         port_allocator: Callable[[], int] | None = None,
         health_probe: Callable[[int, str], bool] | None = None,
     ) -> None:
+        """初始化本地服务端口适配器（注入工厂与探测回调，登记默认实例）。"""
         self._popen_factory = popen_factory or subprocess.Popen
         self._http_client = http_client
         self._port_allocator = port_allocator or self._allocate_port
@@ -2630,6 +2734,7 @@ class SchedulerPortAdapter:
 
     PLUGIN_SCHEDULER_QUEUE = "plugin-scheduler"
     def __init__(self, *, runner=None, task_queue_cls=None, queue_grant_resolver=None):
+        """初始化调度端口适配器（注入 runner / 任务队列 / 专用队列授权解析）。"""
         self._runner = runner or _InProcessSchedulerRunner()
         if task_queue_cls is None:
             from src.apps.workers.task_queue import TaskQueue
@@ -2645,23 +2750,28 @@ class SchedulerPortAdapter:
 
     @classmethod
     def reset(cls):
+        """清除默认实例（测试与重载场景）。"""
         cls._default = None
 
     @classmethod
     def default(cls) -> "SchedulerPortAdapter":
+        """返回进程级默认调度端口适配器。"""
         if cls._default is None:
             cls._default = SchedulerPortAdapter()
         return cls._default
 
     @staticmethod
     def _namespaced_job_id(plugin_id: str, job_id: str) -> str:
+        """构造插件命名空间化的 job ID。"""
         return f"plugin:{plugin_id}:{job_id}"
 
     @staticmethod
     def _idempotency_key(spec: SchedulerJobSpec, tick_ts: int) -> str:
+        """构造单次触发的幂等键（同秒重复触发自动去重）。"""
         return f"sched:{spec.plugin_id}:{spec.job_id}:{tick_ts}"
 
     def _tick(self, spec: SchedulerJobSpec, dedicated: str | None = None) -> None:
+        """把一次调度触发入队到 worker（专用队列时先复核授权）。"""
         tick_ts = int(time.time())
         if dedicated is not None and self._queue_grant_resolver(spec) != dedicated:
             raise PermissionError("Dedicated scheduler queue grant changed")
@@ -2686,6 +2796,7 @@ class SchedulerPortAdapter:
         return self._runner.start()
 
     def stop(self) -> None:
+        """停止内部调度器。"""
         self._runner.stop()
 
     def register_job(self, spec: SchedulerJobSpec, *, replace: bool = False) -> None:
@@ -2716,6 +2827,7 @@ class SchedulerPortAdapter:
             self._job_lanes.pop(namespaced, None)
 
         def tick(spec=spec, dedicated=dedicated):
+            """APScheduler 触发回调：把本次触发入队 worker。"""
             self._tick(spec, dedicated)
 
         try:
@@ -2748,6 +2860,7 @@ class SchedulerPortAdapter:
     def _restore_job(self, spec: SchedulerJobSpec, namespaced: str, dedicated: str | None) -> None:
         """把先前被替换掉的 job 定义重新挂到 runner 上（尽力而为）。"""
         def tick(spec=spec, dedicated=dedicated):
+            """APScheduler 触发回调：把本次触发入队 worker。"""
             self._tick(spec, dedicated)
 
         try:
@@ -2771,6 +2884,11 @@ class SchedulerPortAdapter:
         self._job_lanes[namespaced] = dedicated
 
     def unregister_job(self, plugin_id: str, job_id: str) -> None:
+        """注销指定插件的调度任务；同名 job 属于其他插件时拒绝。
+
+        Raises:
+            PermissionError: job 属于其他插件时抛出。
+        """
         namespaced = self._namespaced_job_id(plugin_id, job_id)
         if namespaced not in self._jobs:
             if any(spec.job_id == job_id for spec in self._jobs.values()):
@@ -2781,7 +2899,7 @@ class SchedulerPortAdapter:
         self._job_lanes.pop(namespaced, None)
 
     def unregister_plugin_jobs(self, plugin_id: str) -> tuple[str, ...]:
-        """Idempotently remove every scheduler job owned by one plugin."""
+        """幂等地移除一个插件名下的全部调度任务。"""
         owner = str(plugin_id or "").strip()
         namespaced_ids = tuple(
             namespaced
@@ -2795,6 +2913,7 @@ class SchedulerPortAdapter:
         return namespaced_ids
 
     def list_jobs(self, plugin_id: str) -> tuple[SchedulerJobSpec, ...]:
+        """列出指定插件已注册的全部调度任务 spec。"""
         return tuple(spec for spec in self._jobs.values() if spec.plugin_id == plugin_id)
 
 
@@ -2820,6 +2939,7 @@ class _InProcessSchedulerRunner:
         lock_ttl: int = 120,
         refresh_interval_seconds: float = 30.0,
     ):
+        """初始化进程内调度 runner（Redis 单实例锁 + APScheduler）。"""
         from apscheduler.schedulers.background import BackgroundScheduler
         from src.apps.scheduler.locks import SchedulerLock
 
@@ -2834,6 +2954,7 @@ class _InProcessSchedulerRunner:
         self._state_lock = threading.RLock()
 
     def _ensure_scheduler(self):
+        """惰性构造 BackgroundScheduler（UTC、合并触发、单实例）。"""
         if self._scheduler is None:
             from apscheduler.schedulers.background import BackgroundScheduler
             self._scheduler = BackgroundScheduler(
@@ -2847,6 +2968,7 @@ class _InProcessSchedulerRunner:
         return self._scheduler
 
     def start(self) -> bool:
+        """获取单实例锁并启动调度器；锁被其他实例持有时跳过。"""
         with self._state_lock:
             if self._started:
                 return True
@@ -2884,6 +3006,7 @@ class _InProcessSchedulerRunner:
         return True
 
     def stop(self) -> None:
+        """停止续期线程与调度器并释放单实例锁。"""
         with self._state_lock:
             self._refresh_stop_event.set()
             refresh_thread = self._refresh_thread
@@ -2901,12 +3024,14 @@ class _InProcessSchedulerRunner:
         self._release_lock()
 
     def _release_lock(self) -> None:
+        """释放已持有的单实例锁（未持有时为空操作）。"""
         if not self._lock_acquired:
             return
         self._lock_acquired = False
         self._lock.release()
 
     def _refresh_lock_loop(self) -> None:
+        """周期性续期单实例锁；续期失败即停止本进程调度生产。"""
         while not self._refresh_stop_event.wait(self._refresh_interval_seconds):
             with self._state_lock:
                 if not self._started:
@@ -2921,6 +3046,7 @@ class _InProcessSchedulerRunner:
             return
 
     def _record_jobs(self) -> None:
+        """把当前 job 及其触发器快照写入分布式锁记录（诊断用）。"""
         from src.apps.scheduler.locks import SchedulerLock
 
         scheduler = self._scheduler
@@ -2928,6 +3054,7 @@ class _InProcessSchedulerRunner:
             self._lock.record_jobs({job.id: str(job.trigger) for job in scheduler.get_jobs()})
 
     def add_interval_job(self, func, job_id, seconds, *, owner="scheduler"):
+        """注册间隔触发的 APScheduler 任务（同 ID 覆盖）。"""
         from apscheduler.triggers.interval import IntervalTrigger
         sched = self._ensure_scheduler()
         sched.add_job(
@@ -2944,6 +3071,7 @@ class _InProcessSchedulerRunner:
             sched.start()
 
     def add_cron_job(self, func, job_id, *, hour="*", minute="0", day_of_week="*", owner="scheduler"):
+        """注册 cron 触发的 APScheduler 任务（同 ID 覆盖）。"""
         from apscheduler.triggers.cron import CronTrigger
         sched = self._ensure_scheduler()
         sched.add_job(
@@ -2960,6 +3088,7 @@ class _InProcessSchedulerRunner:
             sched.start()
 
     def remove_job(self, job_id):
+        """移除指定 job；返回是否确实存在过。"""
         existed = self._jobs.pop(job_id, None) is not None
         if self._scheduler is not None:
             from apscheduler.jobstores.base import JobLookupError
@@ -2972,13 +3101,17 @@ class _InProcessSchedulerRunner:
 
 
 def default_scheduler_port_adapter() -> SchedulerPortAdapter:
+    """返回进程级默认调度端口适配器。"""
     return SchedulerPortAdapter.default()
 
 
 class PerProcessGpuPortAdapter:
+    """按进程 GPU 采样端口实现：节点级开关、参数配置与审计。"""
+
     CONFIG_TTL_SECONDS = 7 * 24 * 3600
 
     def __init__(self, *, process_rpc=None, audit_publisher=None, cache_backend=None):
+        """初始化按进程 GPU 采样端口适配器（注入 RPC / 审计 / 缓存）。"""
         self._process_rpc = process_rpc or default_process_rpc
         self._audit_publisher = audit_publisher
         self._cache = cache_backend or cache
@@ -2998,10 +3131,12 @@ class PerProcessGpuPortAdapter:
 
     @staticmethod
     def _config_key(node_uuid: str) -> str:
+        """构造节点级采样配置的缓存键。"""
         return f"per_process_gpu:config:{node_uuid}"
 
     @staticmethod
     def _payload_from_config(config: PerProcessGpuConfig) -> dict:
+        """把冻结配置对象转换为可缓存的普通字典。"""
         return {
             "enabled": config.enabled,
             "sample_interval_seconds": config.sample_interval_seconds,
@@ -3012,9 +3147,11 @@ class PerProcessGpuPortAdapter:
         }
 
     def _save_config(self, node_uuid: str, config: PerProcessGpuConfig) -> None:
+        """把采样配置写入缓存（带 TTL）。"""
         self._cache.set(self._config_key(node_uuid), self._payload_from_config(config), timeout=self.CONFIG_TTL_SECONDS)
 
     def _dispatch(self, actor_context: ActorContext, node_uuid: str, mode: str, config: PerProcessGpuConfig) -> None:
+        """把采样配置变更下发到节点。"""
         self._process_rpc.configure_per_proc_gpu(
             node_uuid,
             mode=mode,
@@ -3026,6 +3163,7 @@ class PerProcessGpuPortAdapter:
         )
 
     def _audit(self, user_id: int | None, action: str, node_uuid: str) -> None:
+        """写入采样开关审计（优先注入的审计发布器）。"""
         if self._audit_publisher is not None:
             self._audit_publisher.write_audit(user_id, action, "per_process_gpu", f"node_uuid={node_uuid}")
             return
@@ -3039,6 +3177,7 @@ class PerProcessGpuPortAdapter:
         owner_plugin_id: str = "",
         **kwargs,
     ) -> None:
+        """启用节点按进程 GPU 采样并写配置、下发、审计。"""
         if not isinstance(spec, PerProcessGpuEnableSpec):
             spec = PerProcessGpuEnableSpec(
                 node_uuid=str(spec or ""),
@@ -3108,6 +3247,7 @@ class PerProcessGpuPortAdapter:
         *,
         owner_plugin_id: str = "",
     ) -> None:
+        """更新节点采样配置（重建冻结对象以保证范围约束生效）。"""
         node_uuid = str(node_uuid or "").strip()
         # 即便入参已是配置实例也重建一次：冻结 dataclass 可被 object.__setattr__
         # 绕过校验，重建才能保证范围约束生效。
@@ -3156,6 +3296,7 @@ class PerProcessGpuPortAdapter:
         return self._cached_config(node_uuid)
 
     def get_config(self, actor_context: ActorContext, node_uuid: str) -> PerProcessGpuConfig | None:
+        """读取节点采样配置（与 ``get_node_config`` 等价的兼容入口）。"""
         return self.get_node_config(actor_context, node_uuid)
 
 
@@ -3199,6 +3340,7 @@ _GUARDED_ARTIFACT_NODE_FAILURE_CODES = {
 
 
 def _guarded_artifact_node_failure(res, plugin_id, action, request_id):
+    """把节点守卫制品失败响应映射为固定错误码（不透传原始文本）。"""
     if (type(res) is dict and res.get("ok") is False and res.get("plugin_id") == plugin_id
             and res.get("action") == action and res.get("request_id") == request_id):
         detail = res.get("error")
@@ -3208,14 +3350,22 @@ def _guarded_artifact_node_failure(res, plugin_id, action, request_id):
 
 
 class HostOpsPortAdapter:
+    """宿主节点操作端口实现：文件 / Docker / 插件 action 派发与结果缓存。"""
+
     OPERATION_CACHE_INDEX_PREFIX = "plugin_node_operation"
     OPERATION_CACHE_TTL_SECONDS = 120
 
     def __init__(self, plugin_id: str):
+        """绑定插件标识（action 派发命名空间校验用）。"""
         self.plugin_id = str(plugin_id or "").strip()
 
     @staticmethod
     def _validate_remote_file_path(path: str) -> str:
+        """校验远端文件路径：绝对、规范化且含文件名。
+
+        Raises:
+            ValueError: 路径不满足安全要求时抛出。
+        """
         path = str(path or "").strip()
         if not path.startswith("/"):
             raise ValueError("remote path 必须是绝对路径")
@@ -3227,6 +3377,7 @@ class HostOpsPortAdapter:
         return path
 
     def dispatch_node_file_action(self, actor_context, node_uuid: str, operation: str, payload: dict) -> dict:
+        """派发节点文件操作并缓存响应，返回 request_id 与状态。"""
         request_id = str(uuid.uuid4())
         request_user_id = int((actor_context or {}).get("user_id") or 0) if isinstance(actor_context, dict) else actor_context.user_id
         response_cache_key = f"node_file_action:{node_uuid}:{request_id}"
@@ -3242,6 +3393,7 @@ class HostOpsPortAdapter:
         return {"request_id": request_id, "status": status, "result": result}
 
     def dispatch_docker_action(self, actor_context, node_uuid: str, resource: str, operation: str, payload: dict) -> dict:
+        """派发节点 Docker 资源操作并缓存响应。"""
         request_id = str(uuid.uuid4())
         resource = str(resource or "").strip()
         operation = str(operation or "").strip()
@@ -3266,6 +3418,15 @@ class HostOpsPortAdapter:
         }
 
     def dispatch_node_action(self, actor_context, node_uuid: str, action: str, payload: dict) -> dict:
+        """派发插件自身命名空间的节点 action。
+
+        仅允许 ``plugin:<本插件>:`` 前缀且已声明 Panel 下发方向的 action；
+        受保护输入与输出信封键只能由宿主注入。
+
+        Raises:
+            ValueError: action 为空时抛出。
+            PermissionError: 命名空间、声明或签名校验失败时抛出。
+        """
         action = str(action or "").strip()
         if not action:
             raise ValueError("action 必填")
@@ -3389,10 +3550,12 @@ class HostOpsPortAdapter:
 
     @classmethod
     def _operation_cache_index_key(cls, request_id: str) -> str:
+        """构造 request_id 到响应缓存键的索引键。"""
         return f"{cls.OPERATION_CACHE_INDEX_PREFIX}:{request_id}"
 
     @classmethod
     def _index_operation_cache_key(cls, request_id: str, response_cache_key: str) -> None:
+        """登记 request_id 索引（短 TTL，供结果轮询反查）。"""
         request_id = str(request_id or "").strip()
         response_cache_key = str(response_cache_key or "").strip()
         if not request_id or not response_cache_key:
@@ -3404,6 +3567,11 @@ class HostOpsPortAdapter:
         )
 
     def get_node_operation_result(self, actor_context, request_id: str) -> dict:
+        """读取节点操作结果：优先缓存索引，缺失时回退命令输出流。
+
+        Raises:
+            ValueError: request_id 为空时抛出。
+        """
         request_id = str(request_id or "").strip()
         if not request_id:
             raise ValueError("request_id 必填")
@@ -3470,6 +3638,7 @@ class HostOpsPortAdapter:
         file_hash: str,
         receive_directory: str,
     ) -> dict:
+        """创建集群文件分发任务（事务内建任务 / 进度 / 文件清单）。"""
         from django.db import transaction
 
         from src.apps.group.file_send.models import File_DistributionTask, FileDistribution_FileList
@@ -3541,6 +3710,7 @@ class HostOpsPortAdapter:
         }
 
     def create_file_distribution(self, actor_context, group_id: int, object_name: str, remote_path: str) -> dict:
+        """按 S3 object 创建集群文件分发任务（含 hash 对象复制）。"""
         from src.util import s3Utils as s3_utils
 
         remote_path = self._validate_remote_file_path(remote_path)
@@ -3563,6 +3733,13 @@ class HostOpsPortAdapter:
         )
 
     def distribute_artifact(self, actor_context, artifact: dict, remote_path: str, *, node_uuid: str = "", group_id: int | None = None) -> dict:
+        """把插件制品分发到单节点或整个集群（命名空间与摘要校验）。
+
+        Raises:
+            ValueError: 目标二选一缺失或摘要不匹配时抛出。
+            PermissionError: object_key 不属于声明插件命名空间时抛出。
+            FileNotFoundError: 源 object 不存在时抛出。
+        """
         from src.util import s3Utils as s3_utils
 
         remote_path = self._validate_remote_file_path(remote_path)
@@ -3626,6 +3803,8 @@ class HostOpsPortAdapter:
 
 
 class ArtifactUploadPortAdapter:
+    """制品上传端口实现：预签名直传 + Worker 独立校验。"""
+
     def __init__(
         self,
         *,
@@ -3634,12 +3813,14 @@ class ArtifactUploadPortAdapter:
         file_rpc=None,
         clock=None,
     ):
+        """初始化制品上传适配器（注入存储工厂与节点访问校验）。"""
         self._storage_adapter_factory = storage_adapter_factory
         self._node_access_check = node_access_check
         self._file_rpc = file_rpc or default_file_rpc
         self._clock = clock or (lambda: int(time.time()))
 
     def request_upload(self, actor_context, request) -> ArtifactUploadHandle:
+        """签发预签名 PUT 并把节点直传请求入队，返回上传句柄。"""
         self._node_access_check(actor_context, request.node_uuid)
         storage = self._storage_adapter_factory(request.plugin_id)
         namespace_key = request.namespace_key.strip().lstrip("/")
@@ -3691,6 +3872,12 @@ class ArtifactUploadPortAdapter:
         )
 
     def get_status(self, plugin_id: str, requesting_user_id: int, request_id: str) -> Optional[ArtifactUploadResult]:
+        """查询上传状态；校验请求归属插件与发起人。
+
+        Raises:
+            ValueError: 发起人 ID 非正整数时抛出。
+            PermissionError: 上传不属于该插件或无权查看时抛出。
+        """
         if not isinstance(requesting_user_id, int) or requesting_user_id <= 0:
             raise ValueError("requesting_user_id 必须是正整数")
         state = _read_artifact_upload_status(request_id)
@@ -3720,14 +3907,17 @@ class _SdkClientFacade:
     """
 
     def __init__(self, client_factory, bucket: str | None = None):
+        """记录 SDK 客户端工厂与可选 bucket。"""
         self._client_factory = client_factory
         self._bucket = bucket
 
     @property
     def _client(self):
+        """按需构造底层 minio SDK 客户端。"""
         return self._client_factory()
 
     def _bucket_name(self) -> str:
+        """返回注入的 bucket（拒绝守卫 bucket），缺省取全局配置。"""
         from src.util.s3Utils import assert_not_guarded_bucket, get_s3_bucket
         if self._bucket:
             return assert_not_guarded_bucket(self._bucket)
@@ -3742,6 +3932,7 @@ class _SdkClientFacade:
         )
 
     def get_presigned_url(self, object_name: str, expires: int = 3600) -> str | None:
+        """为注入的远端 SDK 签发下载 URL。"""
         from datetime import timedelta
 
         return self._client.presigned_get_object(
@@ -3749,6 +3940,7 @@ class _SdkClientFacade:
         )
 
     def get_s3_object_info(self, object_name: str):
+        """stat 对象并适配为门面 SimpleNamespace；失败返回 ``None``。"""
         try:
             stat = self._client.stat_object(self._bucket_name(), object_name)
         except Exception:
@@ -3764,6 +3956,7 @@ class _SdkClientFacade:
         )
 
     def list_s3_objects(self, prefix: str, *, recursive: bool = False, max_objects: int = 1000):
+        """列举对象并适配为门面条目字典列表（限量截断）。"""
         entries = []
         for item in self._client.list_objects(self._bucket_name(), prefix=prefix, recursive=recursive):
             entries.append({
@@ -3777,10 +3970,12 @@ class _SdkClientFacade:
         return entries
 
     def open_s3_read_stream(self, object_name: str, length: int = 0):
+        """打开对象读流并包装为响应守卫。"""
         response = self._client.get_object(self._bucket_name(), object_name)
         return _SdkResponseGuard(response)
 
     def upload_bytes_to_s3(self, data: bytes, object_name: str, content_type: str = "application/octet-stream") -> bool:
+        """上传字节串到对象存储。"""
         import io
 
         self._client.put_object(
@@ -3789,10 +3984,12 @@ class _SdkClientFacade:
         return True
 
     def delete_file_from_s3(self, object_name: str) -> bool:
+        """删除指定对象。"""
         self._client.remove_object(self._bucket_name(), object_name)
         return True
 
     def compose_s3_object(self, object_name: str, source_objects: list[str], *, content_type: str = "application/octet-stream") -> bool:
+        """把多个源对象合并为单个目标对象。"""
         # SDK compose 接受源对象名序列（minio.commonconfig.ComposeSource 的
         # 兼容形态亦为带 object_name 的命名空间），此处传裸对象名。
         self._client.compose_object(
@@ -3810,10 +4007,12 @@ class _SdkResponseGuard:
     """
 
     def __init__(self, response):
+        """包装 SDK 响应句柄并初始化流迭代器。"""
         self._response = response
         self._stream_iter = None
 
     def read(self, size: int = -1) -> bytes:
+        """读取响应内容；原生 read 缺失时退化为流迭代单块。"""
         try:
             reader = self._response.read
         except AttributeError:
@@ -3827,12 +4026,15 @@ class _SdkResponseGuard:
         return b""
 
     def stream(self, chunk_size: int):
+        """按块迭代响应内容。"""
         return self._response.stream(chunk_size)
 
     def __enter__(self):
+        """进入上下文时返回自身。"""
         return self
 
     def __exit__(self, *exc_info):
+        """退出时释放连接并清理迭代器（异常不吞）。"""
         self._stream_iter = None
         try:
             self._response.close()
@@ -3843,7 +4045,7 @@ class _SdkResponseGuard:
 
 
 class StoragePortAdapter:
-    """StoragePort 实现"""
+    """StoragePort 实现：插件数据目录文件操作与对象存储访问。"""
 
     MAX_PRESIGN_EXPIRES_SECONDS = 7 * 24 * 3600
     def __init__(
@@ -3858,6 +4060,7 @@ class StoragePortAdapter:
         clock=None,
         s3_facade=None,
     ):
+        """初始化存储适配器：绑定插件、校验数据目录并注入可选项。"""
         self._plugin_id = self._clean_plugin_id(plugin_id)
         resolved_dir = str(plugin_dir or '').strip()
         if not resolved_dir:
@@ -3894,6 +4097,7 @@ class StoragePortAdapter:
         return s3Utils
 
     def _resolve(self, path: str) -> str:
+        """把插件相对路径解析为数据目录内的绝对路径（拒绝越界）。"""
         from src.apps.plugin.core.file_paths import check_data_dir, child_path
         try:
             return str(child_path(check_data_dir(self._plugin_id), path))
@@ -3901,36 +4105,43 @@ class StoragePortAdapter:
             raise ValueError(f"路径越界: {path}") from exc
 
     def open_data_file(self, path: str, mode: str = 'r') -> IO:
+        """以指定模式打开插件数据文件（写模式自动建目录）。"""
         target = self._resolve(path)
         if any(flag in mode for flag in "wax"):
             os.makedirs(self._data_dir, mode=0o700, exist_ok=True)
         return open(target, mode)
 
     def list_data_dir(self, path: str = '.') -> List[str]:
+        """列出插件数据目录内容；目录不存在返回空列表。"""
         target = self._resolve(path)
         if not os.path.isdir(target):
             return []
         return os.listdir(target)
 
     def data_path(self, *parts: str) -> str:
+        """拼接路径段并解析为数据目录内绝对路径。"""
         return self._resolve("/".join(parts))
 
     def ensure_data_dir(self, path: str = '.') -> str:
+        """确保目录存在（含数据根，0o700）并返回绝对路径。"""
         target = self._resolve(path)
         os.makedirs(self._data_dir, mode=0o700, exist_ok=True)
         os.makedirs(target, exist_ok=True)
         return target
 
     def ensure_dir(self, path: str = '.') -> str:
+        """``ensure_data_dir`` 的兼容别名。"""
         return self.ensure_data_dir(path)
 
     def _bucket_name(self) -> str:
+        """返回注入的 bucket（拒绝守卫 bucket），缺省取全局配置。"""
         from src.util.s3Utils import assert_not_guarded_bucket, get_s3_bucket
         if self._bucket:
             return assert_not_guarded_bucket(self._bucket)
         return get_s3_bucket()
 
     def _client(self):
+        """返回缓存的 S3 客户端（注入工厂优先，缓存键变化时重建）。"""
         if self._s3_client_factory is not None:
             return self._s3_client_factory()
         from src.util.s3Utils import get_s3_client
@@ -3941,6 +4152,7 @@ class StoragePortAdapter:
         return self._client_cache
 
     def _presign_client(self):
+        """返回预签名专用 S3 客户端（缓存键变化时重建）。"""
         if self._presign_client_factory is not None:
             return self._presign_client_factory()
         from src.util.s3Utils import get_s3_presign_client
@@ -3952,11 +4164,13 @@ class StoragePortAdapter:
 
     @staticmethod
     def _storage_client_key():
+        """构造 S3 客户端缓存键（进程 + 连接配置指纹）。"""
         config = settings.S3
         return (os.getpid(), config['ENDPOINT'], config['ACCESS_KEY'], config['SECRET_KEY'],
             config['SECURE'], config.get('PUBLIC_ENDPOINT'), config.get('PUBLIC_SECURE'), config.get('BUCKET'))
 
     def _quota(self) -> StorageQuotaConfig:
+        """返回注入的配额配置，缺省使用宿主默认配额。"""
         if self._quota_config is not None:
             return self._quota_config
         return StorageQuotaConfig(
@@ -3968,11 +4182,17 @@ class StoragePortAdapter:
 
     @staticmethod
     def _clean_plugin_id(plugin_id: str) -> str:
+        """校验插件 ID 形状（借助数据目录解析）并原样返回。"""
         from src.apps.plugin.core.file_paths import plugin_data_dir
         plugin_data_dir(plugin_id)
         return plugin_id
 
     def _assert_plugin_scope(self, plugin_id: str) -> str:
+        """校验调用插件与本适配器命名空间一致。
+
+        Raises:
+            PermissionError: 插件不匹配时抛出。
+        """
         caller_plugin_id = self._clean_plugin_id(plugin_id)
         if caller_plugin_id != self._plugin_id:
             raise PermissionError(f"调用插件 {caller_plugin_id} 与当前存储命名空间 {self._plugin_id} 不匹配")
@@ -3980,6 +4200,12 @@ class StoragePortAdapter:
 
     @classmethod
     def _normalize_object_key(cls, plugin_id: str, key: str) -> str:
+        """把对象 key 归一化到插件命名空间并拒绝回溯片段。
+
+        Raises:
+            ValueError: key 为空或含非法路径片段时抛出。
+            PermissionError: 绝对路径或跨命名空间时抛出。
+        """
         plugin_id = cls._clean_plugin_id(plugin_id)
         key = str(key or "").strip()
         namespace = build_plugin_namespace(plugin_id)
@@ -4004,6 +4230,7 @@ class StoragePortAdapter:
 
     @classmethod
     def _normalize_object_prefix(cls, plugin_id: str, prefix: str) -> str:
+        """把前缀归一化为插件命名空间下的规范前缀（含结尾斜杠）。"""
         cleaned = str(prefix or "").strip().lstrip("/")
         if not cleaned:
             raise ValueError("object prefix 不能为空")
@@ -4013,6 +4240,7 @@ class StoragePortAdapter:
 
     @staticmethod
     def _last_modified_epoch(value) -> int:
+        """把 last_modified 统一为 epoch 秒；空值返回 0。"""
         if value is None:
             return 0
         if isinstance(value, (int, float)):
@@ -4021,6 +4249,7 @@ class StoragePortAdapter:
 
     @classmethod
     def _metadata_from_stat(cls, key: str, stat) -> ObjectMetadata:
+        """从原生 stat 结果构造对象元数据 DTO。"""
         return ObjectMetadata(
             key=key,
             size_bytes=int(stat.size or 0),
@@ -4045,6 +4274,12 @@ class StoragePortAdapter:
         )
 
     def _validate_write_constraints(self, *, content_type: str, max_size_bytes: int) -> tuple[str, int]:
+        """校验写入约束：大小上限与 content_type 白名单（支持通配）。
+
+        Raises:
+            ValueError: max_size_bytes / content_type 非法时抛出。
+            PermissionError: 超出单对象大小或类型不在白名单时抛出。
+        """
         quota = self._quota()
         try:
             max_size = int(max_size_bytes)
@@ -4066,6 +4301,7 @@ class StoragePortAdapter:
         return normalized_content_type, max_size
 
     def _validate_expires_seconds(self, expires_seconds: int) -> int:
+        """校验预签名有效期（正整数且不超过 7 天）。"""
         try:
             expires = int(expires_seconds)
         except (TypeError, ValueError) as exc:
@@ -4077,6 +4313,7 @@ class StoragePortAdapter:
         return expires
 
     def _namespace_usage_bytes(self, plugin_id: str) -> int:
+        """统计插件命名空间下全部对象的字节总量。"""
         prefix = build_plugin_namespace(self._clean_plugin_id(plugin_id))
         total = 0
         s3Utils = self._s3()
@@ -4107,6 +4344,7 @@ class StoragePortAdapter:
         content_type: str,
         max_size_bytes: int,
     ) -> PresignedPutResult:
+        """签发单个对象的预签名上传 URL（含配额与约束校验）。"""
         plugin_id = self._assert_plugin_scope(plugin_id)
         content_type, max_size_bytes = self._validate_write_constraints(
             content_type=content_type,
@@ -4119,6 +4357,7 @@ class StoragePortAdapter:
         return self._presigned_put_result(object_key, expires_seconds, content_type, max_size_bytes)
 
     def presigned_put_urls(self, plugin_id: str, specifications: tuple[PresignedPutSpec, ...], *, expires_seconds: int) -> tuple[PresignedPutResult, ...]:
+        """批量签发预签名上传 URL（1-128 个，路径不可重复）。"""
         plugin_id = self._assert_plugin_scope(plugin_id)
         if type(specifications) is not tuple or not 1 <= len(specifications) <= 128:
             raise ValueError('批量上传对象数量必须在 1 到 128 之间')
@@ -4170,6 +4409,7 @@ class StoragePortAdapter:
         max_size_bytes: int = 1,
         actions: tuple[str, ...] = (),
     ) -> TemporaryCredentialsResult:
+        """签发限定插件前缀的 STS 临时凭据（最小动作集）。"""
         plugin_id = self._assert_plugin_scope(plugin_id)
         content_type, max_size_bytes = self._validate_write_constraints(
             content_type=content_type,
@@ -4248,6 +4488,7 @@ class StoragePortAdapter:
         )
 
     def presigned_get_url(self, plugin_id: str, key: str, *, expires_seconds: int = 600) -> str:
+        """签发对象下载预签名 URL。"""
         plugin_id = self._assert_plugin_scope(plugin_id)
         expires_seconds = self._validate_expires_seconds(expires_seconds)
         object_key = self._normalize_object_key(plugin_id, key)
@@ -4256,6 +4497,7 @@ class StoragePortAdapter:
         return s3Utils.get_presigned_url(object_key, expires=expires_seconds)
 
     def head_object(self, plugin_id: str, key: str) -> ObjectMetadata | None:
+        """读取对象元数据；对象不存在返回 ``None``。"""
         plugin_id = self._assert_plugin_scope(plugin_id)
         object_key = self._normalize_object_key(plugin_id, key)
         s3Utils = self._s3()
@@ -4266,6 +4508,7 @@ class StoragePortAdapter:
         return self._metadata_from_info(object_key, info)
 
     def list_objects(self, plugin_id: str, prefix: str = "") -> tuple[ObjectMetadata, ...]:
+        """列举插件命名空间（可加前缀）下的对象元数据。"""
         plugin_id = self._assert_plugin_scope(plugin_id)
         prefix = str(prefix or "").strip()
         object_prefix = build_plugin_namespace(self._clean_plugin_id(plugin_id))
@@ -4297,6 +4540,12 @@ class StoragePortAdapter:
         *,
         max_bytes: int | None = None,
     ) -> bytes:
+        """读取对象内容（受读取上限与单对象配额约束）。
+
+        Raises:
+            ValueError: max_bytes 非法时抛出。
+            PermissionError: 读取上限或对象大小越界时抛出。
+        """
         plugin_id = self._assert_plugin_scope(plugin_id)
         object_key = self._normalize_object_key(plugin_id, key)
         quota_limit = self._quota().max_object_bytes
@@ -4466,6 +4715,19 @@ class StoragePortAdapter:
         return meta
 
     def sha256_object(self, plugin_id: str, key: str) -> str:
+        """流式计算对象内容的 SHA-256 摘要。
+
+        Args:
+            plugin_id: 插件归属。
+            key: 对象键（未归一化）。
+
+        Returns:
+            对象内容的十六进制 SHA-256 摘要。
+
+        Raises:
+            ValueError: 参数非法。
+            PermissionError: 对象大小超出插件单对象读取限制。
+        """
         plugin_id = self._assert_plugin_scope(plugin_id)
         object_key = self._normalize_object_key(plugin_id, key)
         limit = self._quota().max_object_bytes
@@ -4484,6 +4746,16 @@ class StoragePortAdapter:
             return digest.hexdigest()
 
     def delete_object(self, plugin_id: str, key: str) -> None:
+        """删除插件命名空间下的单个对象。
+
+        Args:
+            plugin_id: 插件归属。
+            key: 对象键（未归一化）。
+
+        Raises:
+            ValueError: 参数非法。
+            RuntimeError: 删除失败。
+        """
         plugin_id = self._assert_plugin_scope(plugin_id)
         object_key = self._normalize_object_key(plugin_id, key)
         s3Utils = self._s3()
@@ -4499,6 +4771,20 @@ class StoragePortAdapter:
         *,
         content_type: str,
     ) -> ObjectMetadata:
+        """校验源对象存在且大小匹配后，按序合成目标对象。
+
+        Args:
+            plugin_id: 插件归属。
+            target_key: 目标对象键（未归一化）。
+            sources: 源对象规格（键与声明大小）。
+            content_type: 目标对象 MIME 类型。
+
+        Returns:
+            ObjectMetadata: 合成后的目标对象元数据。
+
+        Raises:
+            ValueError: 参数非法、源对象缺失或大小不符、源列表为空或合成失败。
+        """
         plugin_id = self._assert_plugin_scope(plugin_id)
         content_type = self._validate_write_constraints(content_type=content_type, max_size_bytes=1)[0]
         object_key = self._normalize_object_key(plugin_id, target_key)
@@ -4526,12 +4812,14 @@ class StoragePortAdapter:
 
 
 class SettingsPortAdapter:
-    """SettingsPort 实现"""
+    """SettingsPort 实现：读写 ``plugin.<id>.<key>`` 命名空间下的设置项。"""
 
     def __init__(self, plugin_id: str):
+        """记录插件归属，后续所有设置键都限定在该命名空间内。"""
         self._plugin_id = plugin_id
 
     def get(self, key: str, default: Any = None) -> Any:
+        """读取插件设置项；不存在时返回 ``default``。"""
         from src.apps.setting.models import Settings
         full_key = f"plugin.{self._plugin_id}.{key}"
         try:
@@ -4541,6 +4829,7 @@ class SettingsPortAdapter:
             return default
 
     def set(self, key: str, value: Any) -> None:
+        """写入插件设置项（值统一转为字符串存储）。"""
         from src.apps.setting.models import Settings
         from django.utils import timezone
         full_key = f"plugin.{self._plugin_id}.{key}"
@@ -4550,6 +4839,7 @@ class SettingsPortAdapter:
         )
 
     def initialize_if_empty(self, key: str, value: Any) -> Any:
+        """设置项不存在时以默认值初始化；已存在则返回当前值。"""
         from src.apps.plugin.core.definitions import initialize_plugin_setting_if_empty
 
         return initialize_plugin_setting_if_empty(
@@ -4561,12 +4851,14 @@ class SettingsPortAdapter:
 
 
 class AuditPortAdapter:
-    """AuditPort 实现"""
+    """AuditPort 实现：插件系统日志与声明式审计动作的统一写入入口。"""
 
     def __init__(self, plugin_id: str):
+        """记录插件归属，作为审计记录的动作前缀。"""
         self._plugin_id = plugin_id
 
     def log(self, event_type: str, message: str, data: dict = None) -> None:
+        """写入一条插件系统日志（事件类型与消息组合为展示文案）。"""
         from src.apps.core.audit.publisher import default_audit_publisher
         default_audit_publisher.write_system_log(1, f"插件[{self._plugin_id}]", f"[{event_type}] {message}")
 
@@ -4594,14 +4886,16 @@ class AuditPortAdapter:
 
 
 class AuthPortAdapter:
-    """AuthPort 实现"""
+    """AuthPort 实现：为插件签发宿主用户 JWT 并代理双因素状态与校验。"""
 
     @staticmethod
     def _user(user_id: int):
+        """按主键查询用户，不存在返回 ``None``。"""
         from src.apps.user_manager.models import User
         return User.objects.filter(id=int(user_id)).first()
 
     def issue_user_token(self, user_id: int, extra_claims: dict = None) -> str:
+        """为宿主用户签发访问令牌；用户不存在时抛出 ``ValueError``。"""
         from src.util.jwtUtils import generate_access_token
         from src.apps.user_manager.models import User
         try:
@@ -4611,6 +4905,7 @@ class AuthPortAdapter:
             raise ValueError(f"用户 {user_id} 不存在")
 
     def issue_tokens(self, user_id: int, username: str = "") -> dict:
+        """同时签发访问与刷新令牌；用户不存在时抛出 ``ValueError``。"""
         from src.util.jwtUtils import generate_access_token, generate_refresh_token
 
         user = self._user(user_id)
@@ -4623,12 +4918,14 @@ class AuthPortAdapter:
         }
 
     def has_two_factor(self, user_id: int) -> bool:
+        """判断用户是否已绑定任意双因素方式。"""
         from src.apps.auth.services.two_factor import user_has_two_factor
 
         user = self._user(user_id)
         return bool(user and user_has_two_factor(user))
 
     def two_factor_state(self, user_id: int, purpose: str = "operation") -> dict:
+        """返回用户双因素绑定状态；用户不存在时返回全空状态。"""
         from src.apps.auth.services.two_factor import get_two_factor_state
 
         user = self._user(user_id)
@@ -4643,6 +4940,7 @@ class AuthPortAdapter:
         return get_two_factor_state(user, purpose=purpose)
 
     def verify_two_factor(self, user_id: int, code: str, purpose: str = "operation", method: str = "") -> bool:
+        """校验用户双因素码；用户不存在或校验失败返回 ``False``。"""
         from src.apps.auth.services.two_factor import verify_two_factor
 
         user = self._user(user_id)
@@ -4708,14 +5006,28 @@ def _strip_authorization(kwargs: dict) -> dict:
 
 
 class NetworkPortAdapter:
-    """NetworkPort 实现（带 SSRF 防护）"""
+    """NetworkPort 实现（带 SSRF 防护）：插件出口 HTTP 请求的统一通道。"""
 
     def __init__(self, egress_definition=None, setting_reader=None, *, host_tls_policy=None):
+        """记录出口定义、设置读取器与可选的托管构建 TLS 策略。"""
         self._egress_definition = egress_definition
         self._setting_reader = setting_reader
         self._host_tls_policy = host_tls_policy
 
     def request(self, method: str, url: str = '', **kwargs):
+        """按出口策略执行一次 HTTP 请求，手动跟随重定向并逐跳校验。
+
+        Args:
+            method: HTTP 方法（自动大写）。
+            url: 目标地址；与 ``path`` 二选一，由出口定义拼接基址。
+            **kwargs: 仅允许白名单参数（headers/params/json/data/files/stream）。
+
+        Returns:
+            HttpResponse: 状态码、响应头与正文。
+
+        Raises:
+            PermissionError: 出口策略不允许的目标、非法参数、禁止重定向或超限。
+        """
         import requests
         from urllib.parse import urlsplit
         from src.apps.plugin.ports.network import HttpResponse
@@ -4799,19 +5111,27 @@ class NetworkPortAdapter:
         raise PermissionError('网络请求重定向次数超过插件出口限制')
 
     def get(self, url: str, **kwargs):
+        """发送 GET 请求。"""
         return self.request('GET', url, **kwargs)
 
     def post(self, url: str, **kwargs):
+        """发送 POST 请求。"""
         return self.request('POST', url, **kwargs)
 
 
 class WebhookPortAdapter:
-    """System-owned outbound webhook delivery with SSRF protection."""
+    """WebhookPort 实现：系统托管的插件 Webhook 投递（仅 HTTPS、拒绝私网）。"""
 
     def __init__(self, *, http_client=None):
+        """记录可选的 HTTP 客户端；缺省时直接使用 ``requests``。"""
         self._http_client = http_client
 
     def validate_url(self, url: str) -> str:
+        """校验 Webhook 目标 URL 仅指向公网 HTTPS 地址并返回规范形式。
+
+        Raises:
+            PermissionError: 协议、主机或私网限制不满足。
+        """
         from urllib.parse import urlparse
 
         from src.apps.plugin.core.network_policy import (
@@ -4834,6 +5154,14 @@ class WebhookPortAdapter:
         return validated
 
     def deliver(self, request):
+        """投递一次 Webhook 请求，异常归一化为失败的投递结果。
+
+        Args:
+            request: WebhookDeliveryRequest 或其等价字典。
+
+        Returns:
+            WebhookDeliveryResult: 成功与否、状态码、响应摘要与错误信息。
+        """
         import json
         import requests
         from src.apps.plugin.core.network_policy import (
@@ -4888,7 +5216,10 @@ class WebhookPortAdapter:
 
 
 class _NotificationPortRateLimitError(PermissionError):
+    """插件通知调用超过速率限制；附带首次上报标志与审计占位对象。"""
+
     def __init__(self, message: str, *, audit_event: bool, audit_claim=None):
+        """记录限速消息、是否需要产生审计事件及关联的审计占位。"""
         super().__init__(message)
         self.audit_event = audit_event
         self.audit_claim = audit_claim
@@ -4896,16 +5227,20 @@ class _NotificationPortRateLimitError(PermissionError):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _NotificationRateAuditClaim:
+    """限速审计去重占位：同一插件窗口内只首次触发限速审计事件。"""
+
     pass
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _NotificationAttemptPermit:
+    """一次通知调用的尝试凭据，用于在 send 前完成速率预检。"""
+
     plugin_id: str
 
 
 class NotificationPortAdapter:
-    """System-owned site notification delivery for plugins."""
+    """NotificationPort 实现：系统托管的插件站内通知投递（限速、幂等、审计）。"""
 
     _rate_lock = threading.RLock()
     _rate_windows: dict[str, list[float]] = {}
@@ -4914,6 +5249,7 @@ class NotificationPortAdapter:
 
     @classmethod
     def _check_attempt_rate(cls, plugin_id: str) -> None:
+        """滑动窗口限速检查：10 秒内最多 20 次调用，超限抛限速异常。"""
         with cls._rate_lock:
             now = time.monotonic()
             bucket = cls._rate_windows.setdefault(plugin_id, [])
@@ -4936,6 +5272,7 @@ class NotificationPortAdapter:
 
     @classmethod
     def _begin_attempt(cls, plugin_id: str) -> _NotificationAttemptPermit:
+        """预检速率并签发一次性尝试凭据；超期未消费的凭据会被清理。"""
         cls._check_attempt_rate(plugin_id)
         with cls._rate_lock:
             cutoff = time.monotonic() - 10.0
@@ -4949,6 +5286,7 @@ class NotificationPortAdapter:
 
     @classmethod
     def _consume_attempt_permit(cls, permit: object) -> str:
+        """核销尝试凭据并返回绑定的插件 ID；凭据无效或过期抛 ``PermissionError``。"""
         with cls._rate_lock:
             if type(permit) is not _NotificationAttemptPermit:
                 raise PermissionError("通知调用尝试凭据无效")
@@ -4962,12 +5300,14 @@ class NotificationPortAdapter:
 
     @classmethod
     def _discard_attempt_permit(cls, permit: object) -> None:
+        """丢弃未消费的尝试凭据（静默，不做类型校验）。"""
         with cls._rate_lock:
             if type(permit) is _NotificationAttemptPermit:
                 cls._issued_attempt_permits.pop(permit, None)
 
     @classmethod
     def _release_rate_limit_audit_claim(cls, plugin_id: str, audit_claim: object) -> None:
+        """释放限速审计占位，使该插件下次限速时可再次产生审计事件。"""
         with cls._rate_lock:
             if (
                 type(audit_claim) is _NotificationRateAuditClaim
@@ -4977,6 +5317,7 @@ class NotificationPortAdapter:
 
     @staticmethod
     def _canonical_project_scope(identity) -> tuple[str, ...]:
+        """把调用方项目范围规范为排序去重元组；类型非法抛 ``PermissionError``。"""
         project_ids = identity.project_ids
         if type(project_ids) is not tuple or any(
             type(project_id) is not str or not project_id
@@ -4987,6 +5328,7 @@ class NotificationPortAdapter:
 
     @staticmethod
     def _canonical_final_user_id(identity) -> int | None:
+        """规范最终用户 ID；非正整数抛 ``PermissionError``，``None`` 原样返回。"""
         final_user_id = identity.final_user_id
         if final_user_id is None:
             return None
@@ -4996,6 +5338,7 @@ class NotificationPortAdapter:
 
     @staticmethod
     def _payload_digest(request) -> str:
+        """对通知请求全部影响投递的字段计算规范化 SHA-256 摘要（幂等键绑定用）。"""
         payload = {
             "digest_version": 3,
             "plugin_id": request.plugin_id,
@@ -5059,6 +5402,11 @@ class NotificationPortAdapter:
         final_user_id: int | None,
         legacy_payload_digest: str = "",
     ):
+        """校验已落库幂等事实与新请求是否一致，一致则返回重放结果。
+
+        Raises:
+            PluginConflictError: 摘要、项目范围或最终用户与已存事实不一致。
+        """
         from src.apps.plugin.ports.notifications import NotificationSendResult
         from src.plugin_sdk.errors import PluginConflictError
 
@@ -5096,6 +5444,7 @@ class NotificationPortAdapter:
 
     @staticmethod
     def _audit_success(request, result, identity, *, payload_digest: str) -> None:
+        """写入通知投递成功审计（不发布实时事件）。"""
         from src.apps.audit.repositories.audit_repository import AuditRepository
         from src.apps.core.audit.actions import write_registered_audit
 
@@ -5136,6 +5485,7 @@ class NotificationPortAdapter:
         *,
         payload_digest: str,
     ) -> None:
+        """写入通知投递失败审计；限速类异常归一为 ``PermissionError`` 类型。"""
         from src.apps.audit.repositories.audit_repository import AuditRepository
         from src.apps.core.audit.actions import write_registered_audit
 
@@ -5171,6 +5521,19 @@ class NotificationPortAdapter:
         AuditRepository.create_operation(record)
 
     def send(self, request, *, _attempt_permit=None):
+        """投递插件站内通知：限速、可信调用身份校验、失败审计后原样抛出异常。
+
+        Args:
+            request: NotificationSendRequest 或其等价字典。
+            _attempt_permit: 可选的预检尝试凭据（宿主内部调用路径）。
+
+        Returns:
+            NotificationSendResult: 投递、跳过与重放计数。
+
+        Raises:
+            PermissionError: 凭据无效或超过速率限制。
+            Exception: 投递过程中的其他失败（审计后原样上抛）。
+        """
         from django.db import transaction
 
         from src.apps.plugin.core.invocation import trusted_plugin_invocation_identity
@@ -5233,6 +5596,16 @@ class NotificationPortAdapter:
             raise
 
     def _deliver(self, request, identity, *, payload_digest: str):
+        """执行实际投递：模板渲染、幂等键落库与并发冲突重放。
+
+        Args:
+            request: 已规范化的通知发送请求。
+            identity: 可信调用身份（项目范围、最终用户）。
+            payload_digest: 请求载荷摘要（幂等事实绑定值）。
+
+        Returns:
+            NotificationSendResult: 投递结果（含重放标志）。
+        """
         from django.db import IntegrityError, transaction
 
         from src.apps.message.registry import MessageCategoryRegistry, MessageTemplateRegistry
@@ -5395,6 +5768,8 @@ class NotificationPortAdapter:
 
 @dataclass(frozen=True, slots=True)
 class _PreparedSecretResolution:
+    """resolve 的预取快照：事务外解密的结果及其一致性校验字段。"""
+
     row_id: str
     plugin_instance_id: str
     plugin_id: str
@@ -5410,14 +5785,16 @@ class _PreparedSecretResolution:
 
 
 class SecretPortAdapter:
-    """System-owned encrypted secret storage for plugins."""
+    """SecretPort 实现：插件加密 Secret 的存储、认领、解析与撤销。"""
 
     @staticmethod
     def _secret_ref(plugin_id: str, namespace: str, key: str) -> str:
+        """构造 ``plugin-secret://`` 引用地址（不含明文）。"""
         return f"plugin-secret://{plugin_id}/{namespace}/{key}"
 
     @staticmethod
     def _database_datetime(value):
+        """把请求中的到期时间解析为带时区 datetime；非法值抛 ``ValueError``。"""
         if value is None:
             return None
         parsed = parse_datetime_as_aware(value)
@@ -5426,6 +5803,7 @@ class SecretPortAdapter:
         return parsed
 
     def _to_reference(self, row, *, masked_value: str = "***ENCRYPTED***"):
+        """把 Secret 数据行转换为脱敏的 ``SecretReference``（不含明文值）。"""
         from src.apps.plugin.ports.secrets import SecretReference
 
         return SecretReference(
@@ -5442,11 +5820,17 @@ class SecretPortAdapter:
 
     @staticmethod
     def _write_request(request, request_type):
+        """请求为指定类型时原样返回，否则按关键字参数重建该类型。"""
         if type(request) is request_type:
             return request
         return request_type(**dict(request or {}))
 
     def prepare_write(self, request):
+        """在事务外校验并加密待写入的 Secret 明文，返回预处理值。
+
+        Raises:
+            TypeError: 请求类型既非 ``SecretWriteRequest`` 也非 ``SecretClaimRequest``。
+        """
         from src.apps.plugin.core.secrets import get_secret_service
         from src.apps.plugin.models import Plugin
         from src.apps.plugin.ports.secrets import SecretClaimRequest, SecretWriteRequest
@@ -5462,6 +5846,18 @@ class SecretPortAdapter:
         )
 
     def store(self, request, *, prepared_value=None):
+        """写入或覆盖 legacy Secret；原子声明（claim）占用的行拒绝覆盖。
+
+        Args:
+            request: SecretWriteRequest 或其等价字典。
+            prepared_value: 可选的预处理加密值（跳过重复加密）。
+
+        Returns:
+            SecretReference: 写入后的脱敏引用。
+
+        Raises:
+            PluginConflictError: 行已被原子 claim 占用。
+        """
         from django.db import IntegrityError, transaction
 
         from src.apps.plugin.core.secrets import get_secret_service
@@ -5546,6 +5942,19 @@ class SecretPortAdapter:
         return self._to_reference(row, masked_value=prepared.masked_value)
 
     def claim(self, request, *, prepared_value=None):
+        """以 claim_token 原子认领 Secret 所有权；重复认领须完全同事实。
+
+        Args:
+            request: SecretClaimRequest 或其等价字典。
+            prepared_value: 可选的预处理加密值。
+
+        Returns:
+            SecretClaimReference: 引用与认领元数据（是否新建、代次）。
+
+        Raises:
+            ValueError: 认领期限不在未来。
+            PluginConflictError: 已被不同事实占用或不允许重新激活。
+        """
         from django.db import IntegrityError, transaction
         from django.utils import timezone
 
@@ -5575,6 +5984,7 @@ class SecretPortAdapter:
         key_version = prepared.key_version
 
         def exact_replay(row) -> bool:
+            """判断行是否与本次认领事实完全一致（同 token、指纹、元数据与期限）。"""
             return (
                 row.claim_token == request.claim_token
                 and type(row.claim_generation) is int
@@ -5696,6 +6106,7 @@ class SecretPortAdapter:
             return self.claim(request, prepared_value=prepared_target)
 
     def describe(self, request):
+        """返回 Secret 元数据引用；不存在抛 ``KeyError``，撤销或过期以掩码标注。"""
         from django.core.exceptions import ObjectDoesNotExist
         from django.utils import timezone
 
@@ -5719,6 +6130,11 @@ class SecretPortAdapter:
         return self._to_reference(row, masked_value="***REVOKED***" if revoked or expired else "***ENCRYPTED***")
 
     def prepare_resolve(self, request):
+        """事务外解密未撤销且未到期的 Secret，返回带校验字段的预处理快照。
+
+        Raises:
+            KeyError: Secret 不存在或已过期。
+        """
         from django.core.exceptions import ObjectDoesNotExist
         from django.utils import timezone
 
@@ -5755,6 +6171,19 @@ class SecretPortAdapter:
         )
 
     def resolve(self, request, *, prepared_resolution=None):
+        """解析 Secret 明文并原子更新最近使用时间；行变化时抛 ``KeyError``。
+
+        Args:
+            request: SecretLookupRequest 或其等价字典。
+            prepared_resolution: 可选的预取快照（跳过重复解密）。
+
+        Returns:
+            SecretResolveResult: 明文及认领元数据。
+
+        Raises:
+            ValueError: 快照与请求不匹配。
+            KeyError: Secret 不存在、已撤销或在解析期间被改动。
+        """
         from django.core.exceptions import ObjectDoesNotExist
         from django.db import transaction
         from django.utils import timezone
@@ -5832,6 +6261,11 @@ class SecretPortAdapter:
         )
 
     def delete_many(self, request):
+        """批量撤销未被认领占用的 Secret，返回逐键删除结果。
+
+        Raises:
+            TypeError: 请求非 ``SecretBatchRequest`` 或仍携带明文值。
+        """
         from django.db import transaction
         from django.utils import timezone
         from src.apps.plugin.models import PluginSecret
@@ -5851,6 +6285,7 @@ class SecretPortAdapter:
         return tuple(key in deleted for key in request.keys)
 
     def delete(self, request):
+        """撤销单个未被认领占用的 Secret；返回是否有行被更新。"""
         from django.utils import timezone
 
         from src.apps.plugin.models import PluginSecret
@@ -5868,6 +6303,7 @@ class SecretPortAdapter:
         return bool(updated)
 
     def delete_claim(self, request):
+        """按认领元组比对撤销 Secret；区分删除、重放与过期三种结果。"""
         from django.db import transaction
         from django.utils import timezone
 

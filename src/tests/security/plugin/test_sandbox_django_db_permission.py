@@ -83,6 +83,8 @@ def test_nested_runtime_guards_do_not_stack_attribute_wrappers():
             with runtime_guard():
                 @dataclass(frozen=True)
                 class Payload:
+                    """冻结数据载体，用于验证守卫下反射可用。"""
+
                     value: int
 
                 assert Payload(3).value == 3

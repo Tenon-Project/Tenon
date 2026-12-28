@@ -1,3 +1,8 @@
+"""系统二次验证核心注册表：聚合适配器并统一调度验证 / 绑定 Hook。
+
+内置 2FA 服务商由插件适配器注册进来；本模块只做注册、选择与 Hook
+编排，具体验证逻辑归属各服务商适配器插件。
+"""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
@@ -47,6 +52,7 @@ class TwoFactorVerifierStyle:
     i18n: dict[str, Any] = field(default_factory=dict)
 
     def to_public(self) -> dict[str, Any]:
+        """转换为对外公开的样式字典（``input_config`` 重命名为 ``input``）。"""
         data = asdict(self)
         data["scopes"] = list(self.scopes)
         data["input"] = data.pop("input_config")
@@ -59,12 +65,24 @@ class TwoFactorRegistry:
     _instance: "TwoFactorRegistry | None" = None
 
     def __new__(cls):
+        """进程级单例构造，首次创建时初始化服务商字典。"""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._providers = {}
         return cls._instance
 
     def register_provider(self, provider: dict[str, Any]) -> dict[str, Any]:
+        """注册二次验证服务商（同 ID 幂等覆盖）。
+
+        Args:
+            provider: 服务商定义字典。
+
+        Returns:
+            含公开服务商信息的统一响应字典。
+
+        Raises:
+            ValueError: 定义不是对象或 ID 为空时抛出。
+        """
         normalized = self._normalize_provider(provider)
         self._providers[normalized["id"]] = normalized
         Log.info(f"二次验证服务商已注册: {normalized['id']}")
@@ -75,12 +93,14 @@ class TwoFactorRegistry:
         }
 
     def unregister_provider(self, provider_id: str) -> dict[str, Any]:
+        """注销指定 ID 的服务商；不存在时静默忽略。"""
         provider_id = str(provider_id or "").strip()
         self._providers.pop(provider_id, None)
         Log.info(f"二次验证服务商已注销: {provider_id}")
         return {"status": 1}
 
     def get_provider(self, provider_id: str) -> dict[str, Any] | None:
+        """按 ID 获取服务商公开视图，未注册返回 ``None``。"""
         provider = self._providers.get(str(provider_id or "").strip())
         if not provider:
             return None
@@ -96,6 +116,15 @@ class TwoFactorRegistry:
         payload: dict[str, Any] | None = None,
         include_disabled: bool = False,
     ) -> list[dict[str, Any]]:
+        """列出服务商公开视图，按 order 排序。
+
+        Args:
+            payload: 可选请求载荷（可携带 ``include_disabled``）。
+            include_disabled: 是否包含已禁用服务商。
+
+        Returns:
+            服务商公开视图列表。
+        """
         if isinstance(payload, dict):
             include_disabled = bool(payload.get("include_disabled", include_disabled))
         providers = []
@@ -107,6 +136,14 @@ class TwoFactorRegistry:
         return providers
 
     def user_state(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """汇总当前用户的二次验证绑定状态与可用方式。
+
+        Args:
+            payload: 查询载荷（可携带 ``force_required`` 等）。
+
+        Returns:
+            含 enabled / bound / required / methods 等字段的状态字典。
+        """
         payload = payload or {}
         if not self._is_enabled():
             return {
@@ -216,6 +253,14 @@ class TwoFactorRegistry:
         return result if isinstance(result, dict) else None
 
     def verify(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """校验当前用户的二次验证码。
+
+        Args:
+            payload: 校验载荷（含验证码或 ``method``）。
+
+        Returns:
+            含 success / required / code 等字段的校验结果字典。
+        """
         payload = payload or {}
         if not self._is_enabled():
             return {"success": True, "required": False}
@@ -257,6 +302,7 @@ class TwoFactorRegistry:
         }
 
     def bind_start(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """发起绑定流程：调用服务商的 bind_start Hook。"""
         payload = payload or {}
         provider = self._provider_for_method(payload.get("method")) or self._active_provider()
         if not provider:
@@ -264,6 +310,7 @@ class TwoFactorRegistry:
         return self._provider_result(provider, "bind_start_hook", payload)
 
     def bind_confirm(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """确认绑定流程：调用服务商的 bind_confirm Hook。"""
         payload = payload or {}
         provider = self._provider_for_method(payload.get("method")) or self._active_provider()
         if not provider:
@@ -271,6 +318,7 @@ class TwoFactorRegistry:
         return self._provider_result(provider, "bind_confirm_hook", payload)
 
     def unbind(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """解绑流程：调用服务商的 unbind Hook。"""
         payload = payload or {}
         provider = self._provider_for_method(payload.get("method")) or self._provider_for_bound_user(payload)
         if not provider:
@@ -278,6 +326,7 @@ class TwoFactorRegistry:
         return self._provider_result(provider, "unbind_hook", payload)
 
     def challenge(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """挑战流程：调用服务商的 challenge Hook。"""
         payload = payload or {}
         provider = self._provider_for_method(payload.get("method")) or self._provider_for_bound_user(payload)
         if not provider:
@@ -285,9 +334,11 @@ class TwoFactorRegistry:
         return self._provider_result(provider, "challenge_hook", payload)
 
     def clear(self) -> None:
+        """清空全部已注册服务商（测试 / 重载场景）。"""
         self._providers.clear()
 
     def _normalize_provider(self, provider: dict[str, Any]) -> dict[str, Any]:
+        """归一化服务商定义：补齐默认值并生成验证器样式。"""
         if not isinstance(provider, dict):
             raise ValueError("二次验证服务商定义必须是对象")
         provider_id = str(provider.get("id") or "").strip()
@@ -322,6 +373,7 @@ class TwoFactorRegistry:
         return normalized
 
     def _public_provider(self, provider: dict[str, Any]) -> dict[str, Any]:
+        """构造服务商的对外公开视图（收敛内部字段）。"""
         missing = list(dict.fromkeys(provider.get("missing_config") or []))
         configured = provider.get("configured")
         if configured is None:
@@ -344,12 +396,15 @@ class TwoFactorRegistry:
         }
 
     def _is_enabled(self) -> bool:
+        """总开关开启且至少存在一个就绪服务商时返回 ``True``。"""
         return bool(_setting("two_factor.enabled", True, bool)) and len(self._ready_providers()) > 0
 
     def _preferred_provider(self) -> str:
+        """返回系统配置的首选服务商 ID。"""
         return str(_setting("two_factor.preferred_provider", "totp", str)).strip()
 
     def _ready_providers(self) -> list[dict[str, Any]]:
+        """返回已启用且配置完整的服务商，按 order 排序。"""
         ready = []
         for provider in self._providers.values():
             public = self._public_provider(provider)
@@ -359,6 +414,7 @@ class TwoFactorRegistry:
         return ready
 
     def _active_provider(self) -> dict[str, Any] | None:
+        """返回当前生效服务商：首选可用时优先，否则取首个就绪项。"""
         preferred = self._provider_for_method(self._preferred_provider())
         if preferred and self._public_provider(preferred).get("configured"):
             return preferred
@@ -366,6 +422,7 @@ class TwoFactorRegistry:
         return ready[0] if ready else None
 
     def _provider_for_method(self, method: Any) -> dict[str, Any] | None:
+        """按方式 ID 查找可用服务商；不可用返回 ``None``。"""
         method = str(method or "").strip()
         if not method:
             return None
@@ -378,6 +435,7 @@ class TwoFactorRegistry:
         return provider
 
     def _provider_for_bound_user(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """查找当前用户已绑定的服务商；未绑定返回 ``None``。"""
         for provider in self._ready_providers():
             state = self._provider_user_state(provider, payload)
             if isinstance(state, dict) and state.get("bound"):
@@ -389,6 +447,7 @@ class TwoFactorRegistry:
         payload: dict[str, Any],
         state: dict[str, Any],
     ) -> dict[str, Any] | None:
+        """为校验选择服务商：显式 method 优先，其次首个已绑定方式。"""
         requested = self._provider_for_method(payload.get("method"))
         if requested:
             return requested
@@ -398,6 +457,7 @@ class TwoFactorRegistry:
         return self._provider_for_bound_user(payload)
 
     def _provider_user_state(self, provider: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+        """调用服务商 user_state Hook 并把结果收敛为字典。"""
         result = self._call_provider_hook(provider, "user_state_hook", payload)
         return result if isinstance(result, dict) else {}
 
@@ -407,6 +467,7 @@ class TwoFactorRegistry:
         hook_key: str,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
+        """调用服务商 Hook 并补齐 method / 客户端配置等默认字段。"""
         result = self._call_provider_hook(provider, hook_key, payload)
         if isinstance(result, dict):
             result.setdefault("method", provider["id"])
@@ -428,6 +489,7 @@ class TwoFactorRegistry:
         hook_key: str,
         payload: dict[str, Any],
     ) -> Any:
+        """经插件 Hook 总线调用服务商 Hook；异常时返回错误字典。"""
         target_plugin_id = self._provider_plugin_id(provider)
         hook_name = provider.get(hook_key) or hook_key.replace("_hook", "")
         try:
@@ -448,12 +510,14 @@ class TwoFactorRegistry:
             }
 
     def _provider_plugin_id(self, provider: dict[str, Any]) -> str:
+        """解析服务商归属插件 ID，缺省按 ``2fa-<id>`` 推导。"""
         plugin_id = str(provider.get("plugin_id") or "").strip()
         if plugin_id:
             return plugin_id
         return f"2fa-{provider.get('id')}"
 
     def _extract_code(self, payload: dict[str, Any]) -> str:
+        """从载荷中提取二次验证码（兼容多种历史字段名）。"""
         if payload.get("code"):
             return str(payload.get("code") or "")
         request_data = payload.get("request_data") or {}
@@ -471,6 +535,7 @@ class TwoFactorRegistry:
 
     @staticmethod
     def _provider_missing() -> dict[str, Any]:
+        """构造服务商不可用的统一错误字典。"""
         return {
             "success": False,
             "code": "2FA_PROVIDER_MISSING",
@@ -478,6 +543,7 @@ class TwoFactorRegistry:
         }
 
     def _normalize_verifier_styles(self, provider: dict[str, Any]) -> list[TwoFactorVerifierStyle]:
+        """归一化验证器样式列表；未声明时生成默认样式。"""
         raw_styles = provider.get("verifier_styles") or provider.get("verifiers")
         if raw_styles is None:
             return [self._default_verifier_style(provider)]
@@ -505,6 +571,7 @@ class TwoFactorRegistry:
         raw_style: dict[str, Any],
         index: int,
     ) -> TwoFactorVerifierStyle:
+        """归一化单个验证器样式声明并校验字段合法性。"""
         provider_id = str(provider.get("id") or "two_factor").strip()
         style_id = raw_style.get("id") or f"{provider_id}.style.{index + 1}"
         style_id = _safe_token(style_id, "二次验证器样式 ID")
@@ -531,6 +598,7 @@ class TwoFactorRegistry:
         )
 
     def _default_verifier_style(self, provider: dict[str, Any]) -> TwoFactorVerifierStyle:
+        """按服务商 client_config 生成默认验证码输入样式。"""
         provider_id = str(provider.get("id") or "two_factor").strip()
         client_config = provider.get("client_config") if isinstance(provider.get("client_config"), dict) else {}
         length = _bounded_int(client_config.get("code_length"), 6, 1, 64)
@@ -562,6 +630,7 @@ class TwoFactorRegistry:
         provider: dict[str, Any],
         styles: list[TwoFactorVerifierStyle],
     ) -> str:
+        """解析默认验证器样式 ID；未匹配时回退首个样式。"""
         requested = str(
             provider.get("default_verifier_style")
             or provider.get("default_verifier")
@@ -576,6 +645,7 @@ class TwoFactorRegistry:
 
 
 def _safe_token(value: Any, label: str) -> str:
+    """校验并返回安全的标识符 token；格式不合法时抛出 ``ValueError``。"""
     token = str(value or "").strip()
     if not token or not _SAFE_TOKEN_RE.match(token):
         raise ValueError(f"{label} 格式不合法")
@@ -583,6 +653,7 @@ def _safe_token(value: Any, label: str) -> str:
 
 
 def _bounded_int(value: Any, default: int, min_value: int, max_value: int) -> int:
+    """把值收敛为 ``[min_value, max_value]`` 内的整数，非法时取默认值。"""
     try:
         number = int(value)
     except Exception:
@@ -591,6 +662,7 @@ def _bounded_int(value: Any, default: int, min_value: int, max_value: int) -> in
 
 
 def _normalize_string_list(value: Any) -> list[str]:
+    """归一化字符串列表：去空、去非法 token、去重。"""
     raw_items = value if isinstance(value, list) else [value]
     items: list[str] = []
     for item in raw_items:
@@ -605,6 +677,7 @@ def _normalize_string_list(value: Any) -> list[str]:
 
 
 def _public_json_dict(value: Any) -> dict[str, Any]:
+    """把值收敛为可公开的安全 JSON 字典；非字典返回空字典。"""
     if not isinstance(value, dict):
         return {}
     normalized = _public_json_value(value, depth=0)
@@ -612,6 +685,7 @@ def _public_json_dict(value: Any) -> dict[str, Any]:
 
 
 def _public_json_value(value: Any, depth: int = 0) -> Any:
+    """递归收敛 JSON 值：限深度、限条数、过滤非法键。"""
     if depth > _MAX_JSON_DEPTH:
         return None
     if value is None or isinstance(value, (str, int, float, bool)):
@@ -632,6 +706,7 @@ def _public_json_value(value: Any, depth: int = 0) -> Any:
 
 
 def _component_meta(raw_style: dict[str, Any]) -> dict[str, Any]:
+    """合并组件元数据与旧版顶层样式字段（styles / scripts 等）。"""
     meta = _public_json_dict(raw_style.get("component_meta") or {})
     for key in ("styles", "scripts", "frontend_dependencies", "frontend_version", "i18n_locales"):
         if key in raw_style and key not in meta:

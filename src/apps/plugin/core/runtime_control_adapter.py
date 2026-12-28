@@ -100,6 +100,7 @@ class RuntimeControlPortAdapter:
             raise TypeError("request must be RuntimeStartRequest")
 
         def resolve(secret_ref: str) -> bytes:
+            """解析并校验 Secret 引用，仅允许归属本插件的条目。"""
             owner, namespace, key = _parse_plugin_secret_ref(secret_ref)
             if owner != request.plugin_id:
                 raise PermissionError("runtime_secret_owner_mismatch")

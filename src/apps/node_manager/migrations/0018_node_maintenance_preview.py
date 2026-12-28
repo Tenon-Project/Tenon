@@ -1,9 +1,12 @@
+"""新增节点维护预览表（快照采集与执行状态）。"""
 import django.db.models.deletion
 import uuid
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 node_maintenance_previews 表及状态索引。"""
+
     dependencies = [("node_manager", "0017_node_maintenance_window"), ("user_manager", "0001_initial")]
     operations = [migrations.CreateModel(name="NodeMaintenancePreview", fields=[
         ("preview_id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),

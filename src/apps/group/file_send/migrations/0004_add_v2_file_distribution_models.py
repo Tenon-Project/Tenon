@@ -1,3 +1,5 @@
+"""新增 V2 文件分发模型：文件包、条目与分发任务。"""
+
 # Generated manually for V2 file distribution models
 
 import uuid
@@ -8,6 +10,7 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """创建 FileBundle / FileBundleEntry / FileDistribution 等 V2 模型。"""
 
     dependencies = [
         ('file_send', '0003_initial'),

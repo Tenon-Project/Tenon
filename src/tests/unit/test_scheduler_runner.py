@@ -1,3 +1,4 @@
+"""独立调度器 Runner 的单元测试：任务注册、单实例锁与调度总览聚合。"""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from src.apps.scheduler.runner import SchedulerRunner
 
 
 def test_runner_keeps_jobs_registered_before_start():
+    """start 前注册的任务应在启动时全部提交给底层调度器。"""
     runner = SchedulerRunner()
     runner._lock = MagicMock()
     runner._lock.acquire.return_value = True
@@ -266,6 +268,7 @@ def test_builtin_scheduler_jobs_are_declared_by_module_manifests():
     },
 )
 def test_job_lock_release_checks_owner():
+    """任务锁释放必须校验持有者，非属主不能释放他人锁。"""
     from src.apps.scheduler.locks import JobLock
 
     cache.clear()
@@ -281,18 +284,23 @@ def test_job_lock_release_checks_owner():
 
 
 def test_run_scheduler_command_uses_single_instance_runner():
+    """run_scheduler 命令应使用单实例 Runner 并注册全部内置任务。"""
     from src.apps.scheduler.management.commands import run_scheduler as command_module
 
     instances = []
 
     class FakeRunner:
+        """记录注册任务与运行状态的 Runner 替身。"""
+
         def __init__(self):
+            """初始化任务清单并把实例登记到外部列表。"""
             self.interval_jobs = []
             self.cron_jobs = []
             self.ran = False
             instances.append(self)
 
         def add_interval_job(self, func, job_id, seconds, *, owner="scheduler"):
+            """记录 interval 任务的注册参数。"""
             self.interval_jobs.append({
                 "job_id": job_id,
                 "seconds": seconds,
@@ -300,6 +308,7 @@ def test_run_scheduler_command_uses_single_instance_runner():
             })
 
         def add_cron_job(self, func, job_id, *, hour="*", minute="0", day_of_week="*", owner="scheduler"):
+            """记录 cron 任务的注册参数。"""
             self.cron_jobs.append({
                 "job_id": job_id,
                 "hour": hour,
@@ -309,6 +318,7 @@ def test_run_scheduler_command_uses_single_instance_runner():
             })
 
         def run_forever(self):
+            """标记 Runner 已进入主循环。"""
             self.ran = True
 
     with (
@@ -395,19 +405,25 @@ def test_run_scheduler_command_uses_single_instance_runner():
 
 
 def test_run_scheduler_once_includes_stale_node_sweep(monkeypatch):
+    """单次调度执行必须包含失联节点清扫等收敛动作。"""
     from src.apps.scheduler.management.commands import run_scheduler as command_module
 
     calls = []
 
     class FakeNodeTasks:
+        """记录被调用节点维护任务的替身。"""
+
         def handle_alarm_trends(self):
+            """记录告警趋势处理调用。"""
             calls.append("alarm_trends")
 
         def sweep_stale_online_nodes(self):
+            """记录失联节点清扫调用并返回清扫数量。"""
             calls.append("sweep_stale_online_nodes")
             return 3
 
         def expire_agent_upgrades(self):
+            """记录 Agent 升级过期处理调用并返回处理数量。"""
             calls.append("expire_agent_upgrades")
             return 0
 
@@ -477,6 +493,7 @@ def test_run_scheduler_once_includes_stale_node_sweep(monkeypatch):
     }
 )
 def test_get_scheduler_overview_builtin_jobs():
+    """调度总览应完整列出内置任务清单且字段齐全。"""
     from src.apps.scheduler.services.monitoring import (
         BUILTIN_SCHEDULER_JOBS,
         get_scheduler_overview,
@@ -523,6 +540,7 @@ def test_get_scheduler_overview_builtin_jobs():
     }
 )
 def test_get_scheduler_overview_running_job_detected():
+    """任务锁存在时总览应把对应任务标记为运行中。"""
     from src.apps.scheduler.locks import JobLock
     from src.apps.scheduler.services.monitoring import get_scheduler_overview
 
@@ -539,6 +557,7 @@ def test_get_scheduler_overview_running_job_detected():
 
 
 def test_scheduler_overview_reads_the_runner_lock_from_raw_redis():
+    """总览应直接从原始 Redis 读取 Runner 锁与任务锁状态。"""
     from src.apps.scheduler.services.monitoring import get_scheduler_overview
 
     redis = MagicMock()
@@ -551,6 +570,7 @@ def test_scheduler_overview_reads_the_runner_lock_from_raw_redis():
 
 
 def test_scheduler_overview_counts_jobs_from_both_running_schedulers():
+    """总览应同时聚合核心与插件两个调度进程的任务计数。"""
     from src.apps.scheduler.services.monitoring import get_scheduler_overview
 
     redis = MagicMock()
@@ -569,6 +589,7 @@ def test_scheduler_overview_counts_jobs_from_both_running_schedulers():
 
 
 def test_scheduler_overview_api_requires_permission(db):
+    """未认证访问调度总览 API 应被拒绝（401/403）。"""
     from rest_framework.test import APIClient
 
     client = APIClient()

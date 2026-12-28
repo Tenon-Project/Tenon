@@ -35,7 +35,10 @@ def test_node_bundle_sync_defers_when_node_route_is_not_ready() -> None:
 def test_node_bundle_sync_does_not_retry_permanent_rpc_errors() -> None:
     """永久性 RPC 错误（签名密钥缺失）不触发重试，直接抛出。"""
     class PermanentFailureManager(_Manager):
+        """模拟签名密钥缺失等永久性下发失败的替身。"""
+
         def _send_plugin_sync_to_node(self, _node_uuid, _payload):
+            """始终抛出 NODE_TOKEN_MISSING 永久错误。"""
             raise GatewayRpcError("NODE_TOKEN_MISSING", "signing secret is unavailable")
 
     with pytest.raises(GatewayRpcError, match="signing secret"):

@@ -1,9 +1,10 @@
-"""Convert unique_together to UniqueConstraint (Django 5.2 compatibility)."""
+"""把 plugin 各模型的 unique_together 转换为 UniqueConstraint（Django 5.2 兼容）。"""
 
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """用命名 UniqueConstraint 替换 unique_together 旧式约束。"""
 
     dependencies = [
         ('plugin', '0014_plugin_secret'),

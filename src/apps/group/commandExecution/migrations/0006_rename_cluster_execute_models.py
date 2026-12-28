@@ -1,7 +1,9 @@
+"""重命名集群执行模型并迁移到 commandExecution 表名（仅状态层）。"""
 from django.db import migrations
 
 
 class Migration(migrations.Migration):
+    """状态层重命名模型与表名，数据库结构不变。"""
 
     dependencies = [
         ("commandExecution", "0005_cluster_executeresult_duration_ms_and_more"),

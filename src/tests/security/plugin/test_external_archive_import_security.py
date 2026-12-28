@@ -32,6 +32,7 @@ class _Downloader:
     """返回固定内容的假下载器。"""
 
     def __init__(self, content: bytes):
+        """保存固定返回内容。"""
         self.content = content
 
     def get(self, url: str, *, egress: str, authorization_header: str = ""):
@@ -56,6 +57,7 @@ class _Storage:
     """假对象存储，可按参数模拟写入失败。"""
 
     def __init__(self, *, fail_write: bool = False):
+        """记录写入失败开关。"""
         self.fail_write = fail_write
 
     def head(self, key: str):
@@ -287,6 +289,7 @@ def test_authenticated_archive_rejects_cross_origin_redirect():
         """记录请求调用的假会话。"""
 
         def __init__(self):
+            """初始化请求记录列表。"""
             self.calls = []
 
         def request(self, method, url, **kwargs):

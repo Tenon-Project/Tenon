@@ -9,6 +9,7 @@ import pytest
 
 
 def test_e6_dev_compose_and_rdp_gateway_use_panel_internal():
+    """开发编排与 RDP 网关应走 panel-internal 内部地址而非 django_app。"""
     root = Path(__file__).resolve().parents[2]
     dev_compose = (root / "docker-compose.dev.yml").read_text(encoding="utf-8")
     assert "http://django_app:8000" not in dev_compose
@@ -24,6 +25,7 @@ def test_e6_dev_compose_and_rdp_gateway_use_panel_internal():
 
 
 def test_e3_pid_host_documented():
+    """部署拓扑与 Node README 必须记录 pid: host 配置要求。"""
     root = Path(__file__).resolve().parents[2]
     topology = (root / "docs/node-deployment-topology.md").read_text(encoding="utf-8")
     node_readme = (root / "node/README.md").read_text(encoding="utf-8")
@@ -32,6 +34,7 @@ def test_e3_pid_host_documented():
 
 
 def test_e27_venv_manager_records_retry_on_unexpected_exception(tmp_path):
+    """venv 依赖安装遇到意外异常时应记录重试元数据而非静默失败。"""
     from src.apps.plugin.core.venv_manager import PluginVenvManager
 
     manager = PluginVenvManager()
@@ -58,6 +61,7 @@ def test_e27_venv_manager_records_retry_on_unexpected_exception(tmp_path):
 
 
 def test_e24_sftpgo_supervisor_stops_after_consecutive_download_failures():
+    """SFTPGo 连续下载失败达到上限后应熔断并保留锁存终态。"""
     from src.apps.plugin.core.sftp_gateway import supervisor as sup_mod
     from src.apps.plugin.core.sftp_gateway.provisioning import SftpGoUnavailable
     from src.apps.plugin.core.sftp_gateway.supervisor import SftpGoSupervisor
@@ -74,6 +78,7 @@ def test_e24_sftpgo_supervisor_stops_after_consecutive_download_failures():
     reasons = ["download_timeout", "checksum_mismatch", "download_failed"]
 
     def fail_download():
+        """按脚本顺序抛出不同类型的下载失败。"""
         reason = reasons[min(attempts["n"], len(reasons) - 1)]
         attempts["n"] += 1
         raise SftpGoUnavailable(reason, "failed")
@@ -84,6 +89,7 @@ def test_e24_sftpgo_supervisor_stops_after_consecutive_download_failures():
     waits = {"n": 0}
 
     def stop_on_latch(interval):
+        """终态出现后让 stop 等待立即返回以退出循环。"""
         waits["n"] += 1
         if sup._terminal_status is not None:
             sup._stop.is_set.return_value = True
@@ -111,6 +117,7 @@ def test_e24_sftpgo_supervisor_stops_after_consecutive_download_failures():
 
 
 def test_e8_plugin_load_failed_publishes_domain_event():
+    """插件加载失败应发布脱敏的领域事件，不携带原始异常文本。"""
     from src.apps.plugin.core.manager import PluginManager
 
     published = []
@@ -125,6 +132,7 @@ def test_e8_plugin_load_failed_publishes_domain_event():
 
 
 def test_e31_task_queue_enqueue_and_claim_reclaim_logging():
+    """任务队列入队与认领应输出日志，认领时回收过期租约并告警。"""
     from src.apps.workers.task_queue import TaskQueue
 
     fake_redis = MagicMock()

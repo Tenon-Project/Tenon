@@ -1,7 +1,10 @@
+"""新增插件运行时安装包授权表。"""
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 plugin_runtime_package_grant 授权表。"""
+
     dependencies = [("plugin", "0034_route_execution_grant")]
     operations = [
         migrations.CreateModel(

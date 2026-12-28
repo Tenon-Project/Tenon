@@ -1,9 +1,12 @@
+"""新增节点日志导出任务表（下发、查询与过期）。"""
 import django.db.models.deletion
 import uuid
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 node_log_exports 表与幂等唯一约束。"""
+
     dependencies = [("node_manager", "0023_node_diagnostic_job"), ("user_manager", "0001_initial")]
     operations = [migrations.CreateModel(name="NodeLogExport", fields=[
         ("export_id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)), ("request_id", models.UUIDField(unique=True)), ("idempotency_key", models.CharField(max_length=96)),

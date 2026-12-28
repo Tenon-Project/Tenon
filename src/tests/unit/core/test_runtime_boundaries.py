@@ -20,10 +20,14 @@ class RuntimeBoundaryTests(unittest.TestCase):
         from Tenon.consumers.AsyncConsumer import AsyncBaseConsumer
 
         class Consumer(AsyncBaseConsumer):
+            """仅实现连接回调的最小 consumer 子类。"""
+
             async def connect(self):
+                """空连接回调。"""
                 return None
 
             async def disconnect(self, _close_code):
+                """空断开回调。"""
                 return None
 
         consumer = Consumer()

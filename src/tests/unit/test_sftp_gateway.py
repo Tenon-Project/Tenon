@@ -307,6 +307,7 @@ def test_extract_binary_ignores_other_members(tmp_path):
 
 
 def test_ensure_runtime_assets_uses_verified_packaged_release_without_network(settings, tmp_path, monkeypatch):
+    """已校验的内置资源包应在启动期直接离线解包，不触发下载。"""
     from hashlib import sha256
     from src.apps.plugin.core.sftp_gateway import provisioning
 
@@ -320,6 +321,7 @@ def test_ensure_runtime_assets_uses_verified_packaged_release_without_network(se
     monkeypatch.setattr(provisioning, "sftpgo_version", lambda _: (2, 7, 6))
     monkeypatch.setattr(provisioning, "platform_asset", lambda: ("test", sha256(archive.read_bytes()).hexdigest()))
     def unexpected_download(*args, **kwargs):
+        """任何下载尝试都视为失败：校验过的内置包不应联网。"""
         pytest.fail("verified packaged release must not download at startup")
     monkeypatch.setattr(provisioning, "_download_archive", unexpected_download)
     provisioning.ensure_runtime_assets(tmp_path / "sftpgo")
@@ -328,6 +330,7 @@ def test_ensure_runtime_assets_uses_verified_packaged_release_without_network(se
 
 
 def test_ensure_runtime_assets_rejects_corrupt_packaged_release(settings, tmp_path, monkeypatch):
+    """被篡改的内置资源包必须因校验失败拒绝解包且不留残余目录。"""
     from src.apps.plugin.core.sftp_gateway import provisioning
 
     settings.SFTPGO = _sftpgo_settings(tmp_path / "runtime")
@@ -416,13 +419,18 @@ def test_supervisor_starts_and_stops_embedded_sftpgo(sftp_cache, settings, tmp_p
     settings.S3 = _s3_settings()
 
     class _AlwaysLock:
+        """始终可获取/续期/释放的分布式锁替身。"""
+
         def acquire(self) -> bool:
+            """模拟锁立即可得。"""
             return True
 
         def refresh(self) -> bool:
+            """模拟续期成功。"""
             return True
 
         def release(self) -> bool:
+            """模拟释放成功。"""
             return True
 
     supervisor = SftpGoSupervisor(run_forever=False)

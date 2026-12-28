@@ -52,6 +52,7 @@ class SftpGoUnavailable(RuntimeError):
     """SFTPGo 不可用的可诊断原因（供状态接口映射为 i18n 文案）。"""
 
     def __init__(self, reason: str, message: str = "") -> None:
+        """记录可诊断原因码与可选的展示文案。"""
         super().__init__(message or reason)
         self.reason = reason
 
@@ -192,6 +193,15 @@ def _extract_binary(archive: Path, destination: Path) -> None:
 
 
 def _extract_assets(archive: Path, destination: Path) -> None:
+    """从归档中安全解包资源目录到目标位置。
+
+    Args:
+        archive: 待解包的 tar.xz 归档路径。
+        destination: 资源解包目标目录。
+
+    Raises:
+        SftpGoUnavailable: 路径非法、文件类型不支持、超出数量/大小上限或缺少必需模板。
+    """
     destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temp_dir = Path(tempfile.mkdtemp(prefix="sftpgo-assets-", dir=str(destination.parent)))
     total_size = 0
@@ -236,6 +246,18 @@ def _extract_assets(archive: Path, destination: Path) -> None:
 
 
 def ensure_runtime_assets(binary: Path, *, heartbeat: Callable[[], None] | None = None) -> None:
+    """确保运行时资源（模板等）与固定版本二进制匹配且已解包。
+
+    版本不符或资源已存在时直接返回；优先使用容器构建期保留的已校验
+    归档离线解包，否则下载并校验后解包。
+
+    Args:
+        binary: 已安装的 SFTPGo 二进制路径。
+        heartbeat: 下载过程中的心跳回调（可选）。
+
+    Raises:
+        SftpGoUnavailable: 版本不匹配、平台无资源包、校验失败或解包失败。
+    """
     if sftpgo_version(binary) != tuple(map(int, PINNED_VERSION.split("."))):
         return
     assets = runtime_assets_dir()

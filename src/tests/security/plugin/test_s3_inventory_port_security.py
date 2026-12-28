@@ -31,6 +31,7 @@ class _ScriptedTransport:
     """按脚本顺序返回预置响应的假传输层。"""
 
     def __init__(self, responses):
+        """保存预置响应脚本与请求记录列表。"""
         self.responses = list(responses)
         self.calls = []
 
@@ -45,6 +46,7 @@ class _SecretPort:
     """假密钥端口，返回指定属主与值的密钥。"""
 
     def __init__(self, *, owner="sample-plugin", value=SECRET_JSON):
+        """记录密钥属主与返回值。"""
         self.owner = owner
         self.value = value
 
@@ -184,6 +186,7 @@ class _RawResponse:
     """可迭代内容的原始响应替身，用于校验流式读取行为。"""
 
     def __init__(self, status_code, *, headers=None, chunks=()):
+        """保存状态码、响应头与可迭代内容块。"""
         self.status_code = status_code
         self.headers = dict(headers or {})
         self._chunks = tuple(chunks)
@@ -203,6 +206,7 @@ class _Session:
     """记录请求调用的假会话。"""
 
     def __init__(self, response):
+        """保存固定响应与调用记录列表。"""
         self.response = response
         self.calls = []
 

@@ -1,8 +1,11 @@
+"""创建受管镜像准入表，登记构建产物与放行范围。"""
 import django.core.validators
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 runtime_managed_image_admission 准入记录表。"""
+
     dependencies = [("runtime", "0003_runtime_start_fence")]
 
     operations = [

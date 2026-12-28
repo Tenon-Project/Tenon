@@ -70,6 +70,7 @@ class Plugin:
             return self._register_handler(func.__name__, func)
 
         def decorator(func: Callable):
+            """参数化装饰器闭包：以显式名称登记处理器。"""
             return self._register_handler(name or func.__name__, func)
 
         return decorator
@@ -81,6 +82,7 @@ class Plugin:
             raise ValueError(f"unsupported lifecycle phase: {phase}")
 
         def decorator(func: Callable):
+            """参数化装饰器闭包：登记指定阶段的生命周期处理器。"""
             self._assert_mutable()
             if phase in self._lifecycle:
                 raise ValueError(f"duplicate lifecycle handler: {phase}")
@@ -96,6 +98,7 @@ class Plugin:
             return self._register_event_handler(func.__name__, func, **kwargs)
 
         def decorator(func: Callable):
+            """参数化装饰器闭包：以显式名称登记事件处理器。"""
             return self._register_event_handler(name or func.__name__, func, **kwargs)
 
         return decorator
@@ -197,6 +200,7 @@ class Plugin:
             raise ValueError(f"unsupported resource_scope: {clean_scope}")
 
         def decorator(func_or_cls: Any) -> Any:
+            """参数化装饰器闭包：把 API 路由声明写入 Hook 注册表。"""
             self._assert_mutable()
             entry: dict[str, Any] = {
                 "type": "route",
@@ -249,6 +253,7 @@ class Plugin:
             raise ValueError(f"unsupported resource_scope: {clean_scope}")
 
         def decorator(func_or_cls: Any) -> Any:
+            """参数化装饰器闭包：把 WebSocket 路由声明写入 Hook 注册表。"""
             self._assert_mutable()
             entry: dict[str, Any] = {
                 "type": "ws_route",
@@ -287,6 +292,7 @@ class Plugin:
             raise ValueError("audit action is required")
 
         def decorator(func_or_cls: Any) -> Any:
+            """参数化装饰器闭包：登记审计动作声明。"""
             self._assert_mutable()
             entry: dict[str, Any] = {
                 "type": "audit_action",
@@ -313,6 +319,7 @@ class Plugin:
             装饰器函数。
         """
         def decorator(func_or_cls: Any) -> Any:
+            """参数化装饰器闭包：登记数据模型声明。"""
             self._assert_mutable()
             resolved_name = str(name) if name else func_or_cls.__name__
             entry: dict[str, Any] = {
@@ -347,6 +354,7 @@ class Plugin:
             raise ValueError("node_action name is required")
 
         def decorator(func_or_cls: Any) -> Any:
+            """参数化装饰器闭包：登记节点动作声明。"""
             self._assert_mutable()
             entry: dict[str, Any] = {
                 "type": "node_action",
@@ -379,6 +387,7 @@ class Plugin:
             raise ValueError("scheduler_job schedule is required")
 
         def decorator(func_or_cls: Any) -> Any:
+            """参数化装饰器闭包：登记定时任务声明。"""
             self._assert_mutable()
             entry: dict[str, Any] = {
                 "type": "scheduler_job",
@@ -409,6 +418,7 @@ class Plugin:
             raise ValueError("plugin_api name is required")
 
         def decorator(func_or_cls: Any) -> Any:
+            """参数化装饰器闭包：登记插件间 API 声明。"""
             self._assert_mutable()
             entry: dict[str, Any] = {
                 "type": "plugin_api",
@@ -439,6 +449,7 @@ class Plugin:
             raise ValueError("plugin_hook name is required")
 
         def decorator(func_or_cls: Any) -> Any:
+            """参数化装饰器闭包：登记插件间 Hook 声明。"""
             self._assert_mutable()
             entry: dict[str, Any] = {
                 "type": "plugin_hook",
@@ -489,6 +500,7 @@ class Plugin:
             raise ValueError("frontend_component 不允许声明 scripts 额外脚本资源")
 
         def decorator(func_or_cls: Any) -> Any:
+            """参数化装饰器闭包：登记前端组件声明。"""
             self._assert_mutable()
             entry: dict[str, Any] = {
                 "type": "frontend_component",

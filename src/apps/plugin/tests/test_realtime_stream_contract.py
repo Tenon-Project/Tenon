@@ -78,6 +78,7 @@ def test_parallel_contract_upgrade_does_not_erase_prior_rules():
     barrier = Barrier(2)
 
     def upgrade(policy):
+        """栅栏对齐后尝试持久化契约，冲突时返回 False。"""
         close_old_connections()
         try:
             barrier.wait(timeout=5)

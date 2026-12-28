@@ -36,6 +36,7 @@ class LinuxPreheatTargetTests(TestCase):
             source.mkdir()
 
             def wheel(name, requires=()):
+                """在源目录构造带依赖声明的最小 wheel。"""
                 normalized = name.replace("-", "_")
                 dist = f"{normalized}-1.0.dist-info"
                 with ZipFile(source / f"{normalized}-1.0-py3-none-any.whl", "w") as archive:
@@ -60,6 +61,7 @@ class LinuxPreheatTargetTests(TestCase):
             env = {**os.environ, "PIP_CONFIG_FILE": os.devnull, "PIP_NO_INDEX": "1"}
 
             def pip(bootstrap, package, dest):
+                """以注入 marker 覆盖的引导脚本执行 pip download。"""
                 dest.mkdir()
                 return subprocess.run([
                     sys.executable, "-c", bootstrap, json.dumps(overrides), "download", "--no-index",
@@ -90,6 +92,7 @@ class LinuxPreheatTargetTests(TestCase):
     def _resolve(self, target):
         """以模拟 pip 解析指定目标的可下载文件集合。"""
         def emulate_pip(_job, cmd, **kwargs):
+            """按平台标签匹配度模拟 pip 解析并产出假 wheel 文件。"""
             platforms = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--platform"]
             supported = {str(tag) for tag in get_supported(version="311", platforms=platforms)}
             wheel_tags = {str(tag) for tag in parse_wheel_filename(_CU128)[3]}

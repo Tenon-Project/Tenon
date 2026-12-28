@@ -18,10 +18,12 @@ class RealtimeExecutor(ThreadPoolExecutor):
     """满载时立即拒绝，底层任务真正结束后才归还容量。"""
 
     def __init__(self, workers: int, pending: int, name: str) -> None:
+        """初始化有界执行器：``workers`` 个工作线程加 ``pending`` 个等待名额。"""
         super().__init__(max_workers=workers, thread_name_prefix=name)
         self.slots = BoundedSemaphore(workers + pending)
 
     def submit(self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
+        """提交任务；无剩余容量时立即抛出 ``RealtimeBusy``。"""
         if not self.slots.acquire(blocking=False):
             raise RealtimeBusy("实时连接繁忙")
         try:

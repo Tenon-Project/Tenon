@@ -1,7 +1,9 @@
+"""迁移旧 OTP 绑定到 2fa-totp 插件表并删除 auth.OTP 模型。"""
 from django.db import migrations
 
 
 def migrate_otp_to_plugin_table(apps, schema_editor):
+    """把旧 ``otp`` 表中的有效绑定逐行搬入插件绑定表（已存在则跳过）。"""
     from Tenon.table_prefix import prefixed_name
 
     otp_table = prefixed_name("otp")
@@ -44,10 +46,12 @@ def migrate_otp_to_plugin_table(apps, schema_editor):
 
 
 def reverse_migrate(apps, schema_editor):
+    """逆操作为空：搬移后的绑定不回写旧表。"""
     pass
 
 
 class Migration(migrations.Migration):
+    """迁移 OTP 数据到插件 2FA 绑定表并删除旧模型。"""
 
     dependencies = [
         ("app_auth", "0003_userlogindevice"),

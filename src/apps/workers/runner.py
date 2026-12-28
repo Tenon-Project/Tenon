@@ -57,6 +57,7 @@ class WorkerRunner:
             self._run_loop()
 
     def _run_loop(self):
+        """Worker 主循环：认领任务并分发，队列不可用时按指数退避重试。"""
         from src.apps.workers.execution import maintain_receipt_connection
         from src.apps.workers.task_queue import TaskQueue, WorkerQueueUnavailable
 
@@ -162,6 +163,7 @@ class WorkerRunner:
         lock = None
 
         def require_owner():
+            """校验当前仍持有该投递的所有权，防止租约被抢占后继续写结果。"""
             if delivery is not None:
                 TaskQueue.check_owner(delivery, lock)
 
@@ -214,6 +216,7 @@ class WorkerRunner:
                 self._ack_source_dlq(source_dlq_task_id, delivery)
                 return
         def honor_original_receipt():
+            """若原任务已有终态回执则跳过本次执行并确认源 DLQ 任务。"""
             if not delivery:
                 return False
             state = execution_state(task_id)
@@ -541,6 +544,7 @@ class WorkerRunner:
             return float(retry_after) if retry_after is not None else None
 
         def hold_unconfirmed():
+            """执行结果无法确认时保留投递等待核对，不自动重试。"""
             require_owner()
             persist_result({"status": "deferred", "reason": "execution_unconfirmed"})
             Log.error("Worker 执行结果待核对，未自动重试 task_id={}", task_id)

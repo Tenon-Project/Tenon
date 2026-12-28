@@ -1,3 +1,4 @@
+"""PostgreSQL 语义下 Secret claim/store 并发竞态的集成测试。"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -26,11 +27,13 @@ _EXPIRY = datetime(2099, 7, 17, 9, 0, tzinfo=timezone.utc)
 
 
 def _require_postgresql() -> None:
+    """非 PostgreSQL 后端时跳过本组竞态测试。"""
     if connection.vendor != "postgresql":
         pytest.skip("requires PostgreSQL unique-conflict and row-lock semantics")
 
 
 def _create_plugin(plugin_id: str) -> None:
+    """创建带 Secret 读写权限的测试插件。"""
     from src.apps.plugin.models import Plugin
 
     Plugin.objects.create(
@@ -44,6 +47,7 @@ def _create_plugin(plugin_id: str) -> None:
 
 
 def _claim_request(plugin_id: str, *, claim_token: str, value: str) -> SecretClaimRequest:
+    """构造指向同一 Secret 键的认领请求。"""
     return SecretClaimRequest(
         plugin_id=plugin_id,
         namespace="runtime",
@@ -56,11 +60,13 @@ def _claim_request(plugin_id: str, *, claim_token: str, value: str) -> SecretCla
 
 
 def _run_threads(*callbacks):
+    """用栅栏对齐后并发执行各回调，返回结果与异常列表。"""
     barrier = Barrier(len(callbacks))
     results: list[object] = []
     errors: list[BaseException] = []
 
     def run(callback) -> None:
+        """独立连接中等待栅栏后执行回调并收集结果或异常。"""
         close_old_connections()
         try:
             barrier.wait(5)
@@ -81,6 +87,7 @@ def _run_threads(*callbacks):
 
 @override_settings(CACHES=_LOCMEM_CACHES)
 def test_postgresql_same_secret_claim_converges_on_one_generation() -> None:
+    """相同认领事实的并发 claim 应收敛为同一代次，仅一方计为新建。"""
     _require_postgresql()
     plugin_id = "pg-secret-same"
     _create_plugin(plugin_id)
@@ -102,6 +109,7 @@ def test_postgresql_same_secret_claim_converges_on_one_generation() -> None:
 
 @override_settings(CACHES=_LOCMEM_CACHES)
 def test_postgresql_different_secret_claims_have_one_winner() -> None:
+    """不同事实的并发 claim 只能有一个赢家，另一方抛冲突。"""
     _require_postgresql()
     plugin_id = "pg-secret-different"
     _create_plugin(plugin_id)
@@ -125,6 +133,7 @@ def test_postgresql_different_secret_claims_have_one_winner() -> None:
 
 @override_settings(CACHES=_LOCMEM_CACHES)
 def test_postgresql_claim_and_legacy_store_cannot_overwrite_each_other() -> None:
+    """并发 claim 与 legacy store 互不覆盖，冲突方抛 PluginConflictError。"""
     _require_postgresql()
     plugin_id = "pg-secret-legacy"
     _create_plugin(plugin_id)
@@ -161,6 +170,7 @@ def test_postgresql_claim_and_legacy_store_cannot_overwrite_each_other() -> None
 
 @override_settings(CACHES=_LOCMEM_CACHES)
 def test_postgresql_late_old_delete_cannot_revoke_replacement_generation() -> None:
+    """迟到的旧代删除不能撤销已替换的新代认领。"""
     _require_postgresql()
     plugin_id = "pg-secret-replacement"
     _create_plugin(plugin_id)

@@ -149,6 +149,7 @@ def _workspace_ssh_cleanup_worker(payload=None):
     directory = _plugin_instance.ctx.data.repository("GiteaUserMapping")
 
     def read_page(page_number):
+        """读取用户目录映射的指定页并校验返回结构。"""
         result = directory.list(DataQuery(
             ordering=(DataSort("id"),), page=page_number, page_size=20, select=("user_id",),
         ))

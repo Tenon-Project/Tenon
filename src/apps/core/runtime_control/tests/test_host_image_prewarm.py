@@ -11,7 +11,9 @@ from src.apps.core.runtime_control.registry import NoEligibleRuntimeHost,Runtime
 class WarmGateway(FakeGateway):
     """记录镜像准备请求的假 Gateway，可配置准备状态与准备后回调。"""
 
-    def __init__(self):super().__init__();self.preparations=[];self.state='pulling';self.callback=None
+    def __init__(self):
+        """初始化准备记录、默认 pulling 状态与准备后回调。"""
+        super().__init__();self.preparations=[];self.state='pulling';self.callback=None
     def prepare_image(self,payload):
         """断言不存在真实租约（预热必须先于租约），记录请求并返回当前准备状态。"""
         assert not RuntimeLease.objects.exists(), 'prewarm must occur before a real runtime lease'
@@ -59,6 +61,7 @@ def test_cancellation_after_cache_query_does_not_acquire_lease():
     pool,_=_runtime_inventory();gateway=WarmGateway();gateway.state='ready'
     service=RuntimeControlService(gateway_client=gateway,image_preparation_enabled=True);request=args(pool)
     def cancel():
+        """镜像查询回调中立即取消启动。"""
         service.cancel_start(owner_plugin_id=request['owner_plugin_id'],resource_id=request['spec_value']['resource_id'],request_id=request['request_id'],idempotency_key=request['idempotency_key'])
     gateway.callback=cancel
     with pytest.raises(RuntimeControlError):service.prepare(**request)

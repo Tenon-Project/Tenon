@@ -62,6 +62,8 @@ def remove_legacy_web_status_settings(
 
 
 class Migration(migrations.Migration):
+    """删除 web_status 遗留设置行。"""
+
     dependencies = [
         ("setting", "0015_rename_settings_field_to_key"),
     ]

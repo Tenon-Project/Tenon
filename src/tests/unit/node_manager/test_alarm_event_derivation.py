@@ -37,7 +37,9 @@ class AlarmEventDerivationTests(BaseTestCase):
         bus = EventBus()
 
         def make_handler(name: str):
+            """为指定事件名构造捕获闭包。"""
             def handler(event: Event) -> None:
+                """把事件数据副本追加到捕获容器。"""
                 captured[name].append(dict(event.data))
             return handler
 

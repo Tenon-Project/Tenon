@@ -209,6 +209,7 @@ def _permission_approval_audit_content(
     approved = set(approved_permissions)
 
     def preview(values: set[str], *, limit: int = 12) -> str:
+        """生成权限集合的可读预览片段，超出条数时追加计数。"""
         ordered = sorted(values)
         visible = [value[:160] for value in ordered[:limit]]
         result = ", ".join(visible) or "无"

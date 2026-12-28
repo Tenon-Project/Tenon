@@ -1,3 +1,4 @@
+"""仪表盘 SSE 事件流定时器测试：负载合并推送与线程连接清理。"""
 from __future__ import annotations
 
 import threading
@@ -51,6 +52,7 @@ def test_real_dashboard_timer_coalesces_and_closes_thread_connection(monkeypatch
     original_callback = event_stream._emit_on_timer_thread
 
     def gated_callback(*args):
+        """等待放行信号后再执行原始回调，保证时序可控。"""
         assert release.wait(timeout=5)
         original_callback(*args)
 

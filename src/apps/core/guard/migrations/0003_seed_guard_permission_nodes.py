@@ -41,6 +41,8 @@ def unseed_guard_nodes(apps, schema_editor) -> None:
 
 
 class Migration(migrations.Migration):
+    """为既有部署补种 Guard 默认权限节点。"""
+
     dependencies = [
         ("core_guard", "0002_guardconfirmation_uniq_guard_confirmation_automation_idempotency_and_more"),
         ("permission_manager", "0020_userpermissionrevision_permissioncachestate_version_and_more"),

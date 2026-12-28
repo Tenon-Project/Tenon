@@ -1,3 +1,8 @@
+"""严格沙箱静态检查：校验插件清单与后端源码是否满足零信任边界。
+
+在插件加载 / 发布前对 ``plugin.yaml`` 与 ``backend/`` 源码做静态扫描，
+拦截高危导入、动态代码、跨插件后端访问与清单越权声明。
+"""
 from __future__ import annotations
 
 import ast
@@ -124,6 +129,7 @@ def _src_plugins_module_owner_index(parts: list[str]) -> int:
 
 
 def _is_internal_host_import(module_name: str) -> bool:
+    """判断模块名是否指向宿主内部包（含 ``src.<内部包>`` 形态）。"""
     parts = module_name.split(".")
     if parts[0] in INTERNAL_IMPORT_ROOTS:
         return True
@@ -159,6 +165,16 @@ DANGEROUS_BUILTIN_CALLS = frozenset({"eval", "exec", "compile", "breakpoint", "_
 
 @dataclass(frozen=True)
 class StrictSandboxIssue:
+    """单条严格沙箱检查结果。
+
+    Attributes:
+        code: 机器可读的问题码。
+        message: 人类可读的问题描述。
+        path: 相对插件目录的文件路径。
+        severity: 严重级别（``error`` / ``warning``）。
+        line: 源码行号（可选）。
+    """
+
     code: str
     message: str
     path: str = ""
@@ -166,6 +182,7 @@ class StrictSandboxIssue:
     line: int | None = None
 
     def to_dict(self) -> dict:
+        """转换为可序列化字典，省略空路径与无行号字段。"""
         data = {
             "code": self.code,
             "message": self.message,
@@ -180,15 +197,25 @@ class StrictSandboxIssue:
 
 @dataclass(frozen=True)
 class StrictSandboxReport:
+    """单个插件的严格沙箱检查报告。
+
+    Attributes:
+        plugin_id: 插件标识。
+        plugin_dir: 插件目录。
+        issues: 检查发现的问题元组。
+    """
+
     plugin_id: str
     plugin_dir: str
     issues: tuple[StrictSandboxIssue, ...] = field(default_factory=tuple)
 
     @property
     def valid(self) -> bool:
+        """不存在 error 级问题时返回 ``True``。"""
         return not any(issue.severity == "error" for issue in self.issues)
 
     def to_dict(self) -> dict:
+        """转换为可序列化字典。"""
         return {
             "plugin_id": self.plugin_id,
             "plugin_dir": self.plugin_dir,
@@ -198,6 +225,11 @@ class StrictSandboxReport:
 
 
 def _read_manifest(plugin_dir: str) -> tuple[dict, list[StrictSandboxIssue]]:
+    """读取并解析插件清单。
+
+    Returns:
+        ``(清单字典, 问题列表)``；缺失或解析失败时清单为空字典。
+    """
     manifest_path = os.path.join(plugin_dir, "plugin.yaml")
     if not os.path.isfile(manifest_path):
         return {}, [StrictSandboxIssue("manifest_missing", "缺少 plugin.yaml", manifest_path)]
@@ -212,6 +244,7 @@ def _read_manifest(plugin_dir: str) -> tuple[dict, list[StrictSandboxIssue]]:
 
 
 def _relative(path: str, base: str) -> str:
+    """返回相对 ``base`` 的路径；无法计算时原样返回。"""
     try:
         return os.path.relpath(path, base)
     except ValueError:
@@ -219,18 +252,22 @@ def _relative(path: str, base: str) -> str:
 
 
 def _module_root(module_name: str) -> str:
+    """返回模块名的顶层包名。"""
     return str(module_name or "").split(".", 1)[0]
 
 
 def _matches_module(module_name: str, blocked: str) -> bool:
+    """判断模块名是否为被禁模块本身或其子模块。"""
     return module_name == blocked or module_name.startswith(f"{blocked}.")
 
 
 def _is_direct_network_import(module_name: str) -> bool:
+    """判断模块名是否命中直连网络模块清单。"""
     return any(_matches_module(module_name, blocked) for blocked in DIRECT_NETWORK_IMPORTS)
 
 
 def _is_dangerous_import(module_name: str) -> bool:
+    """判断模块名是否命中高危模块清单。"""
     return any(_matches_module(module_name, blocked) for blocked in DANGEROUS_IMPORTS)
 
 
@@ -250,6 +287,7 @@ def _is_other_plugin_import(plugin_id: str, module_name: str) -> bool:
 
 
 def _is_legacy_sdk_import(module_name: str) -> bool:
+    """判断模块名是否命中已移除的旧版 SDK 清单。"""
     return any(_matches_module(module_name, blocked) for blocked in LEGACY_SDK_IMPORTS)
 
 
@@ -262,6 +300,7 @@ def _append_import_issue(
     *,
     api_v2: bool,
 ):
+    """按优先级检查单个导入模块并追加对应问题。"""
     if not module_name:
         return
     if api_v2 and _matches_module(module_name, API_V2_LEGACY_DATA_IMPORT):
@@ -326,6 +365,16 @@ def _append_import_issue(
 
 
 def _validate_manifest(plugin_id: str, manifest: dict, plugin_dir: str) -> list[StrictSandboxIssue]:
+    """校验插件清单的字段、权限、路由与运行时配置合规性。
+
+    Args:
+        plugin_id: 插件标识。
+        manifest: 已解析的清单字典。
+        plugin_dir: 插件目录（用于定位 plugin.yaml）。
+
+    Returns:
+        发现的问题列表。
+    """
     issues: list[StrictSandboxIssue] = []
     manifest_path = os.path.join(plugin_dir, "plugin.yaml")
 
@@ -430,6 +479,7 @@ def _validate_manifest(plugin_id: str, manifest: dict, plugin_dir: str) -> list[
 
 
 def _is_sdk_context_value(node: ast.AST) -> bool:
+    """判断表达式节点是否为 SDK 上下文对象（``ctx`` / ``self.context`` / ``get_context()``）。"""
     if isinstance(node, ast.Name):
         return node.id in {'ctx', 'context'}
     if isinstance(node, ast.Attribute):
@@ -449,6 +499,17 @@ def _validate_backend_file(
     *,
     api_v2: bool,
 ) -> list[StrictSandboxIssue]:
+    """静态扫描单个后端 Python 源文件。
+
+    Args:
+        plugin_id: 插件标识。
+        filepath: 源文件路径。
+        root_dir: 插件根目录（用于计算相对路径）。
+        api_v2: 清单是否声明 ``api_version: 2``。
+
+    Returns:
+        该文件发现的问题列表。
+    """
     relpath = _relative(filepath, root_dir)
     try:
         with open(filepath, "r", encoding="utf-8") as fh:
@@ -559,6 +620,7 @@ def _check_cross_plugin_model_import(
 
 
 def _iter_backend_files(plugin_dir: str) -> Iterable[str]:
+    """枚举插件 ``backend/`` 目录下全部 Python 文件。"""
     backend_dir = os.path.join(plugin_dir, "backend")
     if not os.path.isdir(backend_dir):
         return []
@@ -571,6 +633,7 @@ def _iter_backend_files(plugin_dir: str) -> Iterable[str]:
 
 
 def validate_plugin_directory(plugin_dir: str) -> StrictSandboxReport:
+    """校验单个插件目录（清单 + 全部后端源码）并生成报告。"""
     manifest, issues = _read_manifest(plugin_dir)
     plugin_id = str(manifest.get("id") or os.path.basename(plugin_dir)).strip()
     issues.extend(_validate_manifest(plugin_id, manifest, plugin_dir))
@@ -598,6 +661,14 @@ def validate_plugins_directory(plugins_dir: str) -> list[StrictSandboxReport]:
 
 
 def build_strict_sandbox_summary(reports: Iterable[StrictSandboxReport]) -> dict:
+    """汇总多份检查报告为统计摘要。
+
+    Args:
+        reports: 各插件的检查报告。
+
+    Returns:
+        含总数、通过 / 未通过数、问题计数与逐插件明细的摘要字典。
+    """
     report_list = list(reports)
     issue_count = sum(len(report.issues) for report in report_list)
     error_count = sum(1 for report in report_list for issue in report.issues if issue.severity == "error")

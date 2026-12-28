@@ -1,3 +1,4 @@
+"""新增插件开发者工具任务表（校验/测试/分析/画像）。"""
 import uuid
 
 from django.db import migrations, models
@@ -5,6 +6,7 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """创建 plugin_devtools_job 任务表。"""
 
     dependencies = [
         ("plugin", "0022_plugin_lifecycle_history"),

@@ -1,9 +1,8 @@
-"""PostgreSQL-backed audit delivery with separate bounded ingestion and consumption.
+"""基于 PostgreSQL 的审计投递：接收与消费分离且均有界。
 
-Acknowledgement means durable acceptance, never just insertion into RAM. Business
-transactions append their audit in the same transaction; independent callers use
-one dedicated writer thread to coalesce acknowledgements. A consumer materializes
-operation records independently of request/worker execution.
+「确认」意味着持久化受理，而不仅是写入内存。业务事务在同一事务内追加
+审计；独立调用方使用专用写线程合并确认。消费者独立于请求 / Worker
+执行过程物化操作记录。
 """
 from __future__ import annotations
 
@@ -40,15 +39,16 @@ MAX_QUEUED_RECORD_BYTES = 128 * 1024
 
 
 class AuditDeliveryUnavailable(RuntimeError):
-    """Durable acceptance could not be confirmed; caller must not assume success."""
+    """无法确认持久化受理；调用方不得假定成功。"""
 
 
 def enabled() -> bool:
-    """Feature gate permits staged schema-first deployment; PostgreSQL is required."""
+    """功能开关允许模式先行分阶段部署；要求 PostgreSQL。"""
     return bool(settings.TENON_AUDIT_DURABLE_DELIVERY and connection.vendor == "postgresql")
 
 
 def operation_record(record: object) -> bool:
+    """判断记录是否属于操作类审计（含模块注册表声明的自定义类别）。"""
     return isinstance(record, AuditRecord) and (
         record.category == "operation"
         or (
@@ -59,6 +59,17 @@ def operation_record(record: object) -> bool:
 
 
 def envelope(event: DomainEvent) -> AuditDelivery:
+    """把领域事件封装为待投递的审计信封行。
+
+    Args:
+        event: 领域事件。
+
+    Returns:
+        含序列化记录与队列字节数的待投递行。
+
+    Raises:
+        ValueError: 类别不支持、字段超出声明长度或 IP 非法时抛出。
+    """
     if not operation_record(event.payload):
         raise ValueError("unsupported audit delivery category")
     record = event.payload
@@ -83,6 +94,7 @@ def envelope(event: DomainEvent) -> AuditDelivery:
 
 
 def _require_synchronous_commit() -> None:
+    """强制当前事务同步提交，确保回执确认是真实持久化边界。"""
     # Receipt acknowledgement is a durability boundary, not merely SQL
     # completion. Never inherit an asynchronous session-level commit setting.
     with connection.cursor() as cursor:
@@ -90,7 +102,7 @@ def _require_synchronous_commit() -> None:
 
 
 def persist(rows: list[AuditDelivery]) -> None:
-    """Durably accept an event once; PG conflict ignore is restricted to event UUID."""
+    """持久化受理事件一次；PG 冲突忽略仅限定在事件 UUID 上。"""
     if not rows:
         return
     # The audit's receipt is durable even after deletion of its outbox row. A
@@ -101,12 +113,13 @@ def persist(rows: list[AuditDelivery]) -> None:
 
 
 def _due():
+    """返回已到期且未被锁定的待投递行（SKIP LOCKED）。"""
     return AuditDelivery.objects.select_for_update(skip_locked=True).filter(
         next_attempt_at__lte=timezone.now()).order_by("next_attempt_at", "occurred_at", "event_id")
 
 
 def _materialize_locked(pending: list[AuditDelivery]) -> int:
-    """Materialize the exact locked rows and remove their durable receipts."""
+    """物化已锁定的精确行集并删除其持久化回执。"""
     from src.apps.user_manager.models import User
 
     if not pending:
@@ -137,10 +150,10 @@ def _materialize_locked(pending: list[AuditDelivery]) -> int:
 
 
 def consume_batch(limit: int = BATCH_SIZE) -> int:
-    """Lock and materialize bounded deliveries in one PG transaction.
+    """在单个 PG 事务内锁定并物化有界投递批次。
 
-    No intermediate acknowledgement; process death or DB failure rolls the whole
-    transaction back. SKIP LOCKED makes multiple processes safe and bounded.
+    无中间确认；进程死亡或数据库失败会回滚整个事务。
+    SKIP LOCKED 使多进程消费安全且有界。
     """
     with transaction.atomic():
         pending = list(_due()[:limit])
@@ -150,7 +163,7 @@ def consume_batch(limit: int = BATCH_SIZE) -> int:
 
 
 def isolate_invalid_delivery() -> None:
-    """A deterministic bad row must not starve other rows; retain the exact row."""
+    """确定性坏行不得饿死其他行；原样保留该行并按指数退避延迟。"""
     with transaction.atomic():
         row = _due().first()
         if row is None:
@@ -169,9 +182,10 @@ def isolate_invalid_delivery() -> None:
 
 
 class AuditDeliveryRuntime:
-    """Per-process bounded threads. PostgreSQL is the durable queue and receipt."""
+    """每进程有界线程组；PostgreSQL 是持久队列与回执存储。"""
 
     def __init__(self):
+        """初始化有界队列、唤醒事件与写 / 消费线程（不启动）。"""
         self.queue: Queue = Queue(maxsize=QUEUE_SIZE)
         self.wake = threading.Event()
         self.stop_event = threading.Event()
@@ -180,10 +194,19 @@ class AuditDeliveryRuntime:
         self.consumer = threading.Thread(target=self._consume, daemon=True, name="audit-delivery-consumer")
 
     def start(self) -> None:
+        """启动写线程与消费线程。"""
         self.writer.start()
         self.consumer.start()
 
     def submit(self, row: AuditDelivery) -> None:
+        """提交待投递行并等待持久化确认。
+
+        Args:
+            row: 待投递审计行。
+
+        Raises:
+            AuditDeliveryUnavailable: 运行时停止、确认超时或降级受理失败时抛出。
+        """
         future = Future()
         fallback = False
         with self._submit_lock:
@@ -213,6 +236,7 @@ class AuditDeliveryRuntime:
             raise AuditDeliveryUnavailable("audit durable acceptance timed out") from exc
 
     def _write(self) -> None:
+        """写线程主循环：时间窗内合并批量入队，失败时向全部等待者回报失败。"""
         try:
             while not self.stop_event.is_set() or not self.queue.empty():
                 try:
@@ -249,6 +273,7 @@ class AuditDeliveryRuntime:
             connections.close_all()
 
     def _consume(self) -> None:
+        """消费线程主循环：批量物化到期投递，坏行隔离后延迟重试。"""
         try:
             while not self.stop_event.is_set():
                 try:
@@ -276,6 +301,7 @@ class AuditDeliveryRuntime:
             connections.close_all()
 
     def stop(self, timeout: float = 5.0) -> None:
+        """停止接收新提交并限时等待写 / 消费线程退出。"""
         with self._submit_lock:
             self.stop_event.set()
         self.wake.set()
@@ -289,6 +315,7 @@ _pid = 0
 
 
 def _reset_after_fork() -> None:
+    """fork 后重置进程级运行时状态，避免复用父进程锁与线程句柄。"""
     # Never reuse a parent's locks or background thread descriptors. Normal ASGI
     # preload creates no threads; workers start at lifespan/first request.
     global _runtime, _pid, _lock
@@ -302,6 +329,7 @@ if hasattr(os, "register_at_fork"):
 
 
 def get_runtime() -> AuditDeliveryRuntime:
+    """获取（或按当前进程惰性创建）审计投递运行时。"""
     global _runtime, _pid
     with _lock:
         if _runtime is None or _pid != os.getpid():
@@ -312,11 +340,13 @@ def get_runtime() -> AuditDeliveryRuntime:
 
 
 def start_if_enabled() -> None:
+    """功能启用时启动投递运行时。"""
     if enabled():
         get_runtime()
 
 
 def stop_if_running() -> None:
+    """停止当前进程的投递运行时（进程退出钩子）。"""
     global _runtime
     with _lock:
         runtime = _runtime if _pid == os.getpid() else None
@@ -329,7 +359,7 @@ atexit.register(stop_if_running)
 
 
 def deliver(event: DomainEvent) -> None:
-    """Accept atomically with any active business transaction, otherwise coalesce."""
+    """在活跃业务事务内原子受理，否则经运行时合并投递。"""
     transactional = connection.in_atomic_block or not connection.get_autocommit()
     try:
         row = envelope(event)

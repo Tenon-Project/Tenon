@@ -12,6 +12,7 @@ def test_lfs_metadata_raw_body_survives_drf_plugin_route_parser(monkeypatch):
     captured = {}
 
     def handler(request, *, plugin_id, route_path):
+        """捕获到达插件路由的原始请求体、解析结果与内容类型头。"""
         captured.update(body=request.body, parsed=request.data,
                         content_type=request.headers["Content-Type"],
                         original_type=request.headers["X-Original-LFS-Content-Type"])

@@ -1,3 +1,4 @@
+"""创建用户会话撤销事件表 UserSessionRevocationEvent。"""
 import uuid
 
 from django.db import migrations, models
@@ -5,6 +6,7 @@ import django.utils.timezone
 
 
 class Migration(migrations.Migration):
+    """创建 user_session_revocation_events 表（幂等记录会话撤销）。"""
 
     dependencies = [
         ("app_auth", "0009_restore_password_reset_recovery"),

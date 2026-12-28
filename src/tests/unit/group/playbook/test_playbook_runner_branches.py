@@ -93,6 +93,7 @@ class _SyncQueryset:
 def _sta(fn, **kw):
     """sync_to_async 替身：返回立即执行 fn 的 async 包装。"""
     async def _wrapper(*args, **kwargs):
+        """立即同步执行原函数并返回结果。"""
         return fn(*args, **kwargs)
     return _wrapper
 

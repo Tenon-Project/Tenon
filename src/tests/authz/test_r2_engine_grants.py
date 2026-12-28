@@ -148,9 +148,11 @@ class ResourceAuthzR2Base(TestCase):
     # ── 辅助方法 ────────────────────────────────────────────────────────
 
     def _perm_group(self, key: str, weight: int) -> PermissionGroup:
+        """创建权限组并返回实例。"""
         return PermissionGroup.objects.create(key=key, name=key, weight=weight)
 
     def _member(self, user: User, group: PermissionGroup, contexts: dict | None = None) -> UserGroupMembership:
+        """创建用户组成员关系并失效授权缓存。"""
         membership = UserGroupMembership.objects.create(user=user, group=group, contexts=contexts or {})
         invalidate_resource_authz_cache(immediate=True)
         return membership
@@ -166,6 +168,7 @@ class ResourceAuthzR2Base(TestCase):
         template: ResourceRoleTemplate | None = None,
         permission_codes: list[str] | None = None,
     ) -> ResourceGrant:
+        """创建资源授权记录并失效授权缓存。"""
         grant = ResourceGrant.objects.create(
             principal_type=principal_type,
             principal_id=principal_id,
@@ -179,12 +182,14 @@ class ResourceAuthzR2Base(TestCase):
         return grant
 
     def _visible_node_uuids(self, user: User, code: str = "node.view") -> set[str]:
+        """返回授权服务列表过滤后可见节点的 UUID 集合。"""
         return {
             str(u)
             for u in default_resource_authz_service.filter_nodes(user, code).values_list("uuid", flat=True)
         }
 
     def _all_node_uuids(self) -> set[str]:
+        """返回数据库中全部节点的 UUID 集合。"""
         return {str(u) for u in Node.objects.values_list("uuid", flat=True)}
 
     def _assert_node_list_single_parity(self, user: User, code: str = "node.view") -> set[str]:
@@ -213,6 +218,7 @@ class ResourceAuthzR2Base(TestCase):
         return visible
 
     def _auth_headers(self, user: User | None = None) -> dict:
+        """生成指定用户（默认管理员）的 Bearer 认证头。"""
         actor = user or self.admin
         token = generate_access_token(actor.id, actor.userName)
         return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
@@ -551,6 +557,7 @@ class ScopeIdAndTemplateValidationTest(ResourceAuthzR2Base):
     """F14：作用域 ID 严格类型校验与模板 PATCH 跨字段校验。"""
 
     def _post(self, url: str, payload: dict, user: User | None = None) -> int:
+        """以 JSON 请求体 POST 到指定 URL 并返回状态码。"""
         response = Client().post(
             url,
             data=json.dumps(payload),
@@ -638,6 +645,7 @@ class GrantIdempotencyAndTemplateTransactionTest(ResourceAuthzR2Base):
     """F17：授权 POST 幂等去重、模板写路径事务与审计、授权 PATCH 加锁范围。"""
 
     def _create_payload(self, **overrides) -> dict:
+        """构造节点授权创建请求体，可按关键字覆盖字段。"""
         payload = {
             "principalType": "user",
             "principalId": self.user_a.id,
@@ -650,6 +658,7 @@ class GrantIdempotencyAndTemplateTransactionTest(ResourceAuthzR2Base):
         return payload
 
     def _post_grant(self, payload: dict) -> tuple[int, dict]:
+        """POST 授权创建接口并返回状态码与响应体。"""
         response = Client().post(
             GRANT_CREATE_URL,
             data=json.dumps(payload),
@@ -833,6 +842,7 @@ class GrantConcurrentIdempotencyPostgresTest(TransactionTestCase):
         lock = threading.Lock()
 
         def _worker() -> None:
+            """栅栏对齐后并发提交同一授权 POST 并收集状态与错误。"""
             close_old_connections()
             try:
                 barrier.wait(timeout=10)

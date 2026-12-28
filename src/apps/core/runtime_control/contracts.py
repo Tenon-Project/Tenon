@@ -1,3 +1,8 @@
+"""运行时控制冻结契约：类型化 DTO 与不可信 payload 的严格校验。
+
+定义 Host / Pool / Placement / Lease / 启动与停止命令等跨层契约；
+所有不可信输入必须经本模块解析器校验后才允许进入运行时控制服务。
+"""
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +16,7 @@ from urllib.parse import urlsplit
 
 
 class ContractValidationError(ValueError):
-    """Raised when an untrusted Runtime payload violates the frozen contract."""
+    """不可信 Runtime payload 违反冻结契约时抛出。"""
 
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -65,7 +70,7 @@ _STOP_NOTICE_REASONS = {
 
 
 def _is_loopback_http_hostname(hostname: str | None) -> bool:
-    """Recognize IP loopback and the RFC 6761 localhost domain only."""
+    """仅识别 IP 回环地址与 RFC 6761 localhost 域名。"""
     if not hostname:
         return False
     normalized = hostname.rstrip(".").lower()
@@ -81,6 +86,11 @@ def _is_loopback_http_hostname(hostname: str | None) -> bool:
 
 
 def _record(value: object, *, path: str, fields: set[str]) -> dict:
+    """校验值为字段集合完全匹配的 Mapping。
+
+    Raises:
+        ContractValidationError: 非对象、含未知字段或缺失字段时抛出。
+    """
     if not isinstance(value, Mapping):
         raise ContractValidationError(f"{path} must be an object")
     payload = dict(value)
@@ -94,6 +104,7 @@ def _record(value: object, *, path: str, fields: set[str]) -> dict:
 
 
 def _integer(value: object, *, path: str, minimum: int, maximum: int | None = None) -> int:
+    """校验整数并收敛到 ``[minimum, maximum]`` 范围内。"""
     if isinstance(value, bool) or not isinstance(value, int):
         raise ContractValidationError(f"{path} must be an integer")
     if value < minimum or (maximum is not None and value > maximum):
@@ -102,12 +113,14 @@ def _integer(value: object, *, path: str, minimum: int, maximum: int | None = No
 
 
 def _boolean(value: object, *, path: str) -> bool:
+    """校验值是否为布尔类型。"""
     if not isinstance(value, bool):
         raise ContractValidationError(f"{path} must be a boolean")
     return value
 
 
 def _text(value: object, *, path: str, minimum: int = 1, maximum: int = 255) -> str:
+    """校验字符串：无首尾空白、长度受限且不含控制字符。"""
     if not isinstance(value, str) or value != value.strip() or not minimum <= len(value) <= maximum:
         raise ContractValidationError(f"{path} is invalid")
     if any(ord(char) < 32 or ord(char) == 127 for char in value):
@@ -116,6 +129,7 @@ def _text(value: object, *, path: str, minimum: int = 1, maximum: int = 255) -> 
 
 
 def _uuid(value: object, *, path: str, allow_none: bool = False) -> str | None:
+    """校验 UUID 字符串并返回规范小写形式；``allow_none`` 时允许 ``None``。"""
     if value is None and allow_none:
         return None
     if not isinstance(value, str):
@@ -131,12 +145,14 @@ def _uuid(value: object, *, path: str, allow_none: bool = False) -> str | None:
 
 
 def _digest(value: object, *, path: str) -> str:
+    """校验 ``sha256:<64 位十六进制>`` 格式的不可变摘要。"""
     if not isinstance(value, str) or not _DIGEST.fullmatch(value):
         raise ContractValidationError(f"{path} must be an immutable sha256 digest")
     return value
 
 
 def _identifier(value: object, *, path: str) -> str:
+    """校验标识符文本（字母数字开头，允许 ``._:-``，最长 128）。"""
     text = _text(value, path=path, maximum=128)
     if not _IDENTIFIER.fullmatch(text):
         raise ContractValidationError(f"{path} is invalid")
@@ -144,6 +160,7 @@ def _identifier(value: object, *, path: str) -> str:
 
 
 def _reference(value: object, *, path: str, schemes: set[str]) -> str:
+    """校验不透明资源引用：scheme 白名单 + 路径段合法性。"""
     text = _text(value, path=path, maximum=500)
     if not _REFERENCE.fullmatch(text):
         raise ContractValidationError(f"{path} must be an opaque reference")
@@ -157,6 +174,7 @@ def _reference(value: object, *, path: str, schemes: set[str]) -> str:
 
 
 def _architecture(value: object, *, path: str) -> str:
+    """校验 CPU 架构标识是否在支持集合内。"""
     text = _text(value, path=path, maximum=32)
     if text not in _ARCHITECTURES:
         raise ContractValidationError(f"{path} is unsupported")
@@ -164,6 +182,7 @@ def _architecture(value: object, *, path: str) -> str:
 
 
 def _choice(value: object, *, path: str, choices: set[str]) -> str:
+    """校验枚举取值是否在允许集合内。"""
     text = _text(value, path=path, maximum=64)
     if text not in choices:
         raise ContractValidationError(f"{path} is invalid")
@@ -171,6 +190,7 @@ def _choice(value: object, *, path: str, choices: set[str]) -> str:
 
 
 def _sequence(value: object, *, path: str, maximum: int = 128) -> list:
+    """校验值为序列（排除字符串 / 字节串）并限制最大条数。"""
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
         raise ContractValidationError(f"{path} must be an array")
     result = list(value)
@@ -180,6 +200,7 @@ def _sequence(value: object, *, path: str, maximum: int = 128) -> list:
 
 
 def _hostname(value: object, *, path: str) -> str:
+    """校验主机名或 IP 地址并返回规范形式（IP 去前导零变体）。"""
     text = _text(value, path=path, maximum=253).lower()
     if "://" in text or "/" in text or text.endswith("."):
         raise ContractValidationError(f"{path} must be a hostname or an IP address")
@@ -200,6 +221,7 @@ def _hostname(value: object, *, path: str) -> str:
 
 
 def _base_path(value: object) -> str:
+    """校验 base_path：绝对路径、以 / 结尾、无 ``.``/``..`` 段与查询片段。"""
     text = _text(value, path="runtime_spec.base_path", maximum=500)
     if not text.startswith("/") or not text.endswith("/") or "//" in text or "?" in text or "#" in text:
         raise ContractValidationError("runtime_spec.base_path is invalid")
@@ -210,6 +232,8 @@ def _base_path(value: object) -> str:
 
 @dataclass(frozen=True)
 class RuntimeResourcesSpec:
+    """运行时资源配额规格（CPU / 内存 / 进程数 / 文件句柄 / 最长运行时间）。"""
+
     cpu_millicores: int
     cpu_weight: int
     memory_high_bytes: int
@@ -220,6 +244,7 @@ class RuntimeResourcesSpec:
     max_runtime_seconds: int
 
     def to_dict(self) -> dict[str, int]:
+        """转换为可序列化字典。"""
         return {
             "cpu_millicores": self.cpu_millicores,
             "cpu_weight": self.cpu_weight,
@@ -234,6 +259,8 @@ class RuntimeResourcesSpec:
 
 @dataclass(frozen=True)
 class RuntimeVolumeSpec:
+    """运行时卷规格（容量 / inode / 单文件 / tmpfs 上限与属主）。"""
+
     volume_ref: str
     storage_mode: str
     bytes_logical_limit: int
@@ -244,6 +271,7 @@ class RuntimeVolumeSpec:
     gid: int
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化字典。"""
         return {
             "volume_ref": self.volume_ref,
             "storage_mode": self.storage_mode,
@@ -258,12 +286,15 @@ class RuntimeVolumeSpec:
 
 @dataclass(frozen=True)
 class RuntimeIoSpec:
+    """运行时磁盘 IO 限速规格（读写带宽与 IOPS）。"""
+
     read_bps: int
     write_bps: int
     read_iops: int
     write_iops: int
 
     def to_dict(self) -> dict[str, int]:
+        """转换为可序列化字典。"""
         return {
             "read_bps": self.read_bps,
             "write_bps": self.write_bps,
@@ -274,6 +305,8 @@ class RuntimeIoSpec:
 
 @dataclass(frozen=True)
 class RuntimeNetworkSpec:
+    """运行时网络出站规格（带宽 / 连接数 / DNS 策略 / 主机与端口白名单）。"""
+
     egress_bps: int
     max_connections: int
     dns_policy: str
@@ -281,6 +314,7 @@ class RuntimeNetworkSpec:
     allowed_ports: tuple[int, ...]
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化字典（元组字段转为列表）。"""
         return {
             "egress_bps": self.egress_bps,
             "max_connections": self.max_connections,
@@ -292,11 +326,14 @@ class RuntimeNetworkSpec:
 
 @dataclass(frozen=True)
 class RuntimeSecretFileSpec:
+    """Secret 文件挂载规格（引用 / 挂载路径 / 只读权限位）。"""
+
     secret_ref: str
     mount_path: str
     mode: int
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化字典。"""
         return {
             "secret_ref": self.secret_ref,
             "mount_path": self.mount_path,
@@ -306,6 +343,8 @@ class RuntimeSecretFileSpec:
 
 @dataclass(frozen=True)
 class RuntimeSpec:
+    """运行时完整启动规格（镜像 / 资源 / 卷 / IO / 网络 / Secret / 环境）。"""
+
     schema_version: int
     resource_id: str
     owner_user_id: int
@@ -323,6 +362,7 @@ class RuntimeSpec:
     image_pull_policy: str
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化字典（嵌套规格递归展开）。"""
         return {
             "schema_version": self.schema_version,
             "resource_id": self.resource_id,
@@ -343,6 +383,7 @@ class RuntimeSpec:
 
 
 def _parse_resources(value: object) -> RuntimeResourcesSpec:
+    """解析并校验资源配额字段，含内存高低水位一致性检查。"""
     payload = _record(value, path="runtime_spec.resources", fields={
         "cpu_millicores", "cpu_weight", "memory_high_bytes", "memory_max_bytes",
         "memory_swap_max_bytes", "pids_max", "nofile_max", "max_runtime_seconds",
@@ -364,6 +405,7 @@ def _parse_resources(value: object) -> RuntimeResourcesSpec:
 
 
 def _parse_volume(value: object) -> RuntimeVolumeSpec:
+    """解析并校验卷规格：子限额不得超过总容量。"""
     payload = _record(value, path="runtime_spec.volume", fields={
         "volume_ref", "storage_mode", "bytes_logical_limit", "inodes_logical_limit",
         "single_file_bytes", "tmpfs_bytes", "uid", "gid",
@@ -386,6 +428,7 @@ def _parse_volume(value: object) -> RuntimeVolumeSpec:
 
 
 def _parse_io(value: object) -> RuntimeIoSpec:
+    """解析并校验 IO 限速字段。"""
     payload = _record(value, path="runtime_spec.io", fields={"read_bps", "write_bps", "read_iops", "write_iops"})
     return RuntimeIoSpec(
         read_bps=_integer(payload["read_bps"], path="runtime_spec.io.read_bps", minimum=1),
@@ -396,6 +439,7 @@ def _parse_io(value: object) -> RuntimeIoSpec:
 
 
 def _parse_network(value: object) -> RuntimeNetworkSpec:
+    """解析并校验网络规格：白名单去重，deny_all 不得携带条目。"""
     payload = _record(value, path="runtime_spec.network", fields={
         "egress_bps", "max_connections", "dns_policy", "allowed_hosts", "allowed_ports",
     })
@@ -418,6 +462,7 @@ def _parse_network(value: object) -> RuntimeNetworkSpec:
 
 
 def _parse_secret_files(value: object) -> tuple[RuntimeSecretFileSpec, ...]:
+    """解析并校验 Secret 文件挂载：路径唯一、位于 /run/secrets 下且只读。"""
     entries = _sequence(value, path="runtime_spec.secret_files", maximum=32)
     parsed: list[RuntimeSecretFileSpec] = []
     seen_paths: set[str] = set()
@@ -449,6 +494,7 @@ def _parse_environment(
     *,
     network: RuntimeNetworkSpec,
 ) -> tuple[tuple[str, str], ...]:
+    """解析并校验宿主环境变量：仅允许白名单键，Panel URL 受网络白名单约束。"""
     if not isinstance(value, Mapping) or len(value) > 8:
         raise ContractValidationError("runtime_spec.environment must be an object")
     allowed = set(value)
@@ -511,7 +557,7 @@ def _parse_environment(
 
 
 def _parse_plugin_environment(value: object) -> tuple[tuple[str, str], ...]:
-    """Validate opaque, non-secret environment values owned by a plugin."""
+    """校验插件自有、非敏感的不透明环境值（限条数与字节总量）。"""
     if not isinstance(value, Mapping):
         raise ContractValidationError(
             "runtime_spec.plugin_environment must be an object"
@@ -554,6 +600,7 @@ def _parse_plugin_environment(value: object) -> tuple[tuple[str, str], ...]:
 
 
 def parse_runtime_spec(value: object) -> RuntimeSpec:
+    """解析并校验完整运行时启动规格。"""
     payload = _record(value, path="runtime_spec", fields={
         "schema_version", "resource_id", "owner_user_id", "project_id", "image_digest",
         "resources", "volume", "io", "network", "secret_files", "environment",
@@ -582,6 +629,8 @@ def parse_runtime_spec(value: object) -> RuntimeSpec:
 
 @dataclass(frozen=True)
 class RuntimeHostCapability:
+    """宿主能力探测报告（隔离 / 配额 / 网络 / 存储后端等声明）。"""
+
     schema_version: int
     contract: str
     host_id: str
@@ -608,6 +657,7 @@ class RuntimeHostCapability:
 
     @property
     def supports_hostile_multitenant(self) -> bool:
+        """全部敌意多租户隔离能力齐备时返回 ``True``。"""
         return all((
             self.container,
             self.non_root,
@@ -620,6 +670,7 @@ class RuntimeHostCapability:
         ))
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化字典；旧版签名探测省略存储后端字段。"""
         value = {
             "schema_version": self.schema_version,
             "contract": self.contract,
@@ -648,6 +699,7 @@ class RuntimeHostCapability:
 
 
 def parse_runtime_host_capability(value: object) -> RuntimeHostCapability:
+    """解析并校验宿主能力报告，含存储后端与配额指标一致性检查。"""
     fields = {
         "schema_version", "contract", "host_id", "host_instance_id", "agent_version",
         "agent_digest", "architecture", "challenge", "reported_at", "container", "non_root",
@@ -714,6 +766,8 @@ def parse_runtime_host_capability(value: object) -> RuntimeHostCapability:
 
 @dataclass(frozen=True)
 class RuntimePlacement:
+    """资源放置决策（宿主 / 目标类型 / 存储位置 / 代理端点 / 版本）。"""
+
     placement_id: str
     resource_id: str
     pool_id: str
@@ -731,6 +785,7 @@ class RuntimePlacement:
     version: int
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化字典。"""
         return {
             "placement_id": self.placement_id,
             "resource_id": self.resource_id,
@@ -751,6 +806,7 @@ class RuntimePlacement:
 
 
 def parse_resource_placement(value: object) -> RuntimePlacement:
+    """解析并校验资源放置：节点类目标必须携带 node_uuid，其余禁止。"""
     fields = {
         "placement_id", "resource_id", "pool_id", "target_kind", "host_id", "node_uuid",
         "host_instance_id", "architecture", "storage_mode", "storage_location_ref",
@@ -784,6 +840,8 @@ def parse_resource_placement(value: object) -> RuntimePlacement:
 
 @dataclass(frozen=True)
 class RuntimeLease:
+    """运行时租约（持有者 / fencing epoch / 状态与时间窗）。"""
+
     lease_id: str
     resource_id: str
     placement_id: str
@@ -799,6 +857,7 @@ class RuntimeLease:
     config_version: int
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化字典。"""
         return {
             "lease_id": self.lease_id,
             "resource_id": self.resource_id,
@@ -817,6 +876,7 @@ class RuntimeLease:
 
 
 def parse_runtime_lease(value: object) -> RuntimeLease:
+    """解析并校验租约，时间戳须满足 issued ≤ renewed < expires。"""
     fields = {
         "lease_id", "resource_id", "placement_id", "placement_version", "host_id",
         "runtime_id", "holder_gateway_id", "fencing_epoch", "state", "issued_at",
@@ -845,6 +905,8 @@ def parse_runtime_lease(value: object) -> RuntimeLease:
 
 @dataclass(frozen=True)
 class RuntimeStartCommand:
+    """运行时启动命令（租约 + 规格 + 幂等键 + 可选缓存镜像要求）。"""
+
     request_id: str
     idempotency_key: str
     lease: RuntimeLease
@@ -855,6 +917,8 @@ class RuntimeStartCommand:
 
 @dataclass(frozen=True)
 class RuntimeStopCommand:
+    """运行时停止命令（租约引用 + 宽限期 + 停止原因）。"""
+
     request_id: str
     idempotency_key: str
     lease_id: str
@@ -866,11 +930,13 @@ class RuntimeStopCommand:
 
 
 def _canonical_sha256(payload: Mapping[str, object]) -> str:
+    """对 payload 做键排序规范化 JSON 序列化并计算 SHA-256。"""
     encoded = json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
 def _idempotency_key(value: object, *, path: str) -> str:
+    """校验幂等键格式（8-128 位安全 token）。"""
     text = _text(value, path=path, minimum=8, maximum=128)
     if not _IDEMPOTENCY_KEY.fullmatch(text):
         raise ContractValidationError(f"{path} is invalid")
@@ -878,6 +944,7 @@ def _idempotency_key(value: object, *, path: str) -> str:
 
 
 def parse_runtime_start_command(value: object) -> RuntimeStartCommand:
+    """解析并校验启动命令：spec_sha256 必须与规范化 spec 摘要一致。"""
     fields = {"request_id", "idempotency_key", "lease", "spec", "spec_sha256"}
     if isinstance(value, Mapping) and "require_cached_image" in value:
         fields.add("require_cached_image")
@@ -902,6 +969,7 @@ def parse_runtime_start_command(value: object) -> RuntimeStartCommand:
 
 
 def parse_runtime_stop_command(value: object) -> RuntimeStopCommand:
+    """解析并校验停止命令（宽限期 0-300 秒，原因受枚举约束）。"""
     payload = _record(value, path="stop_command", fields={
         "request_id", "idempotency_key", "lease_id", "resource_id", "placement_version",
         "fencing_epoch", "grace_seconds", "reason",
