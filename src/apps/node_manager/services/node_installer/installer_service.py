@@ -1658,7 +1658,7 @@ class NodeInstallerService:
                     node_uuid=str(task.node_id),
                     node_name=task.node.name,
                     node_token=node_token,
-                    enable_docker=effective_enable_docker,
+                    enable_docker=task.enable_docker,
                     safe_config=task.safe_config or None,
                     trusted_plugin_signing_keys=(get_node_plugin_signing_public_key_descriptor(),),
                     gateway_endpoint=resolve_gateway_grpc_endpoint(),

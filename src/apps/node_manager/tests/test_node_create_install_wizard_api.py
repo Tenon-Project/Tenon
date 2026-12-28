@@ -858,3 +858,44 @@ class NodeWizardApiTests(BaseTestCase):
             self.assertEqual(second_resp.json()["data"]["target_os"], "windows")
             self.assertEqual(second_resp.json()["data"]["deploy_ticket"], session_ticket)
             mock_otp_second.assert_not_called()
+
+    def test_ssh_and_manual_config_toml_parity_for_partial_docker_safe_config(self) -> None:
+        """enable_docker=False 且仅传入 safe_config={'docker_manager': True} 时，SSH 与手动部署渲染的 config.toml 完全一致，不静默提权子开关。"""
+        import tomllib
+        from src.apps.node_manager.services.node_installer.config_writer import render_config_toml
+        from src.apps.node_manager.services.node_installer.manual_guide import build_manual_deploy_guide
+
+        self.auth_client()
+        create_resp = self.client.post(
+            "/api/nodes/",
+            data=json.dumps({"node_name": "docker-parity-node"}),
+            content_type="application/json",
+        )
+        self.assertEqual(create_resp.status_code, 200)
+        created = create_resp.json()["data"]
+        node = Node.objects.get(uuid=created["node_uuid"])
+
+        partial_safe = {"docker_manager": True}
+        manual = build_manual_deploy_guide(
+            node,
+            website_url="https://panel.example.test",
+            target_os="linux",
+            target_arch="x86_64",
+            safe_config=partial_safe,
+            enable_docker=False,
+        )
+        ssh_toml = render_config_toml(
+            website_url="https://panel.example.test",
+            node_uuid=str(node.uuid),
+            node_name=node.name,
+            node_token=created["token"],
+            enable_docker=False,
+            safe_config=partial_safe,
+        )
+
+        manual_safe = tomllib.loads(manual["config_toml"])["safe"]
+        ssh_safe = tomllib.loads(ssh_toml)["safe"]
+        self.assertEqual(manual_safe, ssh_safe)
+        self.assertTrue(ssh_safe["docker_manager"])
+        self.assertFalse(ssh_safe["docker_image_manage"])
+        self.assertFalse(ssh_safe["docker_container_manage"])
