@@ -1,4 +1,6 @@
 from django.db import models
+from django.core.serializers.json import DjangoJSONEncoder
+from django.utils import timezone
 import django.db.models.deletion
 
 
@@ -34,13 +36,14 @@ class Audit(ActorAuditI18nMixin):
     """操作审计日志模型，记录动作、快照与元数据。"""
 
     id = models.AutoField(primary_key=True, unique=True)
+    delivery_id = models.UUIDField(null=True, blank=True, editable=False)
     user = models.ForeignKey(
         "user_manager.User",
         blank=True,
         null=True,
         on_delete=django.db.models.deletion.SET_NULL,
     )
-    time = models.DateTimeField("发生时间", auto_now_add=True)
+    time = models.DateTimeField("发生时间", default=timezone.now, editable=False, blank=True)
     action = models.CharField("动作", max_length=256)
     action_key = models.CharField("动作i18n键", max_length=256, blank=True, default="")
     action_params = models.JSONField("动作i18n参数", default=dict, blank=True)
@@ -59,6 +62,7 @@ class Audit(ActorAuditI18nMixin):
 
         db_table = "audit"
         db_table_comment = "审计"
+        constraints = [models.UniqueConstraint(fields=["delivery_id"], condition=models.Q(delivery_id__isnull=False), name="audit_delivery_id_uq")]
         indexes = [
             models.Index(fields=["-time"], name="audit_time_idx"),
             models.Index(fields=["module"], name="audit_module_idx"),
@@ -68,6 +72,20 @@ class Audit(ActorAuditI18nMixin):
             models.Index(fields=["action_id", "-time"], name="audit_action_id_time_idx"),
             models.Index(fields=["severity", "-time"], name="audit_severity_time_idx"),
         ]
+
+
+class AuditDelivery(models.Model):
+    """可靠持久审计投递；与业务事务同原子提交，消费成功才删除。"""
+
+    event_id = models.UUIDField(primary_key=True, editable=False)
+    occurred_at = models.DateTimeField()
+    record = models.JSONField(encoder=DjangoJSONEncoder)
+    next_attempt_at = models.DateTimeField(default=timezone.now, db_index=True)
+    attempts = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        db_table = "audit_delivery"
+        indexes = [models.Index(fields=["next_attempt_at", "occurred_at"], name="audit_delivery_due_idx")]
 
 
 class AuditExtension(models.Model):

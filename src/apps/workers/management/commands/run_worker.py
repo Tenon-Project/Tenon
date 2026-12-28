@@ -94,6 +94,8 @@ class Command(BaseCommand):
         poll_timeout = options["poll_timeout"]
         initialize_runtime_state_once()
         _load_enabled_plugins()
+        from src.apps.audit.services.delivery import start_if_enabled, stop_if_running
+        start_if_enabled()
         handlers = get_all_handlers()
 
         if not handlers:
@@ -133,6 +135,7 @@ class Command(BaseCommand):
             for t in threads:
                 t.join()
         finally:
+            stop_if_running()
             stop_gateway_stream_consumers(stream_consumers, stream_threads)
             if supervisor is not None:
                 supervisor.stop()

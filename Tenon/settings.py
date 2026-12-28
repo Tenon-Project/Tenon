@@ -396,6 +396,9 @@ _s3_config = _install_config.get('s3') or _install_config.get('minio') or {}
 if not _install_config.get('s3') and _install_config.get('minio'):
     Log.warning("检测到安装配置使用旧段名 `minio`，请迁移为 `s3`（旧段名仍兼容读取）")
 _tdengine_config = _install_config.get('tdengine', {})
+# Schema-first opt-in; production PostgreSQL delivery can be enabled after migration.
+TENON_AUDIT_DURABLE_DELIVERY = os.getenv("TENON_AUDIT_DURABLE_DELIVERY", "").strip().lower() in {"1", "true", "yes", "on"}
+
 DB_TABLE_PREFIX = _db_config.get('prefix') or os.getenv('DB_TABLE_PREFIX', '')
 install_table_prefix_support(DB_TABLE_PREFIX)
 

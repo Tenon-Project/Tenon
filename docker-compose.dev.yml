@@ -129,6 +129,7 @@ services:
     environment: &tenon_dev_environment
       DEBUG: 'True'
       DJANGO_SETTINGS_MODULE: 'Tenon.settings'
+      TENON_AUDIT_DURABLE_DELIVERY: '${TENON_AUDIT_DURABLE_DELIVERY:-false}'
       # Operator-reviewed grant receipt; shared by Panel, Worker and Scheduler.
       TENON_HOST_GRANT_POLICY_REQUIRED: '${TENON_HOST_GRANT_POLICY_REQUIRED:-0}'
       TENON_HOST_GRANT_POLICY_INSTALLATION_ID: '${TENON_HOST_GRANT_POLICY_INSTALLATION_ID:-}'

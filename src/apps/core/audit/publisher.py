@@ -262,7 +262,12 @@ class AuditPublisher:
             idempotency_key=idempotency_key,
         )
         if publish:
-            transaction.on_commit(lambda: default_event_bus.publish(event))
+            from src.apps.audit.services.delivery import deliver, enabled, operation_record
+
+            if enabled() and operation_record(record):
+                deliver(event)
+            else:
+                transaction.on_commit(lambda: default_event_bus.publish(event))
         return record
 
     @staticmethod

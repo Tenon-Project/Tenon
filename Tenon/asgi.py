@@ -44,6 +44,7 @@ if os.environ.pop("TENON_SYSTEM_SYNC_PID", None) != str(os.getpid()):
 
 load_plugins_once()
 
+
 # 启动 embedded worker（如配置为 embedded 模式）。
 # Daphne 不经过 runserver 命令，因此 ASGI 启动时显式调用。
 # 按 AGENTS.md 约定，AppConfig.ready() 不启动调度；此处属于 ASGI 引导层，
@@ -71,6 +72,7 @@ from src.apps.plugin.core.dynamic_ws_router import get_dynamic_ws_router
 from src.apps.mcp.asgi_router import McpHttpRouter
 from Tenon.url_preload import preload_urlconf
 from Tenon.sse_asgi import NativeSSEHttpRouter
+from src.apps.audit.services.asgi import AuditDeliveryASGI
 
 
 def _install_exception_hooks() -> None:
@@ -169,11 +171,11 @@ _dynamic_router = get_dynamic_ws_router()
 preload_urlconf()
 _django_http_app = get_asgi_application()
 
-application = _ExceptionCatchingASGI(ProtocolTypeRouter({
+application = AuditDeliveryASGI(_ExceptionCatchingASGI(ProtocolTypeRouter({
     "http": McpHttpRouter(NativeSSEHttpRouter(_django_http_app)),
     "websocket": AllowedHostsOriginValidator(
         JWTAuthMiddleware(
             _dynamic_router
         )
     )
-}))
+})))

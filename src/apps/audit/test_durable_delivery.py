@@ -1,0 +1,369 @@
+"""Durable audit acceptance, separate thread, rollback and actual PG crash replay."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+import subprocess
+import sys
+import threading
+import time
+from uuid import uuid4
+from datetime import timedelta
+
+import pytest
+from django.db import connection, transaction, DatabaseError
+from django.test import override_settings
+from django.utils import timezone
+
+from src.apps.audit.models import Audit, AuditDelivery, AuditExtension
+from src.apps.audit.services import delivery
+from src.apps.core.audit.publisher import AuditPublisher
+from src.apps.core.contracts.audit import AuditRecord
+from src.apps.core.contracts.events import DomainEvent
+
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.skipif(
+    connection.vendor != "postgresql", reason="durable delivery requires PostgreSQL")]
+
+
+def _event(label="delivery"):
+    return DomainEvent(
+        event_id=str(uuid4()), event_type="audit.write", occurred_at=timezone.now(),
+        actor=None, payload=AuditRecord(action_id=label, action="read", payload={"effect": "read"}),
+    )
+
+
+def test_business_transaction_rolls_back_accepted_audit():
+    with override_settings(TENON_AUDIT_DURABLE_DELIVERY=True):
+        with pytest.raises(RuntimeError):
+            with transaction.atomic():
+                AuditPublisher.write(action_id="delivery.rolls_back", actor=None, payload={"test": True})
+                assert AuditDelivery.objects.filter(record__action_id="delivery.rolls_back").count() == 1
+                assert not Audit.objects.filter(action_id="delivery.rolls_back").exists()
+                raise RuntimeError("business operation failed")
+        assert not AuditDelivery.objects.filter(record__action_id="delivery.rolls_back").exists()
+        with transaction.atomic():
+            AuditPublisher.write(action_id="delivery.commits", actor=None, payload={"test": True})
+        assert AuditDelivery.objects.filter(record__action_id="delivery.commits").count() == 1
+        assert not Audit.objects.filter(action_id="delivery.commits").exists()
+        assert delivery.consume_batch() == 1
+        assert Audit.objects.filter(action_id="delivery.commits").count() == 1
+
+
+def test_replay_uuid_is_exactly_once_and_preserves_occurrence():
+    event = _event()
+    delivery.persist([delivery.envelope(event), delivery.envelope(event)])
+    assert AuditDelivery.objects.count() == 1
+    assert delivery.consume_batch() == 1
+    saved = Audit.objects.get(delivery_id=event.event_id)
+    assert saved.extension.payload == event.payload.payload
+    assert saved.time == event.occurred_at
+    delivery.persist([delivery.envelope(event)])
+    assert delivery.consume_batch() == 1
+    assert Audit.objects.filter(delivery_id=event.event_id).count() == 1
+    assert AuditDelivery.objects.count() == 0
+
+
+def test_consumer_storage_failure_rolls_back_batch_and_preserves_pending(monkeypatch):
+    event = _event()
+    delivery.persist([delivery.envelope(event)])
+    with monkeypatch.context() as patch:
+        patch.setattr(AuditExtension.objects, "bulk_create", lambda *a, **kw: (_ for _ in ()).throw(DatabaseError("fake")))
+        with pytest.raises(DatabaseError):
+            delivery.consume_batch()
+    assert AuditDelivery.objects.filter(event_id=event.event_id).exists()
+    assert not Audit.objects.filter(delivery_id=event.event_id).exists()
+    assert delivery.consume_batch() == 1
+    assert Audit.objects.filter(delivery_id=event.event_id).count() == 1
+
+
+def test_concurrent_ack_does_not_wait_for_audit_materialization(monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    actual_consume = delivery.consume_batch
+    actual_persist = delivery.persist
+    batches = []
+    ack_latencies = []
+
+    def hold_consumer(*args, **kwargs):
+        entered.set()
+        assert release.wait(15)
+        return actual_consume(*args, **kwargs)
+
+    def record_persist(rows):
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as captured:
+            result = actual_persist(rows)
+        queries = [item["sql"].upper() for item in captured]
+        assert sum(item.startswith("COMMIT") for item in queries) == 1
+        assert sum(item.startswith("INSERT") for item in queries) == 1
+        assert all("AUDIT_DELIVERY" in item for item in queries if item.startswith("INSERT"))
+        batches.append((threading.current_thread().name, len(rows)))
+        return result
+
+    monkeypatch.setattr(delivery, "consume_batch", hold_consumer)
+    monkeypatch.setattr(delivery, "persist", record_persist)
+    runtime = delivery.AuditDeliveryRuntime()
+    runtime.start()
+    count = 32
+    barrier = threading.Barrier(count)
+    events = [_event() for _ in range(count)]
+
+    def submit(event):
+        barrier.wait(15)
+        started = time.perf_counter()
+        runtime.submit(delivery.envelope(event))
+        ack_latencies.append((time.perf_counter() - started) * 1000)
+
+    try:
+        assert entered.wait(5)
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            list(pool.map(submit, events))
+        ids = [event.event_id for event in events]
+        assert AuditDelivery.objects.filter(event_id__in=ids).count() == count
+        assert Audit.objects.filter(delivery_id__in=ids).count() == 0
+        assert all(name == "audit-delivery-writer" for name, _ in batches)
+        assert sum(n for _, n in batches) == count
+        assert len(batches) < count
+        print(f"Durability test: {count} concurrent receipt ACKs, {len(batches)} PG commits, batches={[n for _, n in batches]}, max_ack_ms={max(ack_latencies):.2f} while consumer blocked")
+        release.set()
+        deadline = time.monotonic() + 10
+        while Audit.objects.filter(delivery_id__in=ids).count() != count and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert Audit.objects.filter(delivery_id__in=ids).count() == count
+        assert AuditDelivery.objects.filter(event_id__in=ids).count() == 0
+    finally:
+        release.set()
+        runtime.stop()
+
+
+def test_real_process_death_before_ack_replays_atomic_pg_transaction():
+    event = _event()
+    delivery.persist([delivery.envelope(event)])
+    cfg = connection.settings_dict
+    # Local isolated PG test database only; never inherit any production URL.
+    assert str(cfg["HOST"]) in {"127.0.0.1", "localhost"}
+    assert "test" in str(cfg["NAME"])
+    from urllib.parse import quote
+    url = "postgresql://%s:%s@%s:%s/%s" % (
+        quote(cfg["USER"], safe=""), quote(cfg["PASSWORD"] or "", safe=""), cfg["HOST"], cfg["PORT"], cfg["NAME"])
+    env = {**os.environ, "DATABASE_URL": url, "DJANGO_SETTINGS_MODULE": "Tenon.settings", "SKIP_READY_DB_ACCESS": "1"}
+    child = '''
+import os
+import django
+django.setup()
+from django.db.models import QuerySet
+from src.apps.audit.models import AuditDelivery
+from src.apps.audit.services.delivery import consume_batch
+original = QuerySet.delete
+def kill_before_receipt(self):
+    if self.model is AuditDelivery:
+        os._exit(77)
+    return original(self)
+QuerySet.delete = kill_before_receipt
+consume_batch()
+raise SystemExit(90)
+'''
+    result = subprocess.run([sys.executable, "-c", child], env=env, capture_output=True, timeout=40)
+    assert result.returncode == 77, result.stderr.decode(errors="replace")[-2000:]
+    assert AuditDelivery.objects.filter(event_id=event.event_id).exists()
+    assert not Audit.objects.filter(delivery_id=event.event_id).exists()
+    assert delivery.consume_batch() == 1
+    assert Audit.objects.filter(delivery_id=event.event_id).count() == 1
+
+
+def test_queue_full_falls_back_to_durable_outbox_without_direct_audit(monkeypatch):
+    from queue import Full
+    runtime = delivery.AuditDeliveryRuntime()
+    monkeypatch.setattr(runtime.queue, "put_nowait", lambda _: (_ for _ in ()).throw(Full()))
+    event = _event()
+    runtime.submit(delivery.envelope(event))
+    assert AuditDelivery.objects.filter(event_id=event.event_id).exists()
+    assert not Audit.objects.filter(delivery_id=event.event_id).exists()
+
+
+def test_acceptance_failure_does_not_ack_and_can_recover(monkeypatch):
+    release = threading.Event()
+    actual_persist = delivery.persist
+    monkeypatch.setattr(delivery, "consume_batch", lambda *a, **kw: (release.wait(5), 0)[1])
+    runtime = delivery.AuditDeliveryRuntime()
+    runtime.start()
+    event = _event()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(delivery, "persist", lambda rows: (_ for _ in ()).throw(DatabaseError("private storage failure")))
+            with pytest.raises(delivery.AuditDeliveryUnavailable, match="audit durable acceptance failed"):
+                runtime.submit(delivery.envelope(event))
+        assert not AuditDelivery.objects.filter(event_id=event.event_id).exists()
+        assert not Audit.objects.filter(delivery_id=event.event_id).exists()
+        runtime.submit(delivery.envelope(event))
+        assert AuditDelivery.objects.filter(event_id=event.event_id).exists()
+    finally:
+        release.set()
+        runtime.stop()
+
+
+def test_poison_row_is_retained_and_other_delivery_can_progress():
+    poison = _event("poison")
+    valid = _event("healthy")
+    row = delivery.envelope(poison)
+    row.record["action_id"] = "X" * 200  # emulate corruption from before envelope validation
+    delivery.persist([row, delivery.envelope(valid)])
+    with pytest.raises(DatabaseError):
+        delivery.consume_batch()
+    delivery.isolate_invalid_delivery()
+    poisoned = AuditDelivery.objects.get(event_id=poison.event_id)
+    assert poisoned.attempts == 1
+    assert poisoned.next_attempt_at > timezone.now()
+    assert delivery.consume_batch() == 1
+    assert Audit.objects.filter(delivery_id=valid.event_id).count() == 1
+    assert AuditDelivery.objects.filter(event_id=poison.event_id).exists()
+
+
+def test_two_consumers_lock_disjoint_rows_and_commit_once(monkeypatch):
+    events = [_event() for _ in range(64)]
+    delivery.persist([delivery.envelope(event) for event in events])
+    barrier = threading.Barrier(2)
+    actual_materialize = delivery._materialize_locked
+    locked = []
+
+    def rendezvous(rows):
+        locked.append({row.event_id for row in rows})
+        barrier.wait(10)
+        return actual_materialize(rows)
+
+    monkeypatch.setattr(delivery, "_materialize_locked", rendezvous)
+
+    def consume():
+        from django.db import connections
+        try:
+            return delivery.consume_batch(limit=32)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: consume(), range(2)))
+    assert results == [32, 32]
+    assert len(locked) == 2 and not locked[0] & locked[1]
+    assert Audit.objects.filter(delivery_id__in=[event.event_id for event in events]).count() == 64
+    assert AuditDelivery.objects.count() == 0
+
+
+def test_publisher_uses_running_writer_and_restart_drains_pending(monkeypatch):
+    release = threading.Event()
+    actual_consume = delivery.consume_batch
+
+    def hold(*args, **kwargs):
+        assert release.wait(15)
+        return actual_consume(*args, **kwargs)
+
+    with override_settings(TENON_AUDIT_DURABLE_DELIVERY=True):
+        monkeypatch.setattr(delivery, "consume_batch", hold)
+        delivery.start_if_enabled()
+        try:
+            AuditPublisher.write(action_id="delivery.writer", actor=None, payload={"read": True})
+            assert AuditDelivery.objects.filter(record__action_id="delivery.writer").exists()
+            assert not Audit.objects.filter(action_id="delivery.writer").exists()
+        finally:
+            release.set()
+            delivery.stop_if_running()
+        # A queued event accepted before any service reaches lifespan survives
+        # process restarts and is drained even without further audit calls.
+        AuditPublisher.write(action_id="delivery.before_lifespan", actor=None)
+        assert AuditDelivery.objects.filter(record__action_id="delivery.before_lifespan").exists()
+        monkeypatch.setattr(delivery, "consume_batch", actual_consume)
+        delivery.start_if_enabled()
+        try:
+            deadline = time.monotonic() + 5
+            while not Audit.objects.filter(action_id="delivery.before_lifespan").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert Audit.objects.filter(action_id="delivery.before_lifespan").count() == 1
+        finally:
+            delivery.stop_if_running()
+
+
+def test_drain_command_reports_backlog_without_removing_unconfirmed(monkeypatch):
+    from io import StringIO
+    from django.core.management import call_command, CommandError
+    event = _event()
+    row = delivery.envelope(event)
+    row.next_attempt_at = timezone.now() + timedelta(minutes=2)
+    delivery.persist([row])
+    output = StringIO()
+    call_command("audit_delivery", stdout=output)
+    assert "pending=1" in output.getvalue()
+    with pytest.raises(CommandError, match="Undelivered"):
+        call_command("audit_delivery", "--drain", stdout=output)
+    assert AuditDelivery.objects.filter(event_id=event.event_id).exists()
+    AuditDelivery.objects.filter(event_id=event.event_id).update(next_attempt_at=timezone.now())
+    call_command("audit_delivery", "--drain", stdout=output)
+    assert "pending=0" in output.getvalue()
+    assert Audit.objects.filter(delivery_id=event.event_id).count() == 1
+
+
+def test_malformed_audit_is_not_acknowledged():
+    event = _event("X" * 200)
+    with pytest.raises(ValueError, match="declared length"):
+        delivery.deliver(event)
+    assert not AuditDelivery.objects.filter(event_id=event.event_id).exists()
+
+
+def test_transaction_cannot_commit_business_change_if_acceptance_fails_even_when_caught(monkeypatch):
+    # An intentionally swallowed audit exception must still roll back the
+    # surrounding transaction (use a direct audit row as a harmless DB marker).
+    event = _event()
+    with transaction.atomic():
+        Audit.objects.create(action_id="business-marker", content="test-only")
+        with monkeypatch.context() as patch:
+            patch.setattr(delivery, "persist", lambda rows: (_ for _ in ()).throw(DatabaseError("no receipt")))
+            try:
+                delivery.deliver(event)
+            except DatabaseError:
+                pass
+    assert not Audit.objects.filter(action_id="business-marker").exists()
+    assert not AuditDelivery.objects.filter(event_id=event.event_id).exists()
+
+
+def test_actual_pg_backend_disconnect_before_receipt_never_acks_and_reconnects(monkeypatch):
+    # Deliberately terminate only the dedicated writer's PG session in the
+    # isolated localhost test DB, after its real INSERT but before COMMIT.
+    assert connection.settings_dict["HOST"] in {"127.0.0.1", "localhost"}
+    assert "test" in str(connection.settings_dict["NAME"])
+    inserted = threading.Event()
+    killed = threading.Event()
+    release_consumer = threading.Event()
+    session_pid = []
+    original_bulk_create = AuditDelivery.objects.bulk_create
+
+    def interrupted_insert(*args, **kwargs):
+        rows = original_bulk_create(*args, **kwargs)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_backend_pid()")
+            session_pid.append(cursor.fetchone()[0])
+        inserted.set()
+        assert killed.wait(10)
+        return rows
+
+    monkeypatch.setattr(delivery, "consume_batch", lambda *a, **kw: (release_consumer.wait(5), 0)[1])
+    runtime = delivery.AuditDeliveryRuntime()
+    runtime.start()
+    event = _event()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(AuditDelivery.objects, "bulk_create", interrupted_insert)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(runtime.submit, delivery.envelope(event))
+                try:
+                    assert inserted.wait(10)
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT pg_terminate_backend(%s)", [session_pid[0]])
+                        assert cursor.fetchone()[0] is True
+                finally:
+                    killed.set()
+                with pytest.raises(delivery.AuditDeliveryUnavailable, match="audit durable acceptance failed"):
+                    future.result(timeout=10)
+        assert not AuditDelivery.objects.filter(event_id=event.event_id).exists()
+        assert not Audit.objects.filter(delivery_id=event.event_id).exists()
+        runtime.submit(delivery.envelope(event))
+        assert AuditDelivery.objects.filter(event_id=event.event_id).count() == 1
+    finally:
+        killed.set()
+        release_consumer.set()
+        runtime.stop()

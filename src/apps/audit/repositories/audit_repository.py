@@ -26,7 +26,16 @@ class AuditRepository:
         Returns:
             新建的 ``Audit`` 模型实例。
         """
-        audit = Audit.objects.create(
+        audit = Audit.objects.create(**AuditRepository.operation_fields(record))
+        extension = AuditRepository.extension_fields(record)
+        if extension is not None:
+            AuditExtension.objects.create(audit=audit, **extension)
+        return audit
+
+    @staticmethod
+    def operation_fields(record: AuditRecord) -> dict:
+        """同步与批量审计共享完全相同的字段投影。"""
+        return dict(
             user_id=record.actor_id,
             category=record.category,
             module_id=record.module_id,
@@ -49,9 +58,12 @@ class AuditRepository:
             user_agent=record.user_agent,
             request_id=record.request_id,
         )
+
+    @staticmethod
+    def extension_fields(record: AuditRecord) -> dict | None:
+        """结构化扩展字段；空扩展不创建行。"""
         if record.payload or record.payload_schema_id:
-            AuditExtension.objects.create(
-                audit=audit,
+            return dict(
                 schema_id=record.payload_schema_id,
                 schema_version=record.payload_schema_version or 1,
                 payload=record.payload,
@@ -60,4 +72,4 @@ class AuditRepository:
                 related_node_uuid=record.related_node_uuid,
                 related_user_id=record.related_user_id,
             )
-        return audit
+        return None
