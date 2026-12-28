@@ -32,7 +32,7 @@ def resolve_install_artifact_version(explicit_version: str | None = None) -> str
         return configured
     if not root.exists():
         raise FileNotFoundError(f"节点安装包目录不存在: {root}")
-    versions = sorted(item.name for item in root.iterdir() if item.is_dir())
+    versions = sorted((item.name for item in root.iterdir() if item.is_dir()), key=_version_sort_key)
     if not versions:
         raise FileNotFoundError("没有可用的节点安装包版本")
     return versions[-1]
