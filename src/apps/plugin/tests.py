@@ -3687,12 +3687,12 @@ class PluginRouteTests(BaseTestCase):
                 self.auth_client()
                 resp = self.client.get(f'/api/plugins/{plugin.name}/static/AgentChatDock.vue')
                 body = b''.join(resp.streaming_content)
-                resp.close()
+                self.assertTrue(resp.closed)
                 with open(component_path, 'w', encoding='utf-8') as handle:
                     handle.write('<template><div>Updated Chat</div></template>')
                 updated = self.client.get(f'/api/plugins/{plugin.name}/static/AgentChatDock.vue')
                 updated_body = b''.join(updated.streaming_content)
-                updated.close()
+                self.assertTrue(updated.closed)
 
         self.assertEqual(resp.status_code, 200)
         self.assertIn(b'Agent Chat', body)
@@ -4391,7 +4391,7 @@ class PluginManagerTests(BaseTestCase):
         """已加载插件再次启用应仅调用 on_enable 并恢复依赖。"""
         mock_plugin = self._make_plugin_instance('p1')
         mock_plugin.context.permissions = ['node.info']
-        mock_plugin.on_enable.return_value = None
+        mock_plugin.on_enable.side_effect = lambda: self.assertTrue(self.manager.runtime_transitioning("p1"))
         self.manager._registry.get_plugin = MagicMock(return_value=mock_plugin)
         self.manager._loader.get_loaded_plugin = MagicMock(return_value={'manifest': {}})
         with patch('src.apps.plugin.models.Plugin') as MockModel:
@@ -4409,6 +4409,7 @@ class PluginManagerTests(BaseTestCase):
             MockModel.objects.filter.return_value.first.return_value = mock_db
             self.manager.enable_plugin('p1')
         mock_plugin.on_enable.assert_called_once()
+        self.assertFalse(self.manager.runtime_transitioning("p1"))
         mock_restore.assert_called_once_with('p1', confirm_sandbox_disable=False)
 
     def test_restore_enabled_dependents_uses_topological_order(self) -> None:

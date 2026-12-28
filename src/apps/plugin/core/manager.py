@@ -357,6 +357,9 @@ class PluginManager:
                     cls._instance._sandbox = PluginSandbox()
                     cls._instance._watcher_task = None
                     cls._instance._loading_plugins = set()
+                    cls._instance._enabling_plugins = set()
+                    cls._instance._restore_failures = {}
+                    cls._instance._reconcile_lock = threading.Lock()
                     cls._instance._runtime_errors = OrderedDict()
                     cls._instance._runtime_capabilities = OrderedDict()
                     cls._instance._node_bundle_service = None
@@ -634,8 +637,20 @@ class PluginManager:
         except Exception as e:
             Log.warning(f"[PluginManager] 同步插件 Agent 工具失败: {e}")
 
-    @_serialize_plugin_lifecycle
+    def runtime_transitioning(self, plugin_id: str) -> bool:
+        info = self._loader.get_loaded_plugin(plugin_id)
+        return (plugin_id in self._loading_plugins or plugin_id in self._enabling_plugins
+                or bool(info and info.get("ready") is False))
+
     def reconcile_runtime_state(self) -> Dict[str, List[str]]:
+        if not self._reconcile_lock.acquire(blocking=False):
+            return {"loaded": [], "unloaded": []}
+        try:
+            return self._reconcile_plugins()
+        finally:
+            self._reconcile_lock.release()
+
+    def _reconcile_plugins(self) -> Dict[str, List[str]]:
         """按数据库期望状态恢复当前宿主进程缺失的插件运行时。
 
         插件注册表属于进程内状态；当另一个宿主进程通过 API 启用插件时，
@@ -653,14 +668,18 @@ class PluginManager:
                 'manifest',
             ).order_by('name')
         }
-        loaded_plugin_ids = set(self._registry.get_all_plugins())
+        with self._lifecycle_lock:
+            loaded_plugin_ids = set(self._registry.get_all_plugins())
         unloaded: List[str] = []
         for plugin_id in sorted(loaded_plugin_ids):
             db_plugin = db_plugins.get(plugin_id)
             if db_plugin is not None and db_plugin.status == 'enabled':
                 continue
             try:
-                self._unload_runtime_plugin(plugin_id)
+                with self._lifecycle_lock:
+                    if PluginModel.objects.filter(name=plugin_id, status="enabled").exists():
+                        continue
+                    self._unload_runtime_plugin(plugin_id)
             except Exception as exc:
                 Log.warning(f"[PluginManager] 插件 {plugin_id} 运行时自动卸载失败: {exc}")
                 continue
@@ -671,6 +690,8 @@ class PluginManager:
             for plugin_id, db_plugin in db_plugins.items()
             if db_plugin.status == 'enabled'
         }
+        for plugin_id in set(self._restore_failures) - (enabled_plugin_ids - loaded_plugin_ids):
+            del self._restore_failures[plugin_id]
         missing_entries = []
         for plugin_id in sorted(enabled_plugin_ids):
             db_plugin = db_plugins[plugin_id]
@@ -693,19 +714,37 @@ class PluginManager:
             })
 
         loaded: List[str] = []
+        unavailable = set()
         for entry in self._order_plugin_entries_by_dependencies(missing_entries):
             plugin_id = entry['manifest'].get('id', entry['dir_name'])
             if self._registry.get_plugin(plugin_id):
                 continue
+            dependencies = normalize_plugin_dependencies(plugin_id, entry["manifest"].get("dependencies", []))
+            failures, retry_at = self._restore_failures.get(plugin_id, (0, 0))
+            if time.monotonic() < retry_at or any(
+                not dep.get("optional") and dep["id"] in unavailable for dep in dependencies
+            ):
+                unavailable.add(plugin_id)
+                continue
             try:
-                self.enable_plugin(
-                    plugin_id,
-                    confirm_sandbox_disable=False,
-                    _restore_dependents=False,
-                )
+                with self._lifecycle_lock:
+                    if self._registry.get_plugin(plugin_id):
+                        continue
+                    if not PluginModel.objects.filter(name=plugin_id, status="enabled").exists():
+                        unavailable.add(plugin_id)
+                        continue
+                    self.enable_plugin(
+                        plugin_id,
+                        confirm_sandbox_disable=False,
+                        _restore_dependents=False,
+                    )
             except Exception as exc:
+                unavailable.add(plugin_id)
+                delay = min(300, 5 * 2 ** min(failures, 6))
+                self._restore_failures[plugin_id] = (failures + 1, time.monotonic() + delay)
                 Log.warning(f"[PluginManager] 插件 {plugin_id} 运行时自动恢复失败: {exc}")
                 continue
+            self._restore_failures.pop(plugin_id, None)
             loaded.append(plugin_id)
 
         return {
@@ -924,6 +963,8 @@ class PluginManager:
     def _unload_runtime_plugin(self, plugin_id: str) -> None:
         """仅清理当前宿主进程中的插件运行时，不修改数据库期望状态。"""
         info = self._loader.get_loaded_plugin(plugin_id)
+        if info:
+            info["ready"] = False
         sandbox_disabled = info.get('manifest', {}).get('disable_sandbox', False) if info else False
         plugin = self._registry.get_plugin(plugin_id)
         if plugin:
@@ -1031,6 +1072,7 @@ class PluginManager:
     ) -> None:
         """启用插件，并在成功后恢复运行时缺失的已启用依赖者。"""
         from src.apps.plugin.models import Plugin as PluginModel
+        self._enabling_plugins.add(plugin_id)
         try:
             db_plugin = PluginModel.objects.filter(name=plugin_id).first()
             if db_plugin and db_plugin.sandbox_disabled and not db_plugin.sandbox_confirmed:
@@ -1152,6 +1194,8 @@ class PluginManager:
         except Exception as e:
             self._mark_plugin_error_by_id(plugin_id, str(e))
             raise
+        finally:
+            self._enabling_plugins.discard(plugin_id)
 
     @_serialize_plugin_lifecycle
     def disable_plugin(self, plugin_id: str):

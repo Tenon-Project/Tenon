@@ -129,11 +129,15 @@ class PluginWorkerPortAdapter:
                 payload,
                 idempotency_key=idempotency_key,
                 delay_seconds=delay_seconds,
+                producer_plugin_id=self.plugin_id,
             )
 
-    def register_handler(self, task_type: str, handler: Callable, timeout_seconds: int | None = None):
+    def register_handler(self, task_type: str, handler: Callable, timeout_seconds: int | None = None, *, lane: str = ""):
         self._require_permission("worker.handler")
         task_name = self._validate_task_name(task_type)
+        from src.apps.plugin.core.dedicated_queue import SHARED_PLUGIN_LANES
+        if type(lane) is not str or (lane and lane not in SHARED_PLUGIN_LANES):
+            raise PermissionError("Invalid shared worker queue")
         if not callable(handler):
             raise TypeError("handler 必须可调用")
         if inspect.iscoroutinefunction(handler):
@@ -175,7 +179,7 @@ class PluginWorkerPortAdapter:
             unregister_handler(task_name, expected_handler=existing)
 
         wrapped = self._wrap_handler(handler, timeout_seconds=timeout_seconds)
-        register_handler(task_name, wrapped, owner=self.plugin_id)
+        register_handler(task_name, wrapped, owner=self.plugin_id, **({"lane": lane} if lane else {}))
         self._registered_handlers[task_name] = wrapped
         return handler
 

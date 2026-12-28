@@ -18,6 +18,18 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 PLUGIN_DEVTOOLS_MATRIX = [
     {
+        "id": "performance.thread_isolation",
+        "area": "performance",
+        "surface": "WebSocket / SSE / plugin lifecycle / worker queues",
+        "required_permissions": [],
+        "must_cover": [
+            "实时鉴权过载拒绝连接，取消不提前释放执行槽位",
+            "请求不触发插件加载，未就绪插件拒绝访问",
+            "队列归属、精确任务授权和跨插件隔离",
+            "阻塞诊断不记录局部变量、请求体或令牌",
+        ],
+    },
+    {
         "id": "message.browser_push",
         "area": "message",
         "surface": "opt-in browser push and asynchronous delivery",

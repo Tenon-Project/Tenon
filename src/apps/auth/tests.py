@@ -1307,10 +1307,10 @@ class AuthMiddlewarePluginRouteTests(BaseTestCase):
     def test_allow_any_dynamic_plugin_route_skips_jwt_auth(self):
         """验证标记 allowAny 的插件动态路由跳过 JWT 认证。"""
         from src.middleware.AuthMiddleware import AuthMiddleware
-        from src.apps.plugin.core.registry import PluginRegistry
+        from src.apps.plugin.core.manager import plugin_manager
 
-        registry = PluginRegistry()
-        registry._api_routes = {}
+        registry = plugin_manager.registry
+        self.enterContext(patch.object(registry, "_api_routes", {}))
         registry.register_api_route(
             'public-plugin',
             'challenge/<str:provider>',
@@ -1325,10 +1325,10 @@ class AuthMiddlewarePluginRouteTests(BaseTestCase):
     def test_signed_webhook_dynamic_plugin_route_skips_jwt_auth(self):
         """只有显式强签名 Webhook 路由可在无用户 JWT 时进入插件验签逻辑。"""
         from src.middleware.AuthMiddleware import AuthMiddleware
-        from src.apps.plugin.core.registry import PluginRegistry
+        from src.apps.plugin.core.manager import plugin_manager
 
-        registry = PluginRegistry()
-        registry._api_routes = {}
+        registry = plugin_manager.registry
+        self.enterContext(patch.object(registry, "_api_routes", {}))
         registry.register_api_route(
             'webhook-plugin',
             'webhooks/repository',

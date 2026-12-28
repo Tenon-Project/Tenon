@@ -2779,6 +2779,7 @@ class PluginCapabilityGateway:
                     dict(payload or {}),
                     idempotency_key=idempotency_key,
                     delay_seconds=delay_seconds,
+                    producer_plugin_id=str(self._plugin.plugin_id or "").strip(),
                     **({"coalesce_key": f"{self._plugin.plugin_id}:{coalesce_key}"} if coalesce_key is not None else {}),
                 )
             except WorkerQueueUnavailable as error:
@@ -2791,11 +2792,12 @@ class PluginCapabilityGateway:
 
         return ensure_plugin_worker_port(self._plugin, self._plugin.context)
 
-    def _workers_register_handler(self, task_type, handler, timeout_seconds=None):
+    def _workers_register_handler(self, task_type, handler, timeout_seconds=None, *, lane=""):
         return self._worker_port().register_handler(
             task_type,
             handler,
             timeout_seconds=timeout_seconds,
+            **({"lane": lane} if lane else {}),
         )
 
     def _workers_register_terminal_failure_handler(self, task_type, handler):

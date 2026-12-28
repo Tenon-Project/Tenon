@@ -41,6 +41,8 @@ DEFAULT_EMBEDDED_QUEUES = (
     "package_proxy",
     "package_download",
     "package_index",
+    "plugin-execution",
+    "plugin-cleanup",
 )
 DEFAULT_STANDALONE_QUEUES = (
     "default",
@@ -66,6 +68,8 @@ DEFAULT_STANDALONE_QUEUES = (
     "package_proxy",
     "package_download",
     "package_index",
+    "plugin-execution",
+    "plugin-cleanup",
 )
 _embedded_scheduler_lock = threading.Lock()
 _embedded_scheduler: SchedulerRunner | None = None
@@ -113,16 +117,27 @@ def resolve_embedded_worker_queues() -> tuple[str, ...]:
     return queues or DEFAULT_EMBEDDED_QUEUES
 
 
+def _embedded_consumers() -> tuple[tuple[str, ...], int]:
+    queues = resolve_embedded_worker_queues()
+    default = max(len(queues), 2)
+    limit = max(1, int(os.getenv("TENON_EMBEDDED_WORKER_MAX_CONCURRENT") or default))
+    selected = queues[:limit]
+    if "plugin-scheduler" in selected:
+        selected += tuple(q for q in ("plugin-execution", "plugin-cleanup") if q not in selected)
+    return selected, max(limit, len(selected))
+
+
 def get_worker_runtime_snapshot() -> dict:
     """返回 Worker 运行模式配置快照，供管理页面只读展示。
 
     Returns:
         包含运行模式、嵌入式队列列表、并发数与轮询参数的字典。
     """
+    queues, concurrency = _embedded_consumers()
     return {
         "mode": resolve_worker_mode(),
-        "embedded_queues": list(resolve_embedded_worker_queues()),
-        "embedded_max_concurrent": int(os.getenv("TENON_EMBEDDED_WORKER_MAX_CONCURRENT", "2") or 2),
+        "embedded_queues": list(queues),
+        "embedded_max_concurrent": concurrency,
         "embedded_poll_interval": float(os.getenv("TENON_EMBEDDED_WORKER_POLL_INTERVAL", "1") or 1),
         "embedded_poll_timeout": int(os.getenv("TENON_EMBEDDED_WORKER_POLL_TIMEOUT", "1") or 1),
     }
@@ -174,14 +189,10 @@ def start_embedded_worker_if_needed():
 
     from src.apps.workers.embedded import EmbeddedWorker
 
-    queues = resolve_embedded_worker_queues()
-    # 嵌入式 Worker 默认 max_concurrent=2，仅消费前两个队列。为保障
-    # plugin-scheduler（各插件清单声明的调度任务）等队列被及时消费，
-    # 至少为每个声明队列分配一个线程。
-    default_max_concurrent = max(len(queues), 2)
+    queues, concurrency = _embedded_consumers()
     worker = EmbeddedWorker(
         list(queues),
-        max_concurrent=int(os.getenv("TENON_EMBEDDED_WORKER_MAX_CONCURRENT", str(default_max_concurrent)) or default_max_concurrent),
+        max_concurrent=concurrency,
         poll_interval=float(os.getenv("TENON_EMBEDDED_WORKER_POLL_INTERVAL", "1") or 1),
         poll_timeout=int(os.getenv("TENON_EMBEDDED_WORKER_POLL_TIMEOUT", "1") or 1),
     )

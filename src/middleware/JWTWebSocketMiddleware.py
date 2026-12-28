@@ -2,7 +2,7 @@ from urllib.parse import parse_qs
 import math
 import time
 
-from channels.db import database_sync_to_async
+from src.apps.performance.realtime_io import RealtimeBusy, ws_lookup as database_sync_to_async
 from src.apps.auth.service import build_principal_from_payload
 from src.apps.core.contracts.context import RequestContext
 from src.apps.core.contracts.auth import AuthPrincipal
@@ -60,6 +60,13 @@ def _apply_authenticated_scope(scope: dict, payload: TokenPayload, principal: Au
 
 
 async def refresh_websocket_authentication(scope: dict) -> str:
+    try:
+        return await _refresh_identity(scope)
+    except RealtimeBusy:
+        return 'unavailable'
+
+
+async def _refresh_identity(scope: dict) -> str:
     """在每条入站消息前重验 WebSocket 连接身份。
 
     建连后若只信任初始 scope，禁用用户、撤销登录设备、注销令牌、节点删除或
@@ -189,13 +196,17 @@ class JWTAuthMiddleware:
                 payload = await database_sync_to_async(verify_token)(token, token_type='access')
             except (TokenExpired, TokenBlacklisted, TokenInvalid, TokenTypeMismatch):
                 payload = None
-            except TokenBackendUnavailable:
+            except (TokenBackendUnavailable, RealtimeBusy):
                 auth_backend_unavailable = True
         elif ws_ticket:
-            ticket_payload = await database_sync_to_async(consume_ws_ticket)(
-                ws_ticket,
-                expected_path=scope.get("path", ""),
-            )
+            try:
+                ticket_payload = await database_sync_to_async(consume_ws_ticket)(
+                    ws_ticket,
+                    expected_path=scope.get("path", ""),
+                )
+            except RealtimeBusy:
+                await send({'type': 'websocket.close', 'code': 4013})
+                return
             if ticket_payload:
                 issued_at = float(ticket_payload.get("issued_at") or 0.0)
                 # 握手阶段先校验 60s 票据兑换窗口：即使缓存后端尚未按 TTL 淘汰，

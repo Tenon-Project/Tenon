@@ -3,6 +3,7 @@ from __future__ import annotations
 
 # 实际的 worker 运行时配置预留了这些队列。即使授权表为空或数据库
 # 不可用，也保持固定预留集合不变。
+SHARED_PLUGIN_LANES = frozenset({"plugin-execution", "plugin-cleanup"})
 DEDICATED_LANES = frozenset({
     "workspace-renewals", "workspace-preview-operations",
     "workspace-preview-renewals", "workspace-previews",
@@ -38,8 +39,32 @@ def require_reserved_worker_queue_access(plugin_id: str, queue: object, task_typ
     if (normalized == "message-browser-push" or normalized.startswith("message-browser-push:")
             or str(task_type or "").strip() in ("message.browser_push_fanout", "message.browser_push_deliver")):
         raise PermissionError("Browser push queue and handlers are reserved")
-    if any(normalized.startswith(f"{lane}:") for lane in DEDICATED_LANES):
+    if any(normalized.startswith(f"{lane}:") for lane in DEDICATED_LANES | SHARED_PLUGIN_LANES):
         raise PermissionError("Dedicated queue internal keys are reserved")
+    from src.apps.plugin.core.sandbox import host_runtime_context, trusted_internal_imports
+
+    with trusted_internal_imports(), host_runtime_context():
+        from src.apps.workers.runtime import DEFAULT_STANDALONE_QUEUES
+        from src.apps.workers.task_queue import get_handler, get_handler_owner, handler_lane
+
+        if type(task_type) is not str or type(queue) is not str:
+            raise PermissionError("Invalid worker destination")
+        owner = get_handler_owner(task_type)
+        if not owner and get_handler(task_type.strip()) is not None:
+            raise PermissionError("Host worker task is reserved")
+        lane = handler_lane(task_type.strip())
+    if lane and (lane != queue or task_type.strip() != task_type):
+        raise PermissionError("Plugin worker queue mismatch")
+    if owner and owner != plugin_id:
+        raise PermissionError("Plugin task owner mismatch")
+    if normalized in DEFAULT_STANDALONE_QUEUES and normalized not in DEDICATED_LANES and not task_type.startswith(
+        (f"{plugin_id}.", f"{plugin_id.replace('-', '_')}.")
+    ):
+        raise PermissionError("Plugin task namespace mismatch")
+    if normalized in SHARED_PLUGIN_LANES:
+        if not owner or lane != normalized or queue != normalized or task_type != task_type.strip():
+            raise PermissionError("Plugin task requires a registered owner")
+        return
     if normalized not in DEDICATED_LANES:
         return
     if type(task_type) is not str:

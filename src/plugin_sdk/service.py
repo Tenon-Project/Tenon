@@ -1100,6 +1100,8 @@ class PluginService:
         task_type: str,
         handler: Callable[..., object],
         timeout_seconds: int | None = None,
+        *,
+        lane: str = "",
     ) -> object:
         """注册 Worker handler，并在插件生命周期结束时自动注销。
 
@@ -1111,7 +1113,7 @@ class PluginService:
         if not task_name:
             raise ValueError("task_type 不能为空")
         workers = self.ctx.workers
-        result = workers.register_handler(task_name, handler, timeout_seconds=timeout_seconds)
+        result = workers.register_handler(task_name, handler, timeout_seconds=timeout_seconds, **({"lane": lane} if lane else {}))
         self.register_cleanup(lambda: workers.unregister_handler(task_name))
         return result
 

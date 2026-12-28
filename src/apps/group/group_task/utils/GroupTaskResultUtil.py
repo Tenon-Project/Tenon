@@ -1,3 +1,4 @@
+import asyncio
 import os.path
 
 from django.apps import apps
@@ -58,8 +59,7 @@ class GroupTaskResultUtil:
             task_uuid,
             self.__node_uuid
         )
-        if not os.path.exists(task_dir):
-            os.makedirs(task_dir)
+        await asyncio.to_thread(os.makedirs, task_dir, exist_ok=True)
         result_uuid = group_task_util.by_key_get_uuid(
             task_uuid + self.__node_uuid + process_id
         )
@@ -87,7 +87,7 @@ class GroupTaskResultUtil:
             group_task=task, node=node, start_time=start_time,
             end_time=None, uuid=result_uuid, run_batch=batch,
         )
-        cache.set(self.__cache_key(task_uuid, process_id), start_time, 60)
+        await asyncio.to_thread(cache.set, self.__cache_key(task_uuid, process_id), start_time, 60)
         file_path = os.path.join(task_dir, str(result_uuid))
         file_stream = None
         self.__map[process_id] = TaskRuntime(
@@ -158,7 +158,7 @@ class GroupTaskResultUtil:
         """
         task_uuid = data.get('uuid')
         process_id = data.get('mark')
-        start_time = cache.get(self.__cache_key(task_uuid, process_id))
+        start_time = await asyncio.to_thread(cache.get, self.__cache_key(task_uuid, process_id))
         m: TaskRuntime = self.__map.get(process_id)
         if not m:
             Log.warning(f"任务输出事件缺少运行时: task={task_uuid} process={process_id}")
@@ -170,10 +170,10 @@ class GroupTaskResultUtil:
             self.__map.pop(process_id, None)
             Log.warning(f"任务输出事件已超时: task={task_uuid} process={process_id}")
             return
-        cache.set(self.__cache_key(task_uuid, process_id), start_time, 60)
+        await asyncio.to_thread(cache.set, self.__cache_key(task_uuid, process_id), start_time, 60)
         line = data.get('line')
         if line:
-            group_task_util.write_file(m.file_path, f'{line}\n')
+            await asyncio.to_thread(group_task_util.write_file, m.file_path, f'{line}\n')
 
     async def handle_task_stop(self, data: dict):
         """
@@ -188,20 +188,20 @@ class GroupTaskResultUtil:
         if not m:
             Log.warning(f"任务停止事件缺少运行时: task={task_uuid} process={process_id}")
             return
-        group_task_util.write_file(m.file_path, f"[进程返回值:{code}]")
+        await asyncio.to_thread(group_task_util.write_file, m.file_path, f"[进程返回值:{code}]")
         if error:
-            group_task_util.write_file(m.file_path, f'\n执行命令时发生错误:{error}')
+            await asyncio.to_thread(group_task_util.write_file, m.file_path, f'\n执行命令时发生错误:{error}')
         m.group_task_audit.status = code
         m.group_task_audit.end_time = datetime_from_unix_timestamp(timestamp)
         await m.group_task_audit.asave()
-        cache.delete(self.__cache_key(task_uuid, process_id))
+        await asyncio.to_thread(cache.delete, self.__cache_key(task_uuid, process_id))
         self.__map.pop(process_id, None)
 
     async def abort_all(self, reason: str = '节点断开'):
         """节点连接断开时关闭仍在运行的任务审计，避免任务永久停留在运行态。"""
         for process_id, runtime in list(self.__map.items()):
             try:
-                group_task_util.write_file(runtime.file_path, f"\n[任务中断:{reason}]")
+                await asyncio.to_thread(group_task_util.write_file, runtime.file_path, f"\n[任务中断:{reason}]")
                 runtime.group_task_audit.status = -1
                 runtime.group_task_audit.end_time = timezone.now()
                 await runtime.group_task_audit.asave()
@@ -210,5 +210,5 @@ class GroupTaskResultUtil:
             finally:
                 task_uuid = runtime.task_uuid
                 if task_uuid:
-                    cache.delete(self.__cache_key(task_uuid, process_id))
+                    await asyncio.to_thread(cache.delete, self.__cache_key(task_uuid, process_id))
                 self.__map.pop(process_id, None)

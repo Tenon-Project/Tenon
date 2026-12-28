@@ -86,6 +86,11 @@ class Command(BaseCommand):
             raise
 
         queues = [q.strip() for q in options["queue"].split(",") if q.strip()]
+        if "plugin-scheduler" in queues:
+            missing = [q for q in ("plugin-execution", "plugin-cleanup") if q not in queues]
+            if missing:
+                queues.extend(missing)
+                self.stdout.write(f"插件调度附加消费队列: {missing}")
         poll_timeout = options["poll_timeout"]
         initialize_runtime_state_once()
         _load_enabled_plugins()

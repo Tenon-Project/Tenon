@@ -135,7 +135,8 @@ async def write_task_command_result_cache(task_uuid: str) -> int:
     try:
         lines = await sync_to_async(_do_build, thread_sensitive=True)()
         if lines:
-            cache.set(
+            await asyncio.to_thread(
+                cache.set,
                 f"{CACHE_PREFIX_COMMAND_RESULT}{task_uuid}",
                 lines,
                 timeout=CACHE_TTL_COMMAND_RESULT,
@@ -527,7 +528,7 @@ class CommandDispatcher:
     async def abort(self, reason: str = "用户中止") -> None:
         """外部中止接口：设置中止信号。"""
         abort_key = f"{CACHE_PREFIX_DISPATCH_ABORT}{self._task_uuid}"
-        cache.set(abort_key, reason, timeout=600)
+        await asyncio.to_thread(cache.set, abort_key, reason, timeout=600)
         self._aborted = True
         self._abort_reason = reason
         Log.info(f"[CommandDispatcher] 设置中止信号: {reason}")
@@ -670,7 +671,7 @@ class CommandDispatcher:
             return True
         abort_key = f"{CACHE_PREFIX_DISPATCH_ABORT}{self._task_uuid}"
         try:
-            abort_signal = cache.get(abort_key)
+            abort_signal = await asyncio.to_thread(cache.get, abort_key)
         except Exception as exc:
             abort_signal = None
             force_persistent_check = True

@@ -1,12 +1,24 @@
 """Worker 运行器 — 消费任务队列并分发到已注册处理器。"""
 from __future__ import annotations
 
+import hashlib
 import signal
+import uuid
 import threading
 import time
+from contextlib import nullcontext
 from typing import Callable
 
+from django.core.cache import caches
+from django.core.cache.backends.locmem import LocMemCache
+
 from src.util.logger import Log
+
+_local_lock = threading.RLock()
+
+
+class _ClaimInProgress(Exception):
+    """同键任务仍在执行，保留当前投递等待租约到期。"""
 
 
 class WorkerRunner:
@@ -21,7 +33,9 @@ class WorkerRunner:
             poll_timeout: 单次认领调用的最大等待秒数。
         """
         self.queue = queue
-        self.handlers = handler_registry
+        self._active_lock = None
+        from src.apps.workers.task_queue import get_handler_owner
+        self.handlers = {name: handler for name, handler in handler_registry.items() if not get_handler_owner(name)}
         self.poll_timeout = poll_timeout
         self._running = True
         # 每个处理器类型各自维护一个断路器，某类依赖不可用时不影响其他任务。
@@ -70,6 +84,12 @@ class WorkerRunner:
         """
         from src.apps.workers.task_queue import CLAIM_LEASE_SECONDS, TaskQueue
 
+        ready_at = delivery.task.get("ready_at_ms")
+        if type(ready_at) is int and ready_at > 0:
+            waited = int(time.time() * 1000) - ready_at
+            if waited >= 10000:
+                Log.warning("Worker 排队 queue={} task_id={} wait_ms={}",
+                            self.queue, delivery.task.get("task_id"), waited)
         done = threading.Event()
 
         def renew_claim():
@@ -78,16 +98,27 @@ class WorkerRunner:
                 try:
                     if not TaskQueue.renew(delivery):
                         return
+                    active = self._active_lock
+                    if active:
+                        self._extend_lock(active, completed=False)
                 except Exception as exc:
                     Log.warning(f"Worker: cannot renew claim on {delivery.queue}: {type(exc).__name__}")
 
         heartbeat = threading.Thread(target=renew_claim, name="worker-claim", daemon=True)
         heartbeat.start()
+        started = time.monotonic()
         try:
             self._process(delivery.task)
             TaskQueue.acknowledge(delivery)
+        except _ClaimInProgress:
+            return
         finally:
             done.set()
+            self._active_lock = None
+            elapsed = time.monotonic() - started
+            if elapsed >= 10:
+                Log.warning("Worker 慢任务 queue={} task_id={} elapsed={:.2f}s",
+                            self.queue, delivery.task.get("task_id"), elapsed)
 
     def _process(self, task: dict) -> None:
         """处理单个任务字典并写入执行结果。
@@ -104,6 +135,10 @@ class WorkerRunner:
         task_id = task.get("task_id", "unknown")
         payload = task.get("payload", {})
         source_dlq_task_id = str(task.get("source_dlq_task_id") or "").strip()
+        existing_result = TaskQueue.get_result(task_id)
+        if isinstance(existing_result, dict) and existing_result.get("status") == "ok":
+            self._ack_source_dlq(source_dlq_task_id)
+            return
         handler = self._resolve_handler(task_type)
 
         def scoped_result(result: dict) -> dict:
@@ -121,7 +156,7 @@ class WorkerRunner:
                 return result
             return {**result, "scope": dict(scope)}
 
-        def persist_result(result: dict) -> None:
+        def persist_result(result: dict, *, receipt_key: str = "") -> None:
             """持久化任务结果，仅对声明了有界作用域 TTL 的任务延长保留期。
 
             Args:
@@ -129,11 +164,20 @@ class WorkerRunner:
             """
             result_with_scope = scoped_result(result)
             scoped_ttl = TaskQueue.scoped_result_ttl(result_with_scope)
+            if receipt_key:
+                from src.apps.workers.task_queue import DEFAULT_TIMEOUT
+                TaskQueue.set_result(task_id, result_with_scope, ttl=scoped_ttl or DEFAULT_TIMEOUT, receipt_key=receipt_key)
+                return
             if scoped_ttl is None:
                 TaskQueue.set_result(task_id, result_with_scope)
                 return
             TaskQueue.set_result(task_id, result_with_scope, ttl=scoped_ttl)
 
+        from src.apps.workers.task_queue import get_handler_owner, handler_lane
+        producer = task.get("producer_plugin_id")
+        if producer and handler is None and not task_type.startswith((producer + ".", producer.replace("-", "_") + ".")):
+            persist_result({"status": "discarded", "reason": "owner_mismatch", "task_type": task_type})
+            return
         if handler is None:
             unavailable_reason = self._plugin_task_unavailable_reason(task_type)
             if (
@@ -224,6 +268,44 @@ class WorkerRunner:
                 Log.warning(f"Worker: no handler for task_type={task_type} (task_id={task_id})")
                 return
 
+        from src.apps.plugin.core.dedicated_queue import SHARED_PLUGIN_LANES
+
+        lane = handler_lane(task_type)
+        if producer and (get_handler_owner(task_type) != producer or (lane and lane != self.queue)):
+            persist_result({"status": "discarded", "reason": "owner_mismatch", "task_type": task_type})
+            return
+        if lane and lane != self.queue:
+            TaskQueue.enqueue(
+                lane, task_type, payload, task_id=task_id,
+                idempotency_key=task.get("idempotency_key") or task_id,
+                source_dlq_task_id=source_dlq_task_id or None,
+                retryable_error_attempts=task.get("retryable_error_attempts", 0),
+                runtime_wait_attempts=task.get("runtime_wait_attempts", 0),
+            )
+            return
+        if self.queue in SHARED_PLUGIN_LANES and not lane:
+            persist_result({"status": "discarded", "reason": "queue_mismatch", "task_type": task_type})
+            return
+
+        owner = get_handler_owner(task_type)
+        if owner:
+            from django.db import close_old_connections
+            from src.apps.plugin.models import Plugin
+            from src.apps.workers.task_queue import WorkerQueueUnavailable
+
+            close_old_connections()
+            try:
+                enabled = Plugin.objects.filter(name=owner, status="enabled").exists()
+            except Exception as exc:
+                raise WorkerQueueUnavailable("无法确认插件启用状态") from exc
+            finally:
+                close_old_connections()
+            if not enabled:
+                persist_result({"status": "discarded", "reason": f"plugin_disabled:{owner}", "task_type": task_type})
+                return
+            if self._resolve_handler(task_type) is not handler:
+                raise WorkerQueueUnavailable("插件正在切换运行时")
+
         # 走到这里的任务都会实际执行（禁用插件、延后、死信与无处理器已提前结束），
         # 在此记录接收日志以避免每轮轮询产生噪音。
         Log.info(f"Worker: received task {task_id} ({task_type}) on queue {self.queue}")
@@ -238,9 +320,10 @@ class WorkerRunner:
             schema_version=task.get("schema_version", 1),
         )
 
-        # 幂等键已被占用说明同一任务已处理或正在处理，直接跳过。
         idempotency_key = envelope.idempotency_key
-        if idempotency_key and not self._acquire_idempotency_lock(idempotency_key, task_id):
+        acquired = self._acquire_idempotency_lock(idempotency_key, task_id) if idempotency_key else None
+        lock_owner = acquired[1] if isinstance(acquired, tuple) else task_id
+        if idempotency_key and not acquired:
             Log.info(f"Worker: task {task_id} ({task_type}) skipped — idempotency key {idempotency_key} already processed")
             # 稳定 task_id 的重复投递不得覆盖首次执行的终态结果。仅在尚无结果时
             # 写入短暂 skipped，原执行完成后会覆盖它。
@@ -248,6 +331,20 @@ class WorkerRunner:
                 TaskQueue.set_result(task_id, {"status": "skipped", "reason": "idempotent_duplicate"})
             self._ack_source_dlq(source_dlq_task_id)
             return
+
+        receipt_key = ""
+        if isinstance(acquired, tuple):
+            from django.core.cache import cache
+            from src.apps.workers.keys import worker_result_key
+
+            receipt_key = worker_result_key("completed:" + hashlib.sha256(acquired[0].encode()).hexdigest())
+            completed_by = cache.get(receipt_key)
+            if completed_by:
+                self._extend_lock(acquired, completed=True)
+                if completed_by != task_id and existing_result is None:
+                    persist_result({"status": "skipped", "reason": "idempotent_duplicate"})
+                self._ack_source_dlq(source_dlq_task_id)
+                return
 
         # 熔断拒绝是对依赖的瞬时保护而非处理器失败：不进入 with_retry 原地重试、
         # 不增加断路器失败计数，按断路器剩余恢复时长直接延后重派。
@@ -269,6 +366,7 @@ class WorkerRunner:
                     retry_after=breaker.retry_after_seconds(),
                 ),
                 persist_result=persist_result,
+                lock_owner=lock_owner,
             ):
                 return
 
@@ -290,6 +388,8 @@ class WorkerRunner:
                     f"circuit breaker open for {breaker_name}",
                     retry_after=breaker.retry_after_seconds(),
                 )
+            if isinstance(acquired, tuple):
+                self._active_lock = acquired
             result = handler(envelope.payload)
             self._degradation.check_dependency(breaker_name)  # 触发状态检查
             from src.apps.workers.degradation import get_circuit_breaker
@@ -380,7 +480,6 @@ class WorkerRunner:
             return True
 
         try:
-            existing_result = TaskQueue.get_result(task_id)
             if isinstance(existing_result, dict) and isinstance(existing_result.get("scope"), dict):
                 persist_result({"status": "running"})
             result = with_retry(
@@ -388,10 +487,6 @@ class WorkerRunner:
                 is_retryable=_is_retryable,
                 retry_delay_for_error=_retry_delay_for_error,
             )
-            if isinstance(result, dict):
-                persist_result({"status": "ok", "result": result})
-            self._ack_source_dlq(source_dlq_task_id)
-            Log.info(f"Worker: task {task_id} ({task_type}) completed")
         except RetryExhausted as exc:
             Log.error(f"Worker: task {task_id} ({task_type}) failed after retries: {exc}")
             if self._defer_retryable_error(
@@ -403,6 +498,7 @@ class WorkerRunner:
                 source_dlq_task_id=source_dlq_task_id,
                 error=exc.last_error,
                 persist_result=persist_result,
+                lock_owner=lock_owner,
             ):
                 return
             terminal_failure_recorded = record_terminal_failure(exc.attempts, exc.last_error)
@@ -413,7 +509,7 @@ class WorkerRunner:
             if terminal_failure_recorded:
                 error_result["terminal_failure_recorded"] = True
             persist_result(error_result)
-            self._release_idempotency_lock(idempotency_key, task_id)
+            self._release_idempotency_lock(idempotency_key, lock_owner)
             # 失败记入断路器，连续失败后拦截后续同类任务。
             from src.apps.workers.degradation import get_circuit_breaker
             get_circuit_breaker(f"handler:{task_type}").record_failure()
@@ -435,7 +531,7 @@ class WorkerRunner:
             if terminal_failure_recorded:
                 error_result["terminal_failure_recorded"] = True
             persist_result(error_result)
-            self._release_idempotency_lock(idempotency_key, task_id)
+            self._release_idempotency_lock(idempotency_key, lock_owner)
             # 失败记入断路器，连续失败后拦截后续同类任务。
             from src.apps.workers.degradation import get_circuit_breaker
             get_circuit_breaker(f"handler:{task_type}").record_failure()
@@ -447,6 +543,15 @@ class WorkerRunner:
                 error=str(e),
                 attempts=1,
             )
+        else:
+            if isinstance(result, dict):
+                persist_result({"status": "ok", "result": result}, receipt_key=receipt_key)
+            elif isinstance(acquired, tuple):
+                persist_result({"status": "ok"}, receipt_key=receipt_key)
+            if isinstance(acquired, tuple):
+                self._extend_lock(acquired, completed=True)
+            self._ack_source_dlq(source_dlq_task_id)
+            Log.info(f"Worker: task {task_id} ({task_type}) completed")
 
     @staticmethod
     def _coalesce_retry_kwargs(task: dict) -> dict:
@@ -458,9 +563,12 @@ class WorkerRunner:
         Returns:
             合并相关的关键字参数字典；非合并任务返回空字典。
         """
+        kwargs = {}
+        if task.get("producer_plugin_id"):
+            kwargs["producer_plugin_id"] = task["producer_plugin_id"]
         if task.get("coalesce_key") and task.get("coalesce_token"):
-            return {"coalesce_key": task["coalesce_key"], "coalesce_from_token": task["coalesce_token"]}
-        return {}
+            kwargs.update(coalesce_key=task["coalesce_key"], coalesce_from_token=task["coalesce_token"])
+        return kwargs
 
     @staticmethod
     def _defer_retryable_error(
@@ -473,6 +581,7 @@ class WorkerRunner:
         source_dlq_task_id: str,
         error: Exception,
         persist_result: Callable[[dict], None],
+        lock_owner: tuple[str, str] | str | None = None,
     ) -> bool:
         """将可重试的任务失败重新入队延后执行。
 
@@ -542,7 +651,7 @@ class WorkerRunner:
             "retry_in_seconds": delay_seconds,
             "retryable_error_attempts": next_attempt,
         })
-        WorkerRunner._release_idempotency_lock(idempotency_key, task_id)
+        WorkerRunner._release_idempotency_lock(idempotency_key, lock_owner or task_id)
         Log.info(
             f"Worker: task {task_id} ({task_type}) deferred after retryable "
             f"error attempt={next_attempt} delay={delay_seconds}s"
@@ -570,11 +679,11 @@ class WorkerRunner:
             plugin_rows = Plugin.objects.only('name', 'status').all()
             for plugin_row in plugin_rows:
                 plugin_id = str(plugin_row.name or '').strip()
-                if plugin_id.replace('-', '_') != task_prefix:
+                if task_prefix not in (plugin_id, plugin_id.replace('-', '_')):
                     continue
                 if plugin_row.status != 'enabled':
                     return f'plugin_disabled:{plugin_id}'
-                if plugin_manager.registry.get_plugin(plugin_id) is None:
+                if plugin_manager.runtime_transitioning(plugin_id) or plugin_manager.registry.get_plugin(plugin_id) is None:
                     return f'plugin_runtime_unavailable:{plugin_id}'
                 return None
         except Exception:
@@ -626,7 +735,7 @@ class WorkerRunner:
             return False
 
     @staticmethod
-    def _acquire_idempotency_lock(idempotency_key: str, task_id: str) -> bool:
+    def _acquire_idempotency_lock(idempotency_key: str, task_id: str) -> tuple[str, tuple[str, str]] | None:
         """原子获取任务幂等锁。
 
         Args:
@@ -634,43 +743,102 @@ class WorkerRunner:
             task_id: 当前任务尝试 ID。
 
         Returns:
-            首次处理返回 ``True``，重复投递返回 ``False``。
+            首次处理返回锁键及持有者，重复投递返回空值。
         """
         try:
             from django.core.cache import cache
             from src.apps.workers.keys import worker_idempotency_key
 
             lock_key = worker_idempotency_key(idempotency_key)
-            from src.util.cache_keys import CACHE_TTL_WORKER_IDEMPOTENCY
 
-            acquired = cache.add(
-                lock_key,
-                task_id,
-                timeout=CACHE_TTL_WORKER_IDEMPOTENCY,
-            )
-            return bool(acquired)
+            owner = (task_id, uuid.uuid4().hex)
+            from src.apps.workers.task_queue import CLAIM_LEASE_SECONDS
+            started = time.monotonic()
+            try:
+                with _local_lock if isinstance(caches["default"], LocMemCache) else nullcontext():
+                    acquired = cache.add(lock_key, owner, timeout=CLAIM_LEASE_SECONDS * 3 // 4)
+            except Exception:
+                if cache.get(lock_key) != owner:
+                    raise
+                acquired = True
+            if not acquired:
+                current = cache.get(lock_key)
+                if current is None or isinstance(current, tuple):
+                    raise _ClaimInProgress
+                return None
+            if time.monotonic() - started >= CLAIM_LEASE_SECONDS // 3:
+                raise TimeoutError("任务幂等锁确认超时")
+            return lock_key, owner
+        except _ClaimInProgress:
+            raise
         except Exception as e:
-            Log.warning(f"Worker: idempotency lock acquire failed for {idempotency_key}: {e}")
-            return True
+            from src.apps.workers.task_queue import WorkerQueueUnavailable
+
+            raise WorkerQueueUnavailable("无法确认任务幂等锁，保留投递等待重新认领") from e
 
     @staticmethod
-    def _release_idempotency_lock(idempotency_key: str, task_id: str):
+    def _update_owned_lock(key: str, owner: tuple[str, str] | str, ttl: int) -> bool:
+        """仅允许当前持有者释放、续期或确认任务。"""
+        from django.core.cache import cache
+        from src.util.cache_keys import CACHE_TTL_WORKER_IDEMPOTENCY
+        from src.util.redis_client import get_redis_client
+
+        if isinstance(caches["default"], LocMemCache):
+            with _local_lock:
+                if cache.get(key) != owner:
+                    return False
+                if not ttl:
+                    return cache.delete(key)
+                if ttl == CACHE_TTL_WORKER_IDEMPOTENCY:
+                    cache.set(key, 1, timeout=ttl)
+                    return True
+                return cache.touch(key, timeout=ttl)
+        client = get_redis_client(key, write=True)
+        physical = cache.make_key(key)
+        encoded = client.get(physical)
+        if encoded is None or cache.get(key) != owner:
+            return False
+        return bool(client.eval("""
+            if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+            local ttl = tonumber(ARGV[2])
+            if ttl == 0 then return redis.call('DEL', KEYS[1]) end
+            if ttl == tonumber(ARGV[3]) then
+                redis.call('SET', KEYS[1], '1', 'EX', ttl)
+                return 1
+            end
+            if redis.call('TTL', KEYS[1]) >= ttl then return 1 end
+            return redis.call('EXPIRE', KEYS[1], ttl)
+        """, 1, physical, encoded, ttl, CACHE_TTL_WORKER_IDEMPOTENCY))
+
+    @staticmethod
+    def _extend_lock(lock: tuple[str, tuple[str, str]], *, completed: bool) -> None:
+        """执行中续短租约，完成后保留幂等标记。"""
+        from src.apps.workers.task_queue import CLAIM_LEASE_SECONDS
+        from src.util.cache_keys import CACHE_TTL_WORKER_IDEMPOTENCY
+
+        key, owner = lock
+        ttl = CACHE_TTL_WORKER_IDEMPOTENCY if completed else CLAIM_LEASE_SECONDS * 3 // 4
+        if WorkerRunner._update_owned_lock(key, owner, ttl):
+            return
+        from django.core.cache import cache
+        from src.apps.workers.task_queue import WorkerQueueUnavailable
+        if cache.get(key) != 1:
+            raise WorkerQueueUnavailable("无法确认任务幂等锁续期")
+
+    @staticmethod
+    def _release_idempotency_lock(idempotency_key: str, owner: tuple[str, str] | str):
         """任务失败后释放幂等锁以允许重试；成功时保留锁以防重复。
 
         Args:
             idempotency_key: 保护任务执行的幂等键。
-            task_id: 当前持有该锁的任务 ID。
+            owner: 当前持有该锁的任务标识。
         """
         # 仅在失败场景调用 — 成功时保留锁 24 小时防止重复，
         # 失败时释放锁以允许死信重放或延后重试执行。
         try:
-            from django.core.cache import cache
             from src.apps.workers.keys import worker_idempotency_key
 
-            lock_key = worker_idempotency_key(idempotency_key)
-            current = cache.get(lock_key)
-            if current == task_id:
-                cache.delete(lock_key)
+            WorkerRunner._update_owned_lock(worker_idempotency_key(idempotency_key), owner, 0)
         except Exception as e:
             Log.warning(f"Worker: idempotency lock release failed for {idempotency_key}: {e}")
 
@@ -684,9 +852,14 @@ class WorkerRunner:
             来自实时注册表或兜底字典的处理函数；不存在时返回 ``None``。
         """
         try:
-            from src.apps.workers.task_queue import get_handler
+            from src.apps.workers.task_queue import get_handler, get_handler_owner
             handler = get_handler(task_type)
             if handler is not None:
+                owner = get_handler_owner(task_type)
+                if owner:
+                    from src.apps.plugin.core.manager import plugin_manager
+                    if plugin_manager.runtime_transitioning(owner):
+                        return None
                 return handler
         except Exception as exc:
             Log.warning(f"Worker: handler registry lookup failed for {task_type}: {exc}")

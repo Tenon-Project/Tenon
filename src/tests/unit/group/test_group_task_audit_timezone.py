@@ -1,11 +1,11 @@
 """集群任务审计记录时区处理测试：节点上报的 Unix 时间戳按 UTC 落库。"""
-import asyncio
 from datetime import datetime, timezone as datetime_timezone
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
+from asgiref.sync import async_to_sync
 from django.test import TransactionTestCase
 
 
@@ -52,11 +52,11 @@ class GroupTaskAuditTimeZoneTests(TransactionTestCase):
             "src.apps.group.group_task.utils.GroupTaskResultUtil.apps.get_app_config",
             return_value=SimpleNamespace(group_task_result_save_dir=directory),
         ):
-            asyncio.run(result_util.handle_task_start({
+            async_to_sync(result_util.handle_task_start)({
                 "uuid": str(task.uuid),
                 "mark": "process-1",
                 "timestamp": 1735689600,
-            }))
+            })
 
         audit = Group_Task_Audit.objects.get(group_task=task, node=self.node)
         self.assertEqual(
@@ -73,10 +73,10 @@ class GroupTaskAuditTimeZoneTests(TransactionTestCase):
         result_util = GroupTaskResultUtil(str(self.node.uuid))
 
         with self.assertRaisesRegex(ValueError, "任务开始时间戳不合法"):
-            asyncio.run(result_util.handle_task_start({
+            async_to_sync(result_util.handle_task_start)({
                 "uuid": str(task.uuid),
                 "mark": "process-1",
                 "timestamp": "not-a-timestamp",
-            }))
+            })
 
         self.assertFalse(Group_Task_Audit.objects.filter(group_task=task).exists())

@@ -11,6 +11,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+import pytest
+
 
 class WorkerRuntimeTests(TestCase):
     """worker 运行时各组件的边界与故障行为测试。"""
@@ -484,8 +486,10 @@ class WorkerRuntimeTests(TestCase):
             {"status": "ok", "result": {"ok": True}},
         )
 
+    @pytest.mark.django_db(transaction=True)
     def test_worker_records_terminal_failure_only_after_retry_exhaustion(self) -> None:
         """重试耗尽后才记录终态失败，并把失败详情交给终态回调。"""
+        from src.apps.plugin.models import Plugin
         from src.apps.workers.retry import RetryExhausted
         from src.apps.workers.runner import WorkerRunner
         from src.apps.workers.task_queue import (
@@ -496,6 +500,7 @@ class WorkerRuntimeTests(TestCase):
         from src.plugin_sdk.workers import WorkerTerminalFailure
 
         task_type = "tests.terminal_failure"
+        Plugin.objects.create(name="tests", version="1", directory_name="tests", status="enabled")
         failures = []
         register_handler(task_type, lambda _payload: None, owner="tests")
         register_terminal_failure_handler(
@@ -541,6 +546,7 @@ class WorkerRuntimeTests(TestCase):
         )
         self.assertTrue(set_result.call_args.args[1]["terminal_failure_recorded"])
 
+    @pytest.mark.django_db
     def test_run_scheduler_loads_plugins_before_plugin_scheduler_start(self) -> None:
         """run_scheduler 应先加载插件，再启动插件 SchedulerPortAdapter。"""
         os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Tenon.settings")
@@ -738,6 +744,7 @@ class WorkerRuntimeTests(TestCase):
         self.assertFalse(started)
         self.assertEqual(messages, ["SchedulerPortAdapter 未启动：另一实例持有单实例锁"])
 
+    @pytest.mark.django_db
     def test_run_scheduler_retries_plugin_scheduler_after_lock_contention(self) -> None:
         """短暂锁竞争结束后，主调度循环必须重新启动插件调度生产器。"""
         from src.apps.scheduler.management.commands.run_scheduler import Command

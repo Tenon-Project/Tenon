@@ -130,6 +130,8 @@ class PluginHotReloadMonitor:
                 interval = _setting_float("plugin.hot_reload_poll_interval_seconds", 2.0, 0.5, 30.0)
                 if _setting_bool("plugin.hot_reload_enabled", True):
                     self.scan_once()
+                else:
+                    self._plugin_manager.reconcile_runtime_state()
             except Exception as exc:
                 interval = 2.0
                 Log.debug(f"[PluginHotReload] 插件热重载扫描失败: {exc}")
@@ -197,20 +199,19 @@ class PluginHotReloadMonitor:
         latest_mtime = 0.0
         total_size = 0
         file_count = 0
-        for path in root.rglob("*"):
-            if not path.is_file():
-                continue
-            if self._is_ignored(path, root):
-                continue
-            if path.suffix.lower() not in WATCHED_SUFFIXES:
-                continue
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            latest_mtime = max(latest_mtime, stat.st_mtime)
-            total_size += int(stat.st_size)
-            file_count += 1
+        for directory, subdirs, files in os.walk(root):
+            subdirs[:] = [name for name in subdirs if name not in IGNORED_DIR_NAMES]
+            for name in files:
+                path = Path(directory) / name
+                if path.suffix.lower() not in WATCHED_SUFFIXES or self._is_ignored(path, root):
+                    continue
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                latest_mtime = max(latest_mtime, stat.st_mtime)
+                total_size += int(stat.st_size)
+                file_count += 1
         return latest_mtime, total_size, file_count
 
     def _is_ignored(self, path: Path, root: Path) -> bool:

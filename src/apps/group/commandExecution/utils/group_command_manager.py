@@ -1,3 +1,4 @@
+import asyncio
 import os.path
 
 from asgiref.sync import sync_to_async
@@ -15,12 +16,12 @@ from src.util.logger import Log
 
 async def _cache_get(key):
     """异步获取缓存值。"""
-    return cache.get(key)
+    return await asyncio.to_thread(cache.get, key)
 
 
 async def _cache_set(key, value, timeout=0):
     """异步设置缓存值。"""
-    cache.set(key, value, timeout)
+    await asyncio.to_thread(cache.set, key, value, timeout)
 
 
 def _publish_cluster_command_event(event_type: str, task_uuid: str, node_uuid: str, payload: dict) -> None:
@@ -96,7 +97,7 @@ class GroupCommandManager:
             'file_path': file_path,
             'data': data
         }
-        cache.set(f'{self.__redis_key}{uuid}', data, 60)
+        await asyncio.to_thread(cache.set, f'{self.__redis_key}{uuid}', data, 60)
 
     async def runtime(self, data: dict):
         """处理集群命令运行时输出，写入结果文件并发布事件。"""
@@ -111,8 +112,8 @@ class GroupCommandManager:
         line = data.get('line')
         Log.debug(f"[CommandExec] 处理 {data.get('action')} node={self.__node_uuid} payload_keys={len(map_data)}")
         if line:
-            group_task_util.write_file(file_path, f'{line}\n')
-        cache.set(f'{self.__redis_key}{uuid}', data, 60)
+            await asyncio.to_thread(group_task_util.write_file, file_path, f'{line}\n')
+        await asyncio.to_thread(cache.set, f'{self.__redis_key}{uuid}', data, 60)
         await _publish_cluster_command_event_async(
             ClusterEventTypes.CLUSTER_COMMAND_OUTPUT,
             uuid,
@@ -151,9 +152,9 @@ class GroupCommandManager:
         duration_ms = data.get('duration_ms')
         output_hash = data.get('stdout_hash') or data.get('output_hash') or ''
         stderr_excerpt = (data.get('stderr_excerpt') or error or '')[:1024]
-        group_task_util.write_file(file_path, f'[进程返回值{code}]')
+        await asyncio.to_thread(group_task_util.write_file, file_path, f'[进程返回值{code}]')
         if error:
-            group_task_util.write_file(file_path, f'\n[执行命令时发生错误{error}]')
+            await asyncio.to_thread(group_task_util.write_file, file_path, f'\n[执行命令时发生错误{error}]')
         result_uuid = group_task_util.by_key_get_uuid(uuid + self.__node_uuid)
         await ClusterExecuteResult.objects.aupdate_or_create(
             result_uuid=result_uuid,
@@ -170,14 +171,14 @@ class GroupCommandManager:
         request_id = data.get('request_id')
         if request_id:
             from src.apps.core.realtime.pending_result import pending_result_store
-            pending_result_store.resolve(str(request_id), {
+            await asyncio.to_thread(pending_result_store.resolve, str(request_id), {
                 'status_code': code,
                 'code': code,
                 'duration_ms': duration_ms or 0,
                 'output_hash': output_hash,
                 'stderr_excerpt': stderr_excerpt,
             })
-        cache.delete(f'{self.__redis_key}{uuid}')
+        await asyncio.to_thread(cache.delete, f'{self.__redis_key}{uuid}')
         self.__map.pop(str(group_task_util.by_key_get_uuid(uuid + self.__node_uuid)), None)
         await _publish_cluster_command_event_async(
             ClusterEventTypes.CLUSTER_COMMAND_COMPLETED,
@@ -199,7 +200,7 @@ class GroupCommandManager:
         if not map_data:
             Log.debug('这个指令不存在:' + uuid)
             return False
-        cache_data = cache.get(f'{self.__redis_key}{uuid}')
+        cache_data = await asyncio.to_thread(cache.get, f'{self.__redis_key}{uuid}')
         if not cache_data:
             Log.debug('指令不存在或运行超时:' + uuid)
             return False
@@ -213,7 +214,7 @@ class GroupCommandManager:
             try:
                 file_path = map_data.get('file_path')
                 if file_path:
-                    group_task_util.write_file(file_path, f'\n[执行命令时发生错误{reason}]')
+                    await asyncio.to_thread(group_task_util.write_file, file_path, f'\n[执行命令时发生错误{reason}]')
                 await ClusterExecuteResult.objects.acreate(
                     result_uuid=result_uuid,
                     node=await Node.objects.aget(uuid=self.__node_uuid),
@@ -221,7 +222,7 @@ class GroupCommandManager:
                     status_code=-1,
                     timestamp=data.get('timestamp'),
                 )
-                cache.delete(f'{self.__redis_key}{uuid}')
+                await asyncio.to_thread(cache.delete, f'{self.__redis_key}{uuid}')
             except Exception as e:
                 Log.error(f"关闭集群命令运行态失败: {e}")
             finally:

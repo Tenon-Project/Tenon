@@ -2116,6 +2116,19 @@ def on_workspace_stop(ctx, request):
 
 #### 5.5.2 后台长任务超时与离线依赖包构建
 
+调度回调只提交任务。耗时执行使用 `plugin-execution`，资源回收使用 `plugin-cleanup`。这两个队列由多个插件共享，分别消费。注册时的 `lane` 必须与投递队列一致，任务名称必须属于当前插件。注册需要 `worker.handler` 权限，投递需要 `worker.enqueue` 权限。
+
+```python
+self.host_register_worker_handler(
+    "my_plugin.build_env", self.build_env, timeout_seconds=3600, lane="plugin-execution"
+)
+self.host_enqueue_task("plugin-execution", "my_plugin.build_env", {"build_id": build_id})
+```
+
+运行时加载或启用尚未结束时，已鉴权的动态 API 请求可能收到 HTTP 503 和 `Retry-After`。客户端应按响应头延后重试。写入操作必须使用稳定的业务幂等键，避免重试产生重复副作用。
+
+默认 Worker 和选择 `plugin-scheduler` 的独立 Worker 会同时消费两个队列。嵌入式 Worker 如果已选中调度队列，会在现有消费者之外补齐缺少的执行和清理线程，最多增加两个线程。
+
 - **调整后台任务超时**：插件沙箱默认执行超时为 30 秒。对于耗时较长的后台任务，可在注册 Worker 处理函数时通过 `timeout_seconds` 放宽限制（有效范围 60–3600 秒）：
 
   ```python

@@ -450,8 +450,6 @@ class AuthMiddleware(MiddlewareMixin):
                 _ensure_plugin_api_routes_registered,
                 _match_plugin_route,
             )
-            # 插件 API 路由与实际分派路径一样按需恢复；否则首次请求会在中间件里
-            # 被当作 JWT 请求拒绝，无法到达自身的能力令牌鉴权。
             routes = _ensure_plugin_api_routes_registered(plugin_id, route_path)
         except Exception:
             return False

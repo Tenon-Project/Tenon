@@ -1229,6 +1229,7 @@ class PluginLoader:
                     raise ValueError(f"退役插件仍有 {cleanup.legacy_tables_pending} 张旧表没有迁移目标")
             schema_ready = time.perf_counter()
             self._loaded_plugins[plugin_id] = {
+                'ready': False,
                 'instance': plugin_instance,
                 'manifest': manifest,
                 'dir': plugin_dir,
@@ -1272,6 +1273,7 @@ class PluginLoader:
             )
             register_plugin_docs(plugin_id, plugin_dir, manifest.get('docs'))
             self._register_agent_tool_modules(plugin_instance, manifest)
+            self._loaded_plugins[plugin_id]['ready'] = True
             finished = time.perf_counter()
             Log.success(
                 f"[PluginLoader] 插件 {plugin_id} ({manifest['name']} v{manifest['version']}) 加载成功 "
@@ -1836,6 +1838,7 @@ class PluginLoader:
         if not info:
             return
 
+        info['ready'] = False
         plugin = info['instance']
 
         if not sandbox_disabled:

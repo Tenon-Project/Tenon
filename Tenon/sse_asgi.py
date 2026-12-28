@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs
 
-from asgiref.sync import sync_to_async
+from src.apps.performance.realtime_io import RealtimeBusy, sse_lookup
 
 from src.util.sse_stream import serve_sse_asgi
 
@@ -33,7 +33,10 @@ class NativeSSEHttpRouter:
             return await self.fallback_app(scope, receive, send)
 
         path = scope.get("path") or ""
-        channel = await self._resolve_channel(path, scope.get("query_string") or b"")
+        try:
+            channel = await self._resolve_channel(path, scope.get("query_string") or b"")
+        except RealtimeBusy:
+            return await self._text_response(send, 503, "service unavailable")
         if channel is None:
             return await self.fallback_app(scope, receive, send)
         if not channel:
@@ -106,7 +109,7 @@ class NativeSSEHttpRouter:
                 expected_path=NODE_INSTALL_TASK_STREAM_PATH,
                 expected_purpose=NODE_INSTALL_TASK_STREAM_PURPOSE,
             )
-            return await sync_to_async(authorized_install_channel, thread_sensitive=True)(
+            return await sse_lookup(authorized_install_channel)(
                 payload, (query.get("node_uuid") or [""])[0]
             )
 
@@ -147,7 +150,7 @@ class NativeSSEHttpRouter:
             return None
         from src.util.ticketUtils import consume_ws_ticket
 
-        return await sync_to_async(consume_ws_ticket, thread_sensitive=True)(
+        return await sse_lookup(consume_ws_ticket)(
             ticket,
             expected_path=expected_path,
             expected_purpose=expected_purpose,

@@ -5,6 +5,7 @@ from types import MappingProxyType
 from channels.generic.websocket import AsyncWebsocketConsumer
 from abc import ABC, abstractmethod
 
+from src.apps.performance.realtime_io import RealtimeBusy, ws_lookup
 from src.util.jsonEncoder import ComplexEncoder
 from src.util.logger import Log
 from src.util.signUtil import needs_signature, verify_signature, generate_signature
@@ -136,12 +137,21 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
                     "action": "error:signature_required",
                     "data": {"action": action}
                 }))
-            signature_secret = self._get_signature_secret()
+            try:
+                signature_secret = await ws_lookup(self._get_signature_secret)()
+            except RealtimeBusy:
+                return await self.close(4013)
             if not signature_secret:
                 Log.error(f"无法获取签名密钥，无法验证签名: {action}")
                 return await self.close(3000)
             nonce_scope = self._signature_nonce_scope()
-            if not verify_signature(signature_secret, action, payload or {}, sign_data, nonce_scope=nonce_scope):
+            try:
+                verified = await ws_lookup(verify_signature)(
+                    signature_secret, action, payload or {}, sign_data, nonce_scope=nonce_scope,
+                )
+            except RealtimeBusy:
+                return await self.close(4013)
+            if not verified:
                 Log.warning(f"签名验证失败: {action} from {self.scope.get('client')}")
                 return await self.close(3001)
 
@@ -253,7 +263,10 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
             "data": deepcopy(payload) if isinstance(payload, (dict, list)) else payload
         }
         if self.sign_outgoing_actions and needs_signature(action):
-            node_token = self.__get_node_token()
+            try:
+                node_token = await ws_lookup(self.__get_node_token)()
+            except RealtimeBusy:
+                return await self.close(4013)
             if node_token:
                 data['_sign'] = generate_signature(node_token, action, payload or {})
             else:
@@ -272,7 +285,10 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
         action = data.get('action', '')
         payload = data.get('data', {})
         if self.sign_outgoing_actions and needs_signature(action):
-            node_token = self.__get_node_token()
+            try:
+                node_token = await ws_lookup(self.__get_node_token)()
+            except RealtimeBusy:
+                return await self.close(4013)
             if node_token:
                 data['_sign'] = generate_signature(node_token, action, payload or {})
             else:

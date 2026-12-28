@@ -631,10 +631,10 @@ CACHES = {
         "BACKEND": "django.core.cache.backends.redis.RedisCache",
         "LOCATION": _redis_url,
         "OPTIONS": {
-            "socket_timeout": 15,
-            "socket_connect_timeout": 10,
+            "socket_timeout": float(os.getenv("TENON_CACHE_SOCKET_TIMEOUT", "15")),
+            "socket_connect_timeout": min(10, float(os.getenv("TENON_CACHE_SOCKET_TIMEOUT", "10"))),
             "health_check_interval": 30,
-            "retry_on_timeout": True,
+            "retry_on_timeout": "TENON_CACHE_SOCKET_TIMEOUT" not in os.environ,
         },
     }
 }

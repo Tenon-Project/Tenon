@@ -622,39 +622,18 @@ def _dependency_enable_confirmation_response(exc: PluginDependencyEnableConfirma
         },
     )
 def _get_enabled_plugin(plugin_id: str):
-    """获取已启用插件实例，必要时按需加载运行时；返回 (插件, 错误响应) 二元组。"""
-    from src.apps.plugin.core.manager import (
-        PermissionNotApprovedError,
-        PluginAgreementRequiredError,
-        PluginDependencyError,
-        SandboxNotConfirmedError,
-    )
-
+    """请求只使用已完成注册的运行时。"""
     if not _plugin_is_enabled(plugin_id):
         return None, api_fail(message=i18n_text(MSG_PLUGIN_UNAVAILABLE, fallback="插件不可用"), http_status=404)
     plugin = plugin_manager.registry.get_plugin(plugin_id)
-    if not plugin:
-        try:
-            plugin = plugin_manager.ensure_plugin_runtime_loaded(plugin_id)
-        except SandboxNotConfirmedError as exc:
-            return None, api_fail(
-                message=i18n_text(MSG_PLUGIN_UNAVAILABLE, fallback="插件不可用"),
-                code='PLUGIN_SANDBOX_CONFIRMATION_REQUIRED',
-                http_status=409,
-                data={'plugin_id': exc.plugin_id, 'sandbox_disabled': True},
-            )
-        except PermissionNotApprovedError as exc:
-            return None, _permission_not_approved_response(exc)
-        except PluginAgreementRequiredError as exc:
-            return None, _agreement_required_response(exc)
-        except PluginDependencyError as exc:
-            return None, _dependency_error_response(exc)
-        except Exception as exc:
-            Log.warning(f"[PluginApi] 按需加载插件 {plugin_id} 运行时失败: {exc}")
-            return None, api_fail(message=i18n_text(MSG_PLUGIN_NOT_FOUND, fallback="插件未找到"), http_status=404)
-    if not plugin:
-        return None, api_fail(message=i18n_text(MSG_PLUGIN_NOT_FOUND, fallback="插件未找到"), http_status=404)
+    if plugin is None or plugin_manager.runtime_transitioning(plugin_id):
+        response = api_fail(message=i18n_text(MSG_PLUGIN_UNAVAILABLE, fallback="插件不可用"),
+                            code="PLUGIN_RUNTIME_UNAVAILABLE", http_status=503)
+        response["Retry-After"] = "5"
+        return None, response
     return plugin, None
+
+
 def _plugin_is_enabled(plugin_id: str) -> bool:
     """以数据库中的用户期望状态判断插件是否可访问静态元数据资源。
 
@@ -2753,73 +2732,9 @@ def plugin_distribution_task_detail(req, plugin_id):
 
 
 def _ensure_plugin_api_routes_registered(plugin_id: str, route_path: str = ""):
-    """确保指定插件的 API 路由已注册，必要时从清单懒恢复。"""
-    from src.apps.plugin.core.manager import plugin_manager
-
-    routes = plugin_manager.registry.get_all_api_routes().get(plugin_id, [])
-    if routes and not route_path:
-        return routes
-
-    plugin = plugin_manager.registry.get_plugin(plugin_id)
-    info = plugin_manager._loader.get_loaded_plugin(plugin_id)
-    if routes:
-        declared = ((info or {}).get('manifest') or {}).get('api_routes') or ()
-        if not declared or (len(routes) == len(declared) and all(
-            route['path'] == definition.get('path')
-            for route, definition in zip(routes, declared)
-        )):
-            return routes
-        if any(_match_plugin_route(route.get('path'), route_path) is not None for route in routes):
-            return routes
-        if not any(_match_plugin_route(item.get('path'), route_path) is not None for item in declared):
-            return routes
-    if plugin is None:
-        try:
-            plugin = plugin_manager.ensure_plugin_runtime_loaded(plugin_id)
-            info = plugin_manager._loader.get_loaded_plugin(plugin_id)
-        except Exception as exc:
-            Log.warning(f"[PluginApi] 插件 {plugin_id} 路由懒加载失败: {exc}")
-            return []
-
-    manifest = (info or {}).get('manifest') if info else None
-    if plugin is not None and manifest:
-        try:
-            plugin_manager.registry._api_routes[plugin_id] = []
-            for route_def in manifest.get('api_routes', []):
-                path = route_def.get('path', '')
-                handler_name = route_def.get('handler', '')
-                methods = route_def.get('methods', ['GET', 'POST'])
-                required_permission = route_def.get('required_permission', 'plugin.manage')
-                authentication = route_def.get('authentication', 'user')
-                max_body_bytes = route_def.get('max_body_bytes')
-                verifier_name = route_def.get('webhook_verifier')
-                resource_scope = str(route_def.get('resource_scope') or '').strip()
-                resource_param = str(route_def.get('resource_param') or '').strip()
-                if not path or not handler_name:
-                    continue
-                handler = plugin_manager._loader._resolve_handler(plugin, handler_name)
-                webhook_verifier = (
-                    plugin_manager._loader._resolve_handler(plugin, verifier_name)
-                    if authentication == 'signed_webhook'
-                    else None
-                )
-                if handler:
-                    plugin_manager.registry.register_api_route(
-                        plugin_id,
-                        path,
-                        handler,
-                        methods,
-                        required_permission,
-                        authentication=authentication,
-                        max_body_bytes=max_body_bytes,
-                        webhook_verifier=webhook_verifier,
-                        resource_scope=resource_scope,
-                        resource_param=resource_param,
-                        **({'download_stream':True} if route_def.get('download_stream') is True else {}),
-                    )
-        except Exception as exc:
-            Log.warning(f"[PluginApi] 插件 {plugin_id} API 路由懒恢复失败: {exc}")
-
+    """读取加载器发布的路由，不在鉴权期间执行插件代码。"""
+    if plugin_manager.runtime_transitioning(plugin_id):
+        return []
     return plugin_manager.registry.get_all_api_routes().get(plugin_id, [])
 
 

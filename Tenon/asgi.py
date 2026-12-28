@@ -9,6 +9,7 @@ https://docs.djangoproject.com/en/4.2/howto/deployment/asgi/
 import os
 import sys
 import traceback
+import threading
 import asyncio
 
 import django
@@ -19,6 +20,7 @@ register_plugin_python_paths()
 django.setup()
 
 from src.util.logger import Log
+from src.apps.performance.loop_watchdog import watchdog
 from src.apps.core.runtime_startup import initialize_runtime_state_once
 
 from src.apps.plugin.startup import load_plugins_once
@@ -117,6 +119,7 @@ def _install_exception_hooks() -> None:
 
 
 _install_exception_hooks()
+threading.Thread(target=watchdog.run, name="asgi-watchdog", daemon=True).start()
 
 
 class _ExceptionCatchingASGI:
@@ -141,6 +144,7 @@ class _ExceptionCatchingASGI:
         Raises:
             Exception: 原样重新抛出下游应用抛出的异常。
         """
+        watchdog.observe()
         try:
             await self._app(scope, receive, send)
         except Exception as exc:

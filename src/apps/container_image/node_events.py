@@ -1,10 +1,18 @@
 """容器镜像模块订阅的节点生命周期事件。"""
 from __future__ import annotations
 
-from asgiref.sync import sync_to_async
+from concurrent.futures import ThreadPoolExecutor
+from zlib import crc32
+
+from channels.db import database_sync_to_async
 
 from src.apps.plugin.core.event_bus import Event, EventBus
 from src.util.logger import Log
+
+_registry_sync_pools = tuple(
+    ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"registry-sync-{index}")
+    for index in range(4)
+)
 
 
 def sync_registry_accounts_to_node(node_uuid: str) -> bool:
@@ -35,7 +43,10 @@ async def _sync_registry_accounts_when_node_online(event: Event) -> None:
     node_uuid = str(data.get("uuid") or "").strip()
     if not node_uuid:
         return
-    sent = await sync_to_async(sync_registry_accounts_to_node, thread_sensitive=True)(node_uuid)
+    pool = _registry_sync_pools[crc32(node_uuid.lower().encode()) % len(_registry_sync_pools)]
+    sent = await database_sync_to_async(
+        sync_registry_accounts_to_node, thread_sensitive=False, executor=pool,
+    )(node_uuid)
     if not sent:
         Log.warning(f"节点上线后的仓库账户同步未发送: node_uuid={node_uuid}")
 

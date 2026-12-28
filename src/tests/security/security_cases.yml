@@ -1,4 +1,13 @@
 mappings:
+  - test_id: tests.security.test_thread_isolation
+    surfaces: [websocket, plugin, worker, authorization]
+    entrypoints:
+      - Tenon/consumers/AsyncConsumer.py
+      - Tenon/sse_asgi.py
+      - src/apps/plugin/api/plugin_api.py
+      - src/apps/workers/runner.py
+    attack_types: [replay, privilege_escalation, validation]
+    matrix_refs: [performance.thread_isolation]
   - test_id: tests.plugin.ports.test_lfs_metadata_route_ingress.test_lfs_metadata_raw_body_survives_drf_plugin_route_parser
     surfaces: [plugin, api, http]
     entrypoints: [src/apps/plugin/views.py:PluginRouteAPIView]

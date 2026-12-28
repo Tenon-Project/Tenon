@@ -984,13 +984,14 @@ class _WorkersApi:
             **({"coalesce_key": coalesce_key} if coalesce_key is not None else {}),
         )
 
-    def register_handler(self, task_type: str, handler, timeout_seconds: int | None = None):
+    def register_handler(self, task_type: str, handler, timeout_seconds: int | None = None, *, lane: str = ""):
         """注册任务类型处理器；可设置执行超时。"""
         return self._gateway.call(
             "workers.register_handler",
             task_type,
             handler,
             timeout_seconds=timeout_seconds,
+            **({"lane": lane} if lane else {}),
         )
 
     def register_terminal_failure_handler(self, task_type: str, handler):

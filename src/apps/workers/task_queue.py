@@ -11,7 +11,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable
 
-from django.core.cache import cache
+from django.core.cache import cache, caches
+from django.core.cache.backends.locmem import LocMemCache
 from django.core.serializers.json import DjangoJSONEncoder
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from src.util.cache_keys import (
@@ -168,6 +169,7 @@ class TaskQueue:
         retryable_error_attempts: int = 0,
         coalesce_key: str | None = None,
         coalesce_from_token: str | None = None,
+        producer_plugin_id: str = "",
     ) -> str:
         """将任务入队至 ``queue`` 并返回任务 ID。
 
@@ -247,7 +249,10 @@ class TaskQueue:
             "payload": envelope.payload,
             "idempotency_key": envelope.idempotency_key,
             "schema_version": envelope.schema_version,
+            "ready_at_ms": int((time.time() + delay_seconds) * 1000),
         }
+        if producer_plugin_id:
+            serialized["producer_plugin_id"] = producer_plugin_id
         if source_dlq_task_id:
             serialized["source_dlq_task_id"] = str(source_dlq_task_id)
         if runtime_wait_attempts:
@@ -433,7 +438,7 @@ class TaskQueue:
             _redis().zrem(worker_claimed_queue_key(delivery.queue), delivery.lease)
 
     @staticmethod
-    def set_result(task_id: str, result: dict, *, ttl: int = DEFAULT_TIMEOUT) -> None:
+    def set_result(task_id: str, result: dict, *, ttl: int = DEFAULT_TIMEOUT, receipt_key: str = "") -> None:
         """将任务执行结果写入缓存供 API 查询。
 
         Args:
@@ -441,11 +446,23 @@ class TaskQueue:
             result: 可 JSON 序列化的结果字典。
             ttl: 缓存过期秒数。
         """
-        cache.set(
-            worker_result_key(task_id),
-            json.dumps(result, cls=DjangoJSONEncoder),
-            timeout=ttl,
-        )
+        key = worker_result_key(task_id)
+        encoded = json.dumps(result, cls=DjangoJSONEncoder)
+        if receipt_key:
+            from src.util.cache_keys import CACHE_TTL_WORKER_IDEMPOTENCY
+
+            backend = caches["default"]
+            if isinstance(backend, LocMemCache):
+                backend.set(receipt_key, task_id, timeout=CACHE_TTL_WORKER_IDEMPOTENCY)
+                backend.set(key, encoded, timeout=ttl)
+                return
+            serializer = backend._cache._serializer
+            with get_redis_client(key, write=True).pipeline(transaction=True) as pipeline:
+                pipeline.set(cache.make_key(key), serializer.dumps(encoded), ex=ttl)
+                pipeline.set(cache.make_key(receipt_key), serializer.dumps(task_id), ex=CACHE_TTL_WORKER_IDEMPOTENCY)
+                pipeline.execute()
+        else:
+            cache.set(key, encoded, timeout=ttl)
 
     @staticmethod
     def reserve_result(
@@ -537,9 +554,14 @@ class TaskQueue:
 _handler_registry: dict[str, Callable] = {}
 _terminal_failure_handler_registry: dict[str, Callable] = {}
 _handler_owners: dict[str, str] = {}
+_handler_lanes: dict[str, str] = {}
 
 
-def register_handler(task_type: str, handler: Callable, *, owner: str = ""):
+def handler_lane(task_type: str) -> str:
+    return _handler_lanes.get(task_type, "")
+
+
+def register_handler(task_type: str, handler: Callable, *, owner: str = "", lane: str = ""):
     """注册任务处理器并返回 ``handler``。
 
     插件 SDK 的 ``host_register_worker_handler`` 会调用此显式函数；
@@ -563,6 +585,7 @@ def register_handler(task_type: str, handler: Callable, *, owner: str = ""):
     if not callable(handler):
         raise TypeError("handler 必须可调用")
     _handler_registry[task_name] = handler
+    _handler_lanes[task_name] = lane
     normalized_owner = str(owner or "").strip()
     if normalized_owner:
         _handler_owners[task_name] = normalized_owner
@@ -590,6 +613,7 @@ def unregister_handler(task_type: str, *, expected_handler: Callable | None = No
     if expected_handler is not None and current is not expected_handler:
         return False
     _handler_registry.pop(task_name, None)
+    _handler_lanes.pop(task_name, None)
     _terminal_failure_handler_registry.pop(task_name, None)
     _handler_owners.pop(task_name, None)
     return True
@@ -653,6 +677,7 @@ def unregister_handlers_by_owner(owner: str) -> tuple[str, ...]:
     )
     for task_name in removed:
         _handler_registry.pop(task_name, None)
+        _handler_lanes.pop(task_name, None)
         _terminal_failure_handler_registry.pop(task_name, None)
         _handler_owners.pop(task_name, None)
     return removed
