@@ -127,7 +127,7 @@ def _payload(command: AgentUpgradeRequest, request_id: str, *, allow_http: bool 
 
 def operation_to_dict(item: NodeAgentUpgradeOperation) -> dict[str, object]:
     """将 Agent 升级操作模型转换为响应 dict。"""
-    return {"operation_id": str(item.operation_id), "node_uuid": str(item.node_id), "request_id": str(item.request_id), "target_version": item.target_version, "status": item.status, "result": item.result, "error_code": item.error_code, "error_message": item.error_message, "deadline_at": item.deadline_at, "sent_at": item.sent_at, "started_at": item.started_at, "completed_at": item.completed_at}
+    return {"operation_id": str(item.operation_id), "node_uuid": str(item.node_id), "request_id": str(item.request_id), "target_version": item.target_version, "status": item.status, "result": item.result, "error_code": item.error_code, "error_message": item.error_message, "created_at": item.created_at, "deadline_at": item.deadline_at, "sent_at": item.sent_at, "started_at": item.started_at, "completed_at": item.completed_at}
 
 
 class AgentUpgradeService:
@@ -331,6 +331,8 @@ class AgentUpgradeService:
     @staticmethod
     def handle_node_event(node_uuid: str, data: dict[str, object], phase: str) -> None:
         """处理节点上报的升级进度事件，更新操作状态并发布事件。"""
+        if phase not in {"started", "progress", "completed", "failed"}:
+            return
         request_id = str(data.get("request_id") or "")
         try:
             uuid.UUID(request_id)
@@ -340,19 +342,48 @@ class AgentUpgradeService:
             operation = NodeAgentUpgradeOperation.objects.select_for_update().filter(node_id=node_uuid, request_id=request_id, status__in=NodeAgentUpgradeOperation.ACTIVE_STATUSES).first()
             if operation is None:
                 return
-            result = {key: value for key, value in data.items() if key in {"request_id", "version", "status", "error"} and isinstance(value, str) and len(value) <= 512}
+            from src.apps.node_manager.services.system_maintenance import _redact
+
+            now = timezone.now()
+            # Keep a bounded history of real node progress receipts. Never store raw
+            # subprocess output or unbounded/unredacted credentials in the operation.
+            result = dict(operation.result) if isinstance(operation.result, dict) else {}
+            result.update({
+                key: _redact(value)[:512] for key, value in data.items()
+                if key in {"request_id", "version", "status", "error", "message"}
+                and isinstance(value, str)
+            })
+            percent = data.get("percent")
+            if type(percent) is int and 0 <= percent <= 100:
+                old_percent = result.get("percent")
+                if type(old_percent) is not int or percent >= old_percent:
+                    result["percent"] = percent
+            if phase == "completed":
+                result["percent"] = 100
+            message = data.get("message")
+            if isinstance(message, str) and message.strip():
+                current_logs = result.get("logs")
+                logs = [line for line in current_logs[-39:] if isinstance(line, dict)] if isinstance(current_logs, list) else []
+                entry = {"time": now.isoformat(), "phase": phase, "message": _redact(message)[:512]}
+                if type(percent) is int and 0 <= percent <= 100:
+                    entry["percent"] = percent
+                if not logs or any(logs[-1].get(key) != entry.get(key) for key in ("phase", "message", "percent")):
+                    logs.append(entry)
+                result["logs"] = logs
             operation.result = result
-            if phase == "started":
-                operation.status, operation.started_at = NodeAgentUpgradeOperation.Status.RUNNING, timezone.now()
+            if phase in {"started", "progress"}:
+                operation.status = NodeAgentUpgradeOperation.Status.RUNNING
+                if operation.started_at is None:
+                    operation.started_at = now
                 fields = ["status", "started_at", "result"]
-                event_phase = "running"
+                event_phase = "running" if phase == "started" else "progress"
             elif phase == "completed":
                 operation.status, operation.completed_at = NodeAgentUpgradeOperation.Status.SUCCEEDED, timezone.now()
                 fields = ["status", "completed_at", "result"]
                 event_phase = "succeeded"
             elif phase == "failed":
                 operation.status, operation.completed_at = NodeAgentUpgradeOperation.Status.FAILED, timezone.now()
-                operation.error_code, operation.error_message = "NODE_UPGRADE_FAILED", str(data.get("error") or "节点升级失败")[:512]
+                operation.error_code, operation.error_message = "NODE_UPGRADE_FAILED", _redact(str(data.get("error") or "节点升级失败"))[:512]
                 fields = ["status", "completed_at", "result", "error_code", "error_message"]
                 event_phase = "failed"
             else:

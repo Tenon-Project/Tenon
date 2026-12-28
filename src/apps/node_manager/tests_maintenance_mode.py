@@ -84,10 +84,28 @@ class NodeMaintenanceModeTests(BaseTestCase):
         send.assert_called_once()
         replay = AgentUpgradeService.create(node_uuid=str(node.uuid), command=command, actor=self.admin_user)
         self.assertEqual(replay.operation_id, operation.operation_id)
-        AgentUpgradeService.handle_node_event(str(node.uuid), {"request_id": str(operation.request_id), "version": "2.0.0"}, "started")
-        AgentUpgradeService.handle_node_event(str(node.uuid), {"request_id": str(operation.request_id), "version": "2.0.0"}, "completed")
+        event = {"request_id": str(operation.request_id), "version": "2.0.0"}
+        AgentUpgradeService.handle_node_event(str(node.uuid), {**event, "message": "开始升级", "percent": 0}, "started")
+        AgentUpgradeService.handle_node_event(str(node.uuid), {**event, "message": "更新依赖", "percent": 70}, "progress")
+        AgentUpgradeService.handle_node_event(str(node.uuid), {**event, "message": "更新依赖", "percent": 70}, "progress")
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, "running")
+        self.assertEqual(operation.result["percent"], 70)
+        self.assertEqual(len(operation.result["logs"]), 2)
+        AgentUpgradeService.handle_node_event(str(node.uuid), {**event, "message": "升级完成", "percent": 100}, "completed")
         operation.refresh_from_db()
         self.assertEqual(operation.status, "succeeded")
+        self.assertEqual(operation.result["percent"], 100)
+        self.assertEqual([item["message"] for item in operation.result["logs"]], ["开始升级", "更新依赖", "升级完成"])
+        from src.apps.node_manager.services.system_maintenance_events import _serialize_agent_upgrade_snapshot
+        self.assertEqual(_serialize_agent_upgrade_snapshot(operation)["created_at"], operation.created_at.isoformat())
+        self.auth_client()
+        response = self.client.get(f"/api/nodes/{node.uuid}/system-maintenance/agent-upgrades")
+        self.assertEqual(response.status_code, 200)
+        item = response.json()["data"]["items"][0]
+        self.assertTrue(item["created_at"])
+        self.assertTrue(item["completed_at"])
+        self.assertEqual(item["result"]["logs"][1]["message"], "更新依赖")
 
     def test_agent_upgrade_rejects_non_https_artifact_urls(self):
         """验证 Agent 升级拒绝非 HTTPS 的制品下载地址。"""

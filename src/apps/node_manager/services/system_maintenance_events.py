@@ -44,6 +44,7 @@ def _serialize_agent_upgrade_snapshot(operation: NodeAgentUpgradeOperation) -> d
         "result": operation.result,
         "error_code": operation.error_code,
         "error_message": operation.error_message,
+        "created_at": operation.created_at.isoformat() if operation.created_at else None,
         "deadline_at": operation.deadline_at.isoformat() if operation.deadline_at else None,
         "sent_at": operation.sent_at.isoformat() if operation.sent_at else None,
         "started_at": operation.started_at.isoformat() if operation.started_at else None,
