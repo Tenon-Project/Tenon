@@ -1,1 +1,1 @@
-"""Group playbook unit test package namespace."""
+"""节点组 Playbook 单元测试包命名空间。"""
