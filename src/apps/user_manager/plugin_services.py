@@ -26,43 +26,74 @@ from src.plugin_sdk.system.users import (
 )
 
 
-def _actor(identity: PluginInvocationIdentity):
-    """解析插件调用对应的活跃最终用户。
-
-    Args:
-        identity: 插件调用身份上下文。
-
-    Returns:
-        与 ``identity.final_user_id`` 匹配的活跃 User 记录。
-
-    Raises:
-        PluginPermissionError: 缺少最终用户 ID、用户不存在或已禁用时抛出。
-    """
-    if identity.final_user_id is None:
-        raise PluginPermissionError("系统服务调用缺少最终用户身份")
+def _active_user(user_id: int, *, permission_versions=False, primary_role=False):
+    """单次主库读取活跃账户、最小资料与可选权威权限版本，不跨操作缓存账户。"""
+    from django.db.models import OuterRef, Q, Subquery
+    from django.utils import timezone
     from src.apps.user_manager.models import User
 
-    try:
-        return User.objects.get(id=identity.final_user_id, disable=False)
-    except User.DoesNotExist as exc:
-        raise PluginPermissionError("最终用户不可用") from exc
+    queryset = User.objects.filter(id=user_id, disable=False).only(
+        "id", "disable", "userName", "realName", "avatar", "email",
+    )
+    if permission_versions:
+        from src.apps.auth.service import CACHE_STATE_KEY
+        from src.apps.permission_manager.models import PermissionCacheState, UserPermissionRevision
+
+        state = PermissionCacheState.objects.filter(key=CACHE_STATE_KEY)
+        queryset = queryset.annotate(
+            _permission_generation=Subquery(state.values("version")[:1]),
+            _permission_state_dirty=Subquery(state.values("dirty")[:1]),
+            _permission_revision=Subquery(
+                UserPermissionRevision.objects.filter(user_id=OuterRef("pk")).values("revision")[:1]
+            ),
+        )
+    if primary_role:
+        from src.apps.permission_manager.models import UserGroupMembership
+        live_groups = UserGroupMembership.objects.filter(
+            Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()),
+            user_id=OuterRef("pk"), group__disable=False,
+        ).order_by("-group__weight", "group_id")
+        queryset = queryset.annotate(_live_primary_role=Subquery(live_groups.values("group_id")[:1]))
+    return queryset.first()
+
+
+def _actor(identity: PluginInvocationIdentity, *, permission_versions=False, primary_role=False):
+    """解析宿主提供的最终用户。即使是同一 HTTP/SSE 调用也重新查账户状态。"""
+    if identity.final_user_id is None:
+        raise PluginPermissionError("系统服务调用缺少最终用户身份")
+    user = _active_user(identity.final_user_id, permission_versions=permission_versions, primary_role=primary_role)
+    if user is None:
+        raise PluginPermissionError("最终用户不可用")
+    return user
+
+
+def _principal_for_active_user(user):
+    """复用本次操作已核验的账户和同步读取的权威权限版本，绝不跨操作缓存主体。"""
+    from src.apps.auth.service import get_permission_snapshot
+    from src.apps.core.contracts.auth import AuthPrincipal
+
+    versions = None
+    if not user._permission_state_dirty:
+        generation = user._permission_generation
+        revision = user._permission_revision
+        versions = (
+            f"db{int(generation)}" if generation is not None else "db1",
+            f"u{int(revision)}" if revision is not None else "u1",
+        )
+    snapshot = get_permission_snapshot(user.id, versions=versions)
+    return AuthPrincipal.from_user(
+        user_id=user.id, username=str(user.userName or ""),
+        is_superuser=snapshot.is_superuser, role_ids=snapshot.group_ids,
+        max_weight=snapshot.max_weight, permission_snapshot=snapshot,
+    )
 
 
 def _can_manage_users(user) -> bool:
-    """检查用户是否具备管理其他用户账户的权限。
-
-    Args:
-        user: 待检查的用户模型实例。
-
-    Returns:
-        用户为超管或持有 ``user.manage`` 权限时返回 True。
-    """
+    """按本次账户及权限快照执行原有 user.manage/超管 ACL。"""
     from src.apps.core.authz.service import default_authorization_service
 
-    return bool(
-        default_authorization_service.is_superuser(user)
-        or default_authorization_service.check_user_permission(user, "user.manage")
-    )
+    principal = _principal_for_active_user(user)
+    return principal.is_superuser or default_authorization_service.check_principal(principal, "user.manage").allowed
 
 
 def _summary(user) -> UserSummary:
@@ -102,19 +133,23 @@ def read_current_user_profile(
     """
     if not isinstance(request, CurrentUserProfileRequest):
         raise ValueError("当前用户资料请求无效")
-    user = _actor(identity)
-    from src.apps.auth.service import get_primary_role
-    from src.apps.core.authz.service import default_authorization_service
-
-    primary_role = get_primary_role(int(user.id))
+    user = _actor(identity, permission_versions=True, primary_role=True)
+    principal = _principal_for_active_user(user)
+    snapshot = principal.permission_snapshot
+    primary_id = snapshot.memberships[0].group_id if snapshot.memberships else None
+    # 通常同一次主库查询已确认主角色；不一致时兼容旧服务再次核对候选组。
+    if primary_id is not None and primary_id != user._live_primary_role:
+        from src.apps.permission_manager.models import PermissionGroup
+        if not PermissionGroup.objects.filter(id=primary_id, disable=False).exists():
+            primary_id = None
     return CurrentUserProfile(
         user_id=int(user.id),
         username=str(user.userName or ""),
         real_name=str(user.realName or ""),
         email=str(user.email or ""),
         avatar=str(user.avatar or ""),
-        role_id=(None if primary_role is None else int(primary_role.id)),
-        is_superuser=bool(default_authorization_service.is_superuser(user)),
+        role_id=primary_id,
+        is_superuser=principal.is_superuser,
     )
 
 
@@ -136,19 +171,20 @@ def read_user_summaries(
     Raises:
         PluginPermissionError: 最终用户身份缺失或不可用时抛出。
     """
-    actor = _actor(identity)
+    actor = _actor(identity, permission_versions=True)
     requested_ids = tuple(dict.fromkeys(int(user_id) for user_id in request.user_ids))
     if not requested_ids:
         return UserSummariesResponse(users=())
-    from src.apps.user_manager.models import User
+    by_id = {actor.id: _summary(actor)} if actor.id in requested_ids else {}
+    other_ids = tuple(uid for uid in requested_ids if uid != actor.id)
+    if other_ids and _can_manage_users(actor):
+        from src.apps.user_manager.models import User
 
-    queryset = User.objects.filter(id__in=requested_ids, disable=False)
-    if not _can_manage_users(actor):
-        queryset = queryset.filter(id=actor.id)
-    by_id = {
-        int(user.id): _summary(user)
-        for user in queryset.only("id", "userName", "realName", "avatar", "email")
-    }
+        queryset = User.objects.filter(id__in=other_ids, disable=False)
+        by_id.update({
+            int(user.id): _summary(user)
+            for user in queryset.only("id", "userName", "realName", "avatar", "email")
+        })
     return UserSummariesResponse(users=tuple(by_id[user_id] for user_id in requested_ids if user_id in by_id))
 
 
@@ -237,7 +273,7 @@ def list_visible_users(
         ValueError: ``page`` 小于 1 或 ``page_size`` 超出 ``[1, 500]`` 时抛出。
         PluginPermissionError: 最终用户身份缺失或不可用时抛出。
     """
-    actor = _actor(identity)
+    actor = _actor(identity, permission_versions=True)
     page, page_size = int(request.page), int(request.page_size)
     if page < 1 or not 1 <= page_size <= 500:
         raise ValueError("用户分页范围无效")
@@ -245,7 +281,7 @@ def list_visible_users(
 
     queryset = User.objects.filter(disable=False).order_by("id")
     if not _can_manage_users(actor):
-        queryset = queryset.filter(id=actor.id)
+        return VisibleUsersResponse(users=(_summary(actor),) if page == 1 else (), total=1)
     total = queryset.count()
     offset = (page - 1) * page_size
     users = queryset.only("id", "userName", "realName", "avatar", "email")[offset: offset + page_size]
@@ -270,19 +306,24 @@ def check_user_permission(
     Raises:
         PluginPermissionError: 最终用户身份缺失或不可用时抛出。
     """
-    actor = _actor(identity)
+    actor = _actor(identity, permission_versions=True)
     target_user_id = int(request.user_id)
-    if target_user_id != actor.id and not _can_manage_users(actor):
-        return UserPermissionCheckResponse(allowed=False)
-    from src.apps.core.authz.service import default_authorization_service
-    from src.apps.user_manager.models import User
-
-    target = User.objects.filter(id=target_user_id, disable=False).first()
+    if target_user_id == actor.id:
+        target = actor
+    else:
+        if not _can_manage_users(actor):
+            return UserPermissionCheckResponse(allowed=False)
+        target = _active_user(target_user_id, permission_versions=True)
     if target is None:
         return UserPermissionCheckResponse(allowed=False)
+    if not request.permissions:
+        return UserPermissionCheckResponse(allowed=True)
+    from src.apps.core.authz.service import default_authorization_service
+
+    principal = _principal_for_active_user(target)
     return UserPermissionCheckResponse(
         allowed=all(
-            default_authorization_service.check_user_permission(target, permission)
+            permission is None or default_authorization_service.check_principal(principal, permission).allowed
             for permission in request.permissions
         )
     )
