@@ -239,7 +239,7 @@ def validate_node_names(req):
     for raw in raw_names:
         name = str(raw or "").strip()
         if not name:
-            invalid[str(raw or "")] = "节点名称不能为空"
+            invalid[name] = "节点名称不能为空"
             continue
         if len(name) > 100 or any(ord(ch) < 32 or ch in "\x00\x7f" for ch in name):
             invalid[name] = "节点名称长度需在 1~100 字符之间且不含控制字符"
@@ -1026,15 +1026,19 @@ def save_import_node_list(req):
         except ValueError as exc:
             failed_items.append({"node_name": node_name, "error": str(exc)})
 
-    config_ticket = issue_ticket(
-        NODE_IMPORT_TOKEN_TICKET_KIND,
-        {
-            "user_id": user.id,
-            "server_host": server_host,
-            "safe_config": safe_config,
-            "node_data_list": node_data,
-        },
-        NODE_IMPORT_TOKEN_TICKET_TTL_SECONDS,
+    config_ticket = (
+        issue_ticket(
+            NODE_IMPORT_TOKEN_TICKET_KIND,
+            {
+                "user_id": user.id,
+                "server_host": server_host,
+                "safe_config": safe_config,
+                "node_data_list": node_data,
+            },
+            NODE_IMPORT_TOKEN_TICKET_TTL_SECONDS,
+        )
+        if node_data
+        else ""
     )
     failure = len(failed_items)
     response_data = {

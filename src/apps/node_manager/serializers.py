@@ -53,7 +53,7 @@ class NodeListQuerySerializer(serializers.Serializer):
     )
 
 
-class NodeAuthRestrictionSerializer(serializers.Serializer):
+class NodeAuthRestrictionSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     """节点认证限制配置。"""
 
     enable = serializers.BooleanField(required=False, default=False, help_text="是否启用节点认证限制")
@@ -61,7 +61,7 @@ class NodeAuthRestrictionSerializer(serializers.Serializer):
     value = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点认证限制值")
 
 
-class NodeCreateSerializer(serializers.Serializer):
+class NodeCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     """创建节点请求参数。"""
 
     node_name = serializers.CharField(required=False, allow_blank=True, help_text="待创建节点名称")
@@ -1387,7 +1387,7 @@ NodeNameValidateResponseSerializer = response_serializer(
 )
 
 
-class NodeImportConfigTicketSerializer(serializers.Serializer):
+class NodeImportConfigTicketSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     """节点导入配置票据请求参数。"""
 
     config_ticket = serializers.CharField(required=True, allow_blank=False, help_text="节点批量导入配置数据一次性票据")

@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import ipaddress
+import re
 
 from rest_framework import serializers
 
 from src.apps.node_manager.services.node_installer.safe_config import validate_safe_config_overrides
 from src.util.response_serializers import PaginationDataSerializer, PassthroughRepresentationMixin, response_serializer
+
+_MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}([-:])){5}([0-9A-Fa-f]{2})$")
 
 
 class StrictSerializer(serializers.Serializer):
@@ -71,6 +75,7 @@ class NodeInstallStartSerializer(StrictSerializer):
     provision_ssh_key = serializers.BooleanField(required=False, default=False)
     python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
     target_version = serializers.CharField(required=False, allow_blank=True, default="", max_length=64, help_text="可选目标客户端版本")
+    batch_id = serializers.CharField(required=False, allow_blank=True, default="", max_length=64, help_text="可选关联的原批量安装批次 ID（批量重试时保持同频道 SSE）")
     sudo_password = serializers.CharField(trim_whitespace=False, required=False, allow_blank=True, allow_null=True, default="", max_length=512, write_only=True, help_text="可选 sudo 提权密码（非 root 用户需要密码提权时使用，仅短时效加密暂存）")
 
     def validate_action(self, value):
@@ -136,6 +141,39 @@ class NodeInstallCredentialTestSerializer(StrictSerializer):
         return attrs
 
 
+class NodeBatchAuthRestrictionSerializer(StrictSerializer):
+    """批量安装节点的严格认证限制序列化器。"""
+
+    enable = serializers.BooleanField(required=False, default=False, help_text="是否启用登录安全限制")
+    method = serializers.IntegerField(required=False, allow_null=True, help_text="限制方式：1=网段，2=IP，3=MAC")
+    value = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=128, help_text="限制值")
+
+    def validate(self, attrs):
+        """启用认证限制时校验限制类型与值格式合法。"""
+        if not attrs.get("enable"):
+            return attrs
+        method = attrs.get("method")
+        value = str(attrs.get("value") or "").strip()
+        if method not in (1, 2, 3):
+            raise serializers.ValidationError({"method": "认证限制方式仅支持 1(网段)、2(IP) 或 3(MAC)"})
+        if not value:
+            raise serializers.ValidationError({"value": "启用认证限制时必须填写限制值"})
+        if method == 1:
+            try:
+                ipaddress.ip_network(value, strict=False)
+            except ValueError as exc:
+                raise serializers.ValidationError({"value": f"网段格式非法: {value}"}) from exc
+        elif method == 2:
+            try:
+                ipaddress.ip_address(value)
+            except ValueError as exc:
+                raise serializers.ValidationError({"value": f"IP 地址格式非法: {value}"}) from exc
+        elif method == 3 and not _MAC_RE.match(value):
+            raise serializers.ValidationError({"value": f"MAC 地址格式非法: {value}"})
+        attrs["value"] = value
+        return attrs
+
+
 class NodeBatchInstallNodeSerializer(StrictSerializer):
     """批量安装中单个节点的请求序列化器。"""
 
@@ -143,7 +181,7 @@ class NodeBatchInstallNodeSerializer(StrictSerializer):
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", help_text="节点描述")
     node_tags = serializers.ListField(child=serializers.CharField(), required=False, allow_empty=True, default=list, help_text="节点标签")
     node_group = serializers.IntegerField(required=False, allow_null=True, help_text="节点组 ID")
-    node_auth_restrictions = serializers.DictField(required=False, allow_empty=True, default=dict, help_text="节点认证限制")
+    node_auth_restrictions = NodeBatchAuthRestrictionSerializer(required=False, help_text="节点认证限制")
     ssh = NodeInstallSshSerializer(required=True, help_text="SSH 凭据")
     allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="是否允许未知 SSH 主机")
     save_credential = serializers.BooleanField(required=False, default=True, help_text="SSH 鉴权成功后是否保存登录凭据")
@@ -181,7 +219,12 @@ class NodeBatchInstallSerializer(StrictSerializer):
     """节点批量安装请求序列化器。"""
 
     code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
-    nodes = NodeBatchInstallNodeSerializer(many=True, allow_empty=False, help_text="批量安装节点")
+    nodes = serializers.ListField(
+        child=NodeBatchInstallNodeSerializer(),
+        allow_empty=False,
+        max_length=200,
+        help_text="批量安装节点（单次最多 200 台）",
+    )
     python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
 
 

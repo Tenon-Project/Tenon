@@ -1,7 +1,10 @@
 """节点手动部署引导服务：统一生成权威 config.toml、CA 证书与受控安装命令。"""
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
+import re
 import shlex
 from collections.abc import Mapping
 from urllib.parse import urlsplit
@@ -77,18 +80,34 @@ def _ps_quote(value: str) -> str:
     return "'" + str(value or "").replace("'", "''") + "'"
 
 
+_WINDOWS_ABS_DIR_RE = re.compile(r"^[A-Za-z]:\\")
+_LINUX_RESERVED_DIRS = frozenset({"/", "/etc", "/usr", "/opt", "/bin", "/sbin", "/root", "/var", "/tmp"})
+_WINDOWS_RESERVED_DIRS = frozenset({"c:", "c:\\", "c:\\windows", "c:\\windows\\system32"})
+
+
 def _validate_install_dir(raw_dir: str, *, is_windows: bool) -> str:
-    """校验自定义安装目录，拒绝换行与控制字符。"""
+    """校验自定义安装目录：要求绝对路径、拒绝路径穿越与系统保留目录。"""
     cleaned = str(raw_dir or "").strip()
     if not cleaned:
         return _DEFAULT_WINDOWS_INSTALL_DIR if is_windows else _DEFAULT_LINUX_INSTALL_DIR
     if len(cleaned) > 256 or any(ord(ch) < 32 or ch in "\x00\x7f" for ch in cleaned):
         raise ValueError("install_dir 包含非法字符或超长")
-    if is_windows and cleaned.rstrip("\\/") in {"C:", "c:"}:
-        raise ValueError("install_dir 不能为系统根目录")
-    if not is_windows and cleaned in {"/", "/etc", "/usr", "/opt"}:
+    parts = [part for part in re.split(r"[\\/]+", cleaned) if part]
+    if ".." in parts:
+        raise ValueError("install_dir 不能包含路径穿越片段")
+    if is_windows:
+        if not _WINDOWS_ABS_DIR_RE.match(cleaned):
+            raise ValueError("Windows install_dir 必须为盘符绝对路径")
+        normalized = ntpath.normpath(cleaned)
+        if normalized.rstrip("\\/").lower() in _WINDOWS_RESERVED_DIRS or normalized.lower() in _WINDOWS_RESERVED_DIRS:
+            raise ValueError("install_dir 不能为系统保留目录")
+        return normalized.rstrip("\\")
+    if not cleaned.startswith("/"):
+        raise ValueError("Linux install_dir 必须为绝对路径")
+    normalized = posixpath.normpath(cleaned)
+    if normalized in _LINUX_RESERVED_DIRS:
         raise ValueError("install_dir 不能为系统保留目录")
-    return cleaned
+    return normalized
 
 
 def _resolve_server_connection(website_url: str) -> dict[str, object]:
@@ -245,9 +264,10 @@ def _build_windows_commands(
         if panel_ca_file
         else ""
     )
+    clean_dir = install_dir.rstrip("\\/")
     write_config = (
-        f"New-Item -ItemType Directory -Force -Path {_ps_quote(install_dir)} | Out-Null\n"
-        f"Copy-Item -LiteralPath '.\\config.toml' -Destination {_ps_quote(install_dir + '\\\\config.toml')} -Force"
+        f"New-Item -ItemType Directory -Force -Path {_ps_quote(clean_dir)} | Out-Null\n"
+        f"Copy-Item -LiteralPath '.\\config.toml' -Destination {_ps_quote(f'{clean_dir}\\config.toml')} -Force"
         f"{ca_copy}"
     )
 

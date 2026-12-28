@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import hashlib
+import re
 import secrets
 import threading
 import uuid
@@ -996,10 +997,25 @@ class NodeInstallerService:
         )
 
     @staticmethod
+    def _resolve_retry_batch_id(raw_batch_id: str, *, actor: User | None) -> str:
+        """校验单节点安装请求透传的可选 batch_id，防止越权关联他人批量安装频道。"""
+        cleaned = str(raw_batch_id or "").strip()
+        if not cleaned:
+            return ""
+        if len(cleaned) > 64 or not re.fullmatch(r"[A-Za-z0-9_-]+", cleaned):
+            raise ValueError("batch_id 格式非法")
+        existing = NodeInstallTask.objects.filter(batch_id=cleaned)
+        if existing.exists():
+            if actor is None or not existing.filter(initiator_id=actor.id).exists():
+                raise PermissionError("无权关联该批量安装批次")
+        return cleaned
+
+    @staticmethod
     def start_install(command: StartInstallCommand, *, request=None) -> StartInstallResult:
         """从请求发起安装/重装/卸载任务。"""
         actor = _get_actor(request)
-        return NodeInstallerService._start_install_sync(command, request=request, actor=actor)
+        resolved_batch_id = NodeInstallerService._resolve_retry_batch_id(command.batch_id, actor=actor)
+        return NodeInstallerService._start_install_sync(command, request=request, actor=actor, batch_id=resolved_batch_id)
 
     @staticmethod
     def cancel_install(node_uuid: str, task_id: str, *, request=None) -> dict:
@@ -1303,7 +1319,11 @@ class NodeInstallerService:
         actor = _get_actor(request)
         if actor is None:
             raise PermissionError("账户未登录")
-        node = Node.objects.filter(uuid=node_uuid).first()
+        try:
+            normalized_uuid = uuid.UUID(str(node_uuid))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("节点不存在") from exc
+        node = Node.objects.filter(uuid=normalized_uuid).first()
         if node is None:
             raise ValueError("节点不存在")
 

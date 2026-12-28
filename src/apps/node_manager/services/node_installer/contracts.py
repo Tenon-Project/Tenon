@@ -51,6 +51,7 @@ class StartInstallCommand:
     provision_ssh_key: bool = False
     python_version: str = "3.11"
     target_version: str = ""
+    batch_id: str = ""
     sudo_password: str = ""
 
 

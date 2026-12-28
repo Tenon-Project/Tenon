@@ -458,3 +458,133 @@ class NodeWizardApiTests(BaseTestCase):
         self.assertIn("minimal", data["presets"])
         self.assertIn("standard_ops", data["presets"])
         self.assertIn("docker_host", data["presets"])
+
+    def test_manual_guide_rejects_path_traversal_and_invalid_uuid_and_fixes_windows_slash(self) -> None:
+        """手动部署接口拒绝 install_dir 路径穿越与非法 UUID，且 Windows 写配置命令为单反斜杠。"""
+        self.auth_client()
+        created = self.client.post(
+            "/api/nodes/",
+            data=json.dumps({"node_name": "win-dir-node"}),
+            content_type="application/json",
+        ).json()["data"]
+        node_uuid = created["node_uuid"]
+        deploy_ticket = created["deploy_ticket"]
+
+        for bad_dir in ("/opt/tenon-node/../../etc", "relative/dir", "/etc"):
+            resp = self.client.post(
+                f"/api/nodes/{node_uuid}/install/manual-guide",
+                data=json.dumps({"deploy_ticket": deploy_ticket, "target_os": "linux", "install_dir": bad_dir}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json()["status"], 0)
+            self.assertEqual(resp.json()["code"], "INVALID_PARAMS")
+
+        bad_uuid_resp = self.client.post(
+            "/api/nodes/not-a-valid-uuid/install/manual-guide",
+            data=json.dumps({"deploy_ticket": deploy_ticket}),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_uuid_resp.status_code, 200)
+        self.assertEqual(bad_uuid_resp.json()["status"], 0)
+        self.assertEqual(bad_uuid_resp.json()["code"], "INVALID_PARAMS")
+
+        win_resp = self.client.post(
+            f"/api/nodes/{node_uuid}/install/manual-guide",
+            data=json.dumps({
+                "deploy_ticket": deploy_ticket,
+                "target_os": "windows",
+                "target_arch": "x86_64",
+                "install_dir": r"C:\Program Files\TenonNode\\",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(win_resp.status_code, 200)
+        win_write = win_resp.json()["data"]["commands"]["write_config"]
+        self.assertIn(r"C:\Program Files\TenonNode\config.toml", win_write)
+        self.assertNotIn(r"TenonNode\\config.toml", win_write)
+
+    def test_add_node_and_batch_install_strict_validation_and_empty_import_ticket(self) -> None:
+        """创建节点拒绝未知字段、批量安装拒绝非法限制/超上限，全失败导入不签发空票据。"""
+        self.auth_client()
+        unknown_resp = self.client.post(
+            "/api/nodes/",
+            data=json.dumps({"node_name": "unknown-field-node", "extra_injected": True}),
+            content_type="application/json",
+        )
+        self.assertEqual(unknown_resp.status_code, 400)
+
+        bad_auth_resp = self.client.post(
+            "/api/nodes/install/batch",
+            data=json.dumps({
+                "code": "",
+                "nodes": [{
+                    "node_name": "bad-auth-node",
+                    "node_auth_restrictions": {"enable": True, "method": 2, "value": "not-an-ip"},
+                    "ssh": {"host": "10.0.0.1", "port": 22, "username": "root", "auth_method": "password", "password": "pw"},
+                }],
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_auth_resp.status_code, 400)
+
+        # 全失败批量导入不签发空票据
+        self.create_node("dup-import-node")
+        save_resp = self.client.post(
+            "/api/nodes/import/save",
+            data=json.dumps({
+                "code": "",
+                "nodes": [{"node_name": "dup-import-node"}],
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(save_resp.status_code, 200)
+        self.assertEqual(save_resp.json()["data"]["node_count"], 0)
+        self.assertEqual(save_resp.json()["data"]["config_ticket"], "")
+
+    @patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue", return_value="wk-retry-1")
+    def test_start_install_preserves_owned_batch_id_and_blocks_foreign_batch_id(self, _mock_enqueue) -> None:
+        """单节点重试可沿用本人原 batch_id，但禁止关联他人批量安装 batch_id。"""
+        owner, owner_token = self._create_role_user("batch-retry-owner", ["node.view", "node.edit"])
+        stranger, stranger_token = self._create_role_user("batch-retry-stranger", ["node.view", "node.view_all", "node.edit"])
+        node = self.create_node("batch-retry-node")
+        other_node = self.create_node("batch-retry-other")
+        batch_id = "b" * 32
+        NodeInstallTask.objects.create(
+            node=other_node,
+            action=NodeInstallTask.Action.INSTALL,
+            status=NodeInstallTask.Status.FAILED,
+            batch_id=batch_id,
+            initiator=owner,
+        )
+
+        # 他人尝试附着到 owner 的 batch_id 被 403 拒绝
+        self.auth_client(stranger_token)
+        denied = self.client.post(
+            f"/api/nodes/{node.uuid}/install",
+            data=json.dumps({
+                "action": "install",
+                "batch_id": batch_id,
+                "ssh": {"host": "10.0.0.8", "port": 22, "username": "root", "auth_method": "password", "password": "pw"},
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        # 本人重试附着到自己的 batch_id 成功保留 batch_id
+        self.auth_client(owner_token)
+        node.creator = owner
+        node.save(update_fields=["creator"])
+        allowed = self.client.post(
+            f"/api/nodes/{node.uuid}/install",
+            data=json.dumps({
+                "action": "install",
+                "batch_id": batch_id,
+                "ssh": {"host": "10.0.0.8", "port": 22, "username": "root", "auth_method": "password", "password": "pw"},
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(allowed.status_code, 200)
+        task_id = allowed.json()["data"]["task_id"]
+        created_task = NodeInstallTask.objects.get(task_id=task_id)
+        self.assertEqual(created_task.batch_id, batch_id)
