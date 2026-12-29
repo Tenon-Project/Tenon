@@ -1,3 +1,4 @@
+"""插件定义同步缓存的安全测试。"""
 import pytest
 from threading import Event, Thread, current_thread
 from django.db import transaction
@@ -12,17 +13,20 @@ pytestmark = [pytest.mark.security, pytest.mark.django_db(transaction=True)]
 
 @pytest.fixture(autouse=True)
 def isolated_cache(monkeypatch):
+    """隔离缓存状态并创建测试插件。"""
     monkeypatch.setattr(definitions, '_MANIFEST_SYNC_CACHE', {})
     monkeypatch.setattr(definitions, '_MANIFEST_SYNC_EPOCHS', {})
     Plugin.objects.create(name='cache-owner', status='enabled', manifest=manifest())
 
 
 def manifest():
+    """返回测试用插件清单。"""
     return {'id': 'cache-owner', 'permissions': ['audit.define'],
         'audit_actions': [{'action': 'sample.saved', 'module': 'Sample'}]}
 
 
 def test_definition_registration_does_not_fetch_manifest():
+    """定义注册不查询 manifest 字段。"""
     from src.apps.plugin.models import PluginPermissionDefinition, PluginSettingDefinition
 
     complete = {
@@ -44,6 +48,7 @@ def test_definition_registration_does_not_fetch_manifest():
 
 
 def test_invalidation_removes_all_owner_shapes_without_touching_other_plugins():
+    """失效移除所有属主形态缓存，不影响其他插件。"""
     definitions._MANIFEST_SYNC_CACHE.update({
         'cache-owner:full': 'a', 'cache-owner:upsert': 'b', 'cache-owner-other:full': 'c'})
     definitions.invalidate_manifest_sync_cache('cache-owner')
@@ -51,6 +56,7 @@ def test_invalidation_removes_all_owner_shapes_without_touching_other_plugins():
 
 
 def test_rollback_does_not_leave_a_successful_sync_fingerprint():
+    """回滚不留下成功的同步指纹。"""
     with pytest.raises(RuntimeError):
         with transaction.atomic():
             definitions.sync_manifest_definitions('cache-owner', manifest())
@@ -61,6 +67,7 @@ def test_rollback_does_not_leave_a_successful_sync_fingerprint():
 
 
 def test_invalidated_definition_can_be_registered_again():
+    """失效后的定义可重新注册。"""
     definitions.sync_manifest_definitions('cache-owner', manifest())
     PluginAuditActionDefinition.objects.filter(plugin__name='cache-owner').update(active=False)
     definitions.invalidate_manifest_sync_cache('cache-owner')
@@ -69,6 +76,7 @@ def test_invalidated_definition_can_be_registered_again():
 
 
 def test_pending_commit_cannot_restore_an_invalidated_fingerprint():
+    """待提交事务不能恢复已失效的指纹。"""
     with transaction.atomic():
         definitions.sync_manifest_definitions('cache-owner', manifest())
         assert 'cache-owner:full' not in definitions._MANIFEST_SYNC_CACHE
@@ -77,6 +85,7 @@ def test_pending_commit_cannot_restore_an_invalidated_fingerprint():
 
 
 def test_default_valued_audit_is_inserted_and_unchanged_repeat_does_not_write():
+    """默认值审计被插入，未变更的重复不写入。"""
     value = manifest()['audit_actions'][0]
     record = definitions.register_plugin_audit_action('cache-owner', value, ['audit.define'])
     assert not record._state.adding
@@ -89,6 +98,7 @@ def test_default_valued_audit_is_inserted_and_unchanged_repeat_does_not_write():
 
 @pytest.mark.parametrize('same_transaction', [True, False])
 def test_intervening_sync_invalidates_both_modes_and_prior_committed_fingerprint(same_transaction):
+    """ intervening sync invalidates both modes and prior committed fingerprint."""
     original = manifest()
     changed = {**original, 'audit_actions': [*original['audit_actions'],
         {'action': 'extra.saved', 'module': 'Sample'}]}
@@ -104,6 +114,7 @@ def test_intervening_sync_invalidates_both_modes_and_prior_committed_fingerprint
 
 
 def test_older_sync_committing_last_invalidates_newer_fingerprint(monkeypatch):
+    """较旧同步最后提交时失效较新指纹。"""
     from django.db import connections
 
     db = connections['default']

@@ -1,3 +1,4 @@
+"""scm-gitea 部署密钥控制面的单元测试。"""
 from __future__ import annotations
 
 import base64
@@ -10,6 +11,7 @@ PROJECT_ID = "123e4567-e89b-12d3-a456-426614174000"
 REPOSITORY_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 CONSUMER_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 def _ed25519_wire(key: bytes) -> str:
+    """将 Ed25519 公钥字节编码为 SSH 线格式（base64）。"""
     algorithm = b"ssh-ed25519"
     return base64.b64encode(
         struct.pack(">I", len(algorithm))
@@ -27,11 +29,15 @@ KNOWN_HOSTS = f"[git.panel.example.test]:2222 ssh-ed25519 {KEY_DATA}"
 
 
 class FakeClient:
+    """模拟 Gitea API 客户端的测试替身。"""
+
     def __init__(self):
+        """初始化调用记录与密钥列表。"""
         self.calls = []
         self.keys = []
 
     def request(self, method, path, *, json=None, params=None):
+        """模拟 HTTP 请求，GET 返回密钥列表，POST 创建密钥。"""
         self.calls.append((method, path, json))
         if method == "GET":
             return list(self.keys)
@@ -43,7 +49,10 @@ class FakeClient:
 
 
 class FakeStore:
+    """模拟数据仓库的测试替身，存储部署密钥绑定。"""
+
     def __init__(self):
+        """初始化部署密钥字典与仓库绑定。"""
         self.deploy_keys = {}
         self.repository = {
             "owner_plugin_id": "training-workspace",
@@ -57,9 +66,11 @@ class FakeStore:
         }
 
     def get_repository_binding(self, repository_id):
+        """返回仓库绑定信息（仅匹配 REPOSITORY_ID 时返回）。"""
         return dict(self.repository) if str(repository_id) == REPOSITORY_ID else None
 
     def get_deploy_key_binding(self, **identity):
+        """按身份字段查询部署密钥绑定。"""
         return self.deploy_keys.get((
             identity["owner_plugin_id"],
             str(identity["code_repository_id"]),
@@ -68,6 +79,7 @@ class FakeStore:
         ))
 
     def save_deploy_key_binding(self, record):
+        """保存部署密钥绑定并返回带 ID 的记录。"""
         saved = {"id": "dddddddd-dddd-dddd-dddd-dddddddddddd", **dict(record)}
         key = (
             saved["owner_plugin_id"],
@@ -80,6 +92,7 @@ class FakeStore:
 
 
 def _payload(**overrides):
+    """构造部署密钥请求载荷，可覆盖默认字段。"""
     payload = {
         "actor": {"user_id": 42, "caller_plugin_id": "training-workspace"},
         "project_id": PROJECT_ID,
@@ -95,6 +108,7 @@ def _payload(**overrides):
 
 
 def _service():
+    """构造部署密钥控制面服务及测试替身组件。"""
     from backend.services.deploy_key import DeployKeyService
     from backend.services.deploy_key_control_plane import DeployKeyControlPlane
 
@@ -114,6 +128,7 @@ def _service():
 
 
 def test_ensure_is_idempotent_and_returns_no_private_material():
+    """ensure 幂等且不返回私钥材料。"""
     service, client, _, _, audits = _service()
 
     first = service.ensure(_payload())
@@ -133,6 +148,7 @@ def test_ensure_is_idempotent_and_returns_no_private_material():
 
 
 def test_same_repository_supports_distinct_read_and_write_consumers():
+    """同一仓库支持独立的读写消费者。"""
     service, _, store, _, _ = _service()
 
     write = service.ensure(_payload())
@@ -149,6 +165,7 @@ def test_same_repository_supports_distinct_read_and_write_consumers():
 
 
 def test_status_and_revoke_enforce_full_identity_and_enqueue_idempotently():
+    """status 与 revoke 强制完整身份校验并幂等入队。"""
     service, _, _, revoked, audits = _service()
     service.ensure(_payload())
 
@@ -187,6 +204,7 @@ def test_status_and_revoke_enforce_full_identity_and_enqueue_idempotently():
     ("public_key", "ssh-rsa AAAA"),
 ])
 def test_ensure_rejects_invalid_security_fields(field, value):
+    """ensure 拒绝非法安全字段（access/purpose/public_key）。"""
     service, client, _, _, _ = _service()
 
     with pytest.raises(ValueError):
@@ -195,6 +213,7 @@ def test_ensure_rejects_invalid_security_fields(field, value):
 
 
 def test_ensure_rejects_cross_project_and_unknown_fields_before_remote_io():
+    """ensure 在远程 IO 前拒绝跨项目与未知字段。"""
     service, client, _, _, _ = _service()
 
     with pytest.raises(PermissionError, match="project"):
@@ -215,6 +234,7 @@ def test_ensure_rejects_cross_project_and_unknown_fields_before_remote_io():
     ).decode("ascii"),
 ])
 def test_ensure_rejects_noncanonical_ssh_wire_format(encoded):
+    """ensure 拒绝非规范 SSH 线格式。"""
     service, client, _, _, _ = _service()
 
     with pytest.raises(ValueError, match="public key"):
@@ -224,6 +244,7 @@ def test_ensure_rejects_noncanonical_ssh_wire_format(encoded):
 
 
 def _service_with_known_hosts(known_hosts: str):
+    """构造带指定 known_hosts 的部署密钥控制面服务。"""
     from backend.services.deploy_key import DeployKeyService
     from backend.services.deploy_key_control_plane import DeployKeyControlPlane
 
@@ -280,6 +301,7 @@ def test_malformed_known_hosts_still_rejected_on_construct():
 
 
 def test_native_training_snapshot_grant_is_read_only_and_purpose_bound(monkeypatch):
+    """原生训练快照授权为只读且绑定用途。"""
     from datetime import datetime, timezone
     from backend.services.deploy_key import DeployKeyService
     from backend.services.deploy_key_control_plane import DeployKeyControlPlane

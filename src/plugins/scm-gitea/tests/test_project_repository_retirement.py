@@ -1,3 +1,4 @@
+"""scm-gitea 插件项目仓库退役流程的集成测试。"""
 from __future__ import annotations
 
 import os
@@ -17,7 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class _Gateway:
+    """测试用数据网关替身，包装 PluginDataGateway 并注入固定身份。"""
+
     def __init__(self, manifest):
+        """初始化网关并绑定 scm-gitea 插件身份与授权模型。"""
         self.gateway = PluginDataGateway(
             plugin_id="scm-gitea",
             identity=PluginInvocationIdentity(caller_plugin_id="scm-gitea", final_user_id=42,
@@ -26,11 +30,13 @@ class _Gateway:
         )
 
     def call_data(self, repository, operation, request):
+        """转发数据操作到底层 PluginDataGateway。"""
         return self.gateway.call(repository, operation, request)
 
 
 @pytest.fixture(scope="session")
 def scm_real_db(django_db_setup, django_db_blocker):
+    """注册 scm-gitea 动态模型并返回插件清单（会话级夹具）。"""
     from src.apps.plugin.core.database import register_api_v2_models
     from backend.model_definitions import DATABASE_MODELS
 
@@ -42,6 +48,7 @@ def scm_real_db(django_db_setup, django_db_blocker):
 
 @pytest.fixture
 def isolated_gitea():
+    """连接一次性隔离 Gitea 容器的客户端夹具（未配置时跳过）。"""
     # Only an explicitly supplied disposable local Gitea container is allowed.
     evidence = os.getenv("TENON_SCM_ISOLATED_GITEA")
     if not evidence:
@@ -74,7 +81,10 @@ def isolated_gitea():
 
 
 class _Core:
+    """训练核心插件替身，模拟审批、审计与密钥删除等宿主能力。"""
+
     def __init__(self, store, client):
+        """初始化数据仓库、Gitea 客户端与审批/审计/密钥状态。"""
         self.store, self.client = store, client
         self.approval = None
         self.role = "owner"
@@ -82,12 +92,15 @@ class _Core:
         self.secrets = []
 
     def _data_repository(self):
+        """返回绑定的数据仓库替身。"""
         return self.store
 
     def build_client(self):
+        """返回 Gitea 客户端实例。"""
         return self.client
 
     def call_plugin_api(self, target, api, *args):
+        """模拟跨插拔 API 调用，校验事务门控并按 API 名分发。"""
         from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
         assert_external_side_effect_allowed("plugins.call_api")
         assert target == "training-core"
@@ -101,17 +114,20 @@ class _Core:
                 "actor_user_id": request["actor_user_id"], "approved": True}
 
     def write_audit(self, *args):
+        """记录审计条目并校验事务门控。"""
         from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
         assert_external_side_effect_allowed("audit.write")
         self.audit.append(args)
 
     def host_delete_secret(self, *args):
+        """记录密钥删除调用并校验事务门控。"""
         from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
         assert_external_side_effect_allowed("secrets.delete")
         self.secrets.append(args)
 
 
 def _fixture(monkeypatch, scm_real_db, client):
+    """组装完整测试夹具：数据仓库、服务层、身份/团队/仓库服务与项目创建器。"""
     from backend.repositories import ScmDataRepository
     from backend.services import project_delete as module
     from backend.services.identity import IdentityService
@@ -140,6 +156,7 @@ def _fixture(monkeypatch, scm_real_db, client):
 
 
 def _approve(service, plugin, project):
+    """检查项目仓库范围并设置审批请求到插件替身。"""
     inspection = service.inspect({"project_id": project})
     assert set(inspection) == {"project_id", "repositories"}, inspection
     request = inspection | {"approval_id": str(uuid4()), "actor_user_id": 42}
@@ -148,10 +165,12 @@ def _approve(service, plugin, project):
 
 
 def _remote(client, row):
+    """查询远端仓库是否存在（返回 None 表示已删除）。"""
     return client.get_optional(f"/repositories/{row['gitea_repository_id']}")
 
 
 def _finish(service, request, limit=20):
+    """循环调用 reclaim 直到状态不再是 pending，超限则失败。"""
     for _ in range(limit):
         result = service.reclaim(request)
         if result["state"] != "pending":
@@ -160,6 +179,7 @@ def _finish(service, request, limit=20):
 
 
 def test_real_native_delete_exact_scope_and_idempotent_replay(monkeypatch, scm_real_db, isolated_gitea):
+    """真实原生删除：精确范围、幂等重放且不影响外部仓库。"""
     client = isolated_gitea
     module, service, plugin, store, data, project, create = _fixture(monkeypatch, scm_real_db, client)
     row = create(project, "owned-repo")
@@ -183,6 +203,7 @@ def test_real_native_delete_exact_scope_and_idempotent_replay(monkeypatch, scm_r
 
 
 def test_real_stale_refs_and_unapproved_requests_do_not_delete(monkeypatch, scm_real_db, isolated_gitea):
+    """过期引用与未审批请求不得删除仓库。"""
     from src.plugin_sdk.errors import PluginPermissionError
     client = isolated_gitea
     module, service, plugin, store, data, project, create = _fixture(monkeypatch, scm_real_db, client)
@@ -208,6 +229,7 @@ def test_real_stale_refs_and_unapproved_requests_do_not_delete(monkeypatch, scm_
 
 
 def test_real_shared_direct_collaborator_and_external_are_preserved(monkeypatch, scm_real_db, isolated_gitea):
+    """共享协作者与外部密钥的仓库必须保留不删除。"""
     client = isolated_gitea
     module, service, plugin, store, data, project, create = _fixture(monkeypatch, scm_real_db, client)
     row = create(project, "shared-repo")
@@ -227,6 +249,7 @@ def test_real_shared_direct_collaborator_and_external_are_preserved(monkeypatch,
 
 
 def test_real_replaced_path_never_deleted(monkeypatch, scm_real_db, isolated_gitea):
+    """被替换路径的仓库不得被删除。"""
     client = isolated_gitea
     module, service, plugin, store, data, project, create = _fixture(monkeypatch, scm_real_db, client)
     row = create(project, "original-id")
@@ -244,6 +267,7 @@ def test_real_replaced_path_never_deleted(monkeypatch, scm_real_db, isolated_git
 
 
 def test_real_unmanaged_deploy_key_preserves_repository(monkeypatch, scm_real_db, isolated_gitea):
+    """存在未托管部署密钥的仓库必须保留。"""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -259,6 +283,7 @@ def test_real_unmanaged_deploy_key_preserves_repository(monkeypatch, scm_real_db
 
 
 def test_real_multi_repository_partial_receipt_and_native_crash_replay(monkeypatch, scm_real_db, isolated_gitea):
+    """多仓库部分回执与原生崩溃后的重放恢复。"""
     client = isolated_gitea
     module, service, plugin, _, _, project, create = _fixture(monkeypatch, scm_real_db, client)
     create(project, "first")
@@ -292,6 +317,7 @@ def test_real_multi_repository_partial_receipt_and_native_crash_replay(monkeypat
 
 
 def test_real_existing_deleting_scope_converges_with_host_rate_limit(monkeypatch, scm_real_db, isolated_gitea):
+    """已有 deleting 范围在宿主速率限制下收敛完成。"""
     import threading
     import time
     from types import SimpleNamespace
@@ -376,6 +402,7 @@ def test_real_existing_deleting_scope_converges_with_host_rate_limit(monkeypatch
 
 
 def test_actual_sdk_network_dispatch_rejects_active_data_transaction(scm_real_db, isolated_gitea):
+    """SDK 网络派发在活跃数据事务中必须被拒绝。"""
     from src.plugin_sdk.errors import PluginConflictError
     data = DataClient(_Gateway(scm_real_db))
     with data.transaction():
@@ -385,6 +412,7 @@ def test_actual_sdk_network_dispatch_rejects_active_data_transaction(scm_real_db
 
 
 def test_real_lost_delete_response_checks_absence_without_repeating_delete(monkeypatch, scm_real_db, isolated_gitea):
+    """删除响应丢失后检查缺失状态而不重复删除。"""
     client = isolated_gitea
     module, service, plugin, _, _, project, create = _fixture(monkeypatch, scm_real_db, client)
     row = create(project, "lost-delete-response")
@@ -416,6 +444,7 @@ def test_real_lost_delete_response_checks_absence_without_repeating_delete(monke
 
 
 def test_real_parallel_worker_claim_and_crash_after_native_delete(monkeypatch, scm_real_db, isolated_gitea):
+    """并行工作进程认领与原生删除后崩溃的恢复。"""
     import threading
     import time
     from concurrent.futures import ThreadPoolExecutor
@@ -501,6 +530,7 @@ def test_real_parallel_worker_claim_and_crash_after_native_delete(monkeypatch, s
 
 
 def test_retirement_column_preserves_previous_image_insert_defaults(scm_real_db):
+    """退役列迁移保留旧镜像插入默认值。"""
     from django.apps import apps
     from django.db import connection
     from src.apps.plugin.core.database import _create_dynamic_model, ensure_model_table
@@ -533,7 +563,7 @@ def test_retirement_column_preserves_previous_image_insert_defaults(scm_real_db)
 
 
 def test_real_native_training_repo_membership_snapshot_without_workspace(monkeypatch, scm_real_db, isolated_gitea):
-    """Real Gitea repository/team/key lifecycle using only the Training Core provider scope."""
+    """真实 Gitea 仓库/团队/密钥生命周期，仅使用 Training Core 提供者范围。"""
     from datetime import datetime, timezone
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat

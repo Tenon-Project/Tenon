@@ -17,17 +17,22 @@ from src.plugin_sdk.errors import PluginRateLimitError
 
 
 class _CleanupStore:
+    """模拟数据仓库的测试替身，提供用户映射查询。"""
+
     def get_user_mapping(self, user_id):
+        """返回用户映射信息。"""
         return {"username": f"sm-u-{user_id}", "state": "active", "gitea_user_id": user_id}
 
 
 def _public_key(value: int) -> str:
+    """构造 Ed25519 公钥字符串（测试用）。"""
     data = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32) + bytes([value]) * 32
     return "ssh-ed25519 " + base64.b64encode(data).decode("ascii")
 
 
 @pytest.fixture
 def scenario(monkeypatch):
+    """构造完整测试场景：时钟、网关、服务、调用记录与行数据。"""
     import django
     django.setup()
     from src.apps.plugin.core import sdk_adapter
@@ -86,6 +91,7 @@ def scenario(monkeypatch):
 
 
 def test_multiphase_cleanup_retries_real_host_rate_limit_and_never_skips_shifted_pages(scenario):
+    """多阶段清理重试真实宿主限流，永不跳过移位页面。"""
     s = scenario
     # Personal keys occupy the first 100 entries; later pages contain many
     # expiring keys, which shift on deletion and exceed an entire host window.
@@ -145,6 +151,7 @@ def test_multiphase_cleanup_retries_real_host_rate_limit_and_never_skips_shifted
 
 
 def test_retry_enqueue_failure_is_not_acknowledged(scenario):
+    """重试入队失败时不确认投递。"""
     s = scenario
     for _ in range(30):
         s.gateway._check_rate('network.request', max_calls=30, window_seconds=10.0)
@@ -159,12 +166,14 @@ def test_retry_enqueue_failure_is_not_acknowledged(scenario):
     {'page': True}, {'offset': 20}, {'key_page': 2}, {'user_id': False}, {'lane': 2}, {'unknown': 1},
 ])
 def test_invalid_cursor_is_rejected_before_network(scenario, payload):
+    """非法游标在网络请求前被拒绝。"""
     with pytest.raises(ValueError):
         backend._workspace_ssh_cleanup_worker(payload)
     assert not scenario.calls
 
 
 def test_round_robin_recomputes_total_after_growth_and_old_explicit_page_is_compatible(scenario):
+    """轮询在增长后重算总数，旧显式页面保持兼容。"""
     s = scenario
     for i in range(1, 42):
         s.rows[i] = [s.key(i, 1, 1900)]
@@ -196,6 +205,7 @@ def test_round_robin_recomputes_total_after_growth_and_old_explicit_page_is_comp
 
 
 def test_shifted_user_cursor_restarts_current_directory_page(scenario):
+    """移位的用户游标重启当前目录页面。"""
     s = scenario
     # 2nd page of a user cannot transfer to another user after a mapping
     # insertion/removal shifts offset; the newly visible user must be read at 1.

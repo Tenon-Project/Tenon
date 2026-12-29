@@ -92,7 +92,7 @@ SENSITIVE_OUTPUT_ERROR = "authenticated output frame failure (details withheld)"
 
 
 def sensitive_output_identity(action: str, node_uuid: str | None, payload: Mapping[str, Any]) -> dict[str, object] | None:
-    """Only fixed protocol identity fields may cross the diagnostic boundary."""
+    """只有固定协议身份字段可跨越诊断边界。"""
     if not isinstance(action, str) or not _SENSITIVE_OUTPUT_ACTION.fullmatch(action):
         return None
     identity: dict[str, object] = {"action": action}
@@ -116,6 +116,7 @@ def sensitive_output_identity(action: str, node_uuid: str | None, payload: Mappi
 
 @contextmanager
 def bind_sensitive_output_diagnostics(identity: dict[str, object] | None):
+    """绑定敏感输出诊断上下文到当前 ContextVar。"""
     token = _OUTPUT_DIAGNOSTICS.set(identity)
     try:
         yield
@@ -124,6 +125,7 @@ def bind_sensitive_output_diagnostics(identity: dict[str, object] | None):
 
 
 def in_sensitive_output_diagnostics() -> bool:
+    """判断当前是否处于敏感输出诊断上下文。"""
     return _OUTPUT_DIAGNOSTICS.get() is not None
 
 
@@ -133,6 +135,7 @@ _SENSITIVE_EXCEPTION_MARKER = object()
 
 
 def mark_sensitive_output_error(error, identity):
+    """在异常对象上标记敏感输出错误身份（仅宿主内部使用）。"""
     # Store fixed host-created identifiers, never payload values. Keep metadata
     # even when route identifiers are malformed rather than fail-open to a dump.
     safe = {"action": "plugin.private_bulk", "private_bulk": True}
@@ -146,6 +149,7 @@ def mark_sensitive_output_error(error, identity):
 
 
 def sensitive_output_error_identity(error):
+    """从异常对象提取敏感输出错误身份（仅宿主内部使用）。"""
     try:
         marker = error._tenon_sensitive_output_error
     except AttributeError:
@@ -186,6 +190,7 @@ class PluginDumpSummary:
     size_bytes: int
 
     def to_dict(self) -> dict[str, Any]:
+        """返回摘要字典表示。"""
         return {
             "dump_id": self.dump_id,
             "plugin_id": self.plugin_id,
@@ -214,6 +219,7 @@ _DUMP_SUMMARY_CACHE_MAX_ENTRIES = 512
 
 
 def _resolve_int_env(env_name: str, default: int, *, minimum: int = 0) -> int:
+    """从环境变量解析整数值，非法或低于最小值时回退默认。"""
     raw = os.getenv(env_name, "").strip()
     if not raw:
         return default
@@ -225,18 +231,22 @@ def _resolve_int_env(env_name: str, default: int, *, minimum: int = 0) -> int:
 
 
 def _resolve_dedup_seconds() -> int:
+    """解析异常去重窗口秒数。"""
     return _resolve_int_env(PLUGIN_DUMP_DEDUP_SECONDS_ENV, DEFAULT_PLUGIN_DUMP_DEDUP_SECONDS, minimum=0)
 
 
 def _resolve_max_files() -> int:
+    """解析每插件最大 Dump 文件数。"""
     return _resolve_int_env(PLUGIN_DUMP_MAX_FILES_ENV, DEFAULT_PLUGIN_DUMP_MAX_FILES, minimum=1)
 
 
 def _resolve_max_total_bytes() -> int:
+    """解析每插件 Dump 总字节数上限。"""
     return _resolve_int_env(PLUGIN_DUMP_MAX_TOTAL_BYTES_ENV, DEFAULT_PLUGIN_DUMP_MAX_TOTAL_BYTES, minimum=1024)
 
 
 def _default_logs_dir() -> Path:
+    """返回默认日志目录（Django BASE_DIR/logs 或兜底常量）。"""
     try:
         from django.conf import settings
 
@@ -248,6 +258,7 @@ def _default_logs_dir() -> Path:
 
 
 def validate_safe_dump_id(dump_id: object) -> str | None:
+    """校验 Dump ID 格式合法性（YYYYMMDDTHHMMSSZ_8位hex），非法返回 None。"""
     if not isinstance(dump_id, str):
         return None
     cleaned = dump_id.strip()
@@ -257,6 +268,7 @@ def validate_safe_dump_id(dump_id: object) -> str | None:
 
 
 def get_plugin_dumps_dir(plugin_id: str, logs_dir: str | Path | None = None) -> Path:
+    """返回插件 Dump 目录路径，并校验目录不越界。"""
     base = Path(logs_dir) if logs_dir is not None else _default_logs_dir()
     plugin_dir = get_plugin_log_dir(plugin_id, base)
     dumps_dir = (plugin_dir / DUMP_DIRNAME).resolve()
@@ -268,6 +280,7 @@ def get_plugin_dumps_dir(plugin_id: str, logs_dir: str | Path | None = None) -> 
 
 
 def _resolve_dump_file(plugin_id: str, dump_id: str, logs_dir: str | Path | None = None) -> Path | None:
+    """解析 Dump 文件路径，校验 ID 合法性与目录不越界。"""
     safe_dump_id = validate_safe_dump_id(dump_id)
     if not safe_dump_id:
         return None
@@ -302,6 +315,7 @@ def _should_skip_exception(exc: BaseException) -> bool:
 
 
 def _lookup_existing_dump_id(exc: BaseException) -> str | None:
+    """沿异常链查找已转储的 Dump ID，用于跨层冒泡去重。"""
     now = time.monotonic()
     with _STATE_LOCK:
         current: BaseException | None = exc
@@ -327,6 +341,7 @@ def _lookup_existing_dump_id(exc: BaseException) -> str | None:
 
 
 def _record_dumped_exception(exc: BaseException, dump_id: str) -> None:
+    """记录异常对象与 Dump ID 的映射，用于后续去重查找。"""
     now = time.monotonic()
     with _STATE_LOCK:
         for target in (exc, exc.__cause__):
@@ -340,6 +355,7 @@ def _record_dumped_exception(exc: BaseException, dump_id: str) -> None:
 
 
 def _is_sensitive_key(name: str) -> bool:
+    """判断字段名是否属于敏感字段（需脱敏）。"""
     return is_sensitive_field(name) or bool(_SENSITIVE_NAME_RE.search(name))
 
 
@@ -378,6 +394,7 @@ def _safe_summarize_value(value: Any, *, depth: int = 0) -> str:
 
 
 def _sanitize_mapping(mapping: Mapping[str, Any]) -> dict[str, Any]:
+    """对映射进行脱敏处理，敏感字段替换为 ***，嵌套映射递归处理。"""
     result: dict[str, Any] = {}
     for idx, (key, value) in enumerate(mapping.items()):
         if idx >= 30:
@@ -395,6 +412,7 @@ def _sanitize_mapping(mapping: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _is_plugin_frame(filename: str, plugin_id: str, plugin_dir: str = "") -> bool:
+    """判断堆栈帧是否属于指定插件目录。"""
     normalized = filename.replace("\\", "/")
     if plugin_dir:
         norm_dir = plugin_dir.replace("\\", "/").rstrip("/")
@@ -409,6 +427,7 @@ def _is_plugin_frame(filename: str, plugin_id: str, plugin_dir: str = "") -> boo
 
 
 def _safe_exception_message(exc: BaseException) -> str:
+    """安全提取异常消息并脱敏，截断至 2000 字符。"""
     try:
         return redact_log_text(str(exc))[:2000]
     except Exception:
@@ -416,6 +435,7 @@ def _safe_exception_message(exc: BaseException) -> str:
 
 
 def _safe_format_exception(exc: BaseException) -> str:
+    """安全格式化异常堆栈并脱敏，截断至上限字符数。"""
     try:
         raw = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
         return redact_log_text(raw)[:PLUGIN_DUMP_MAX_TRACEBACK_CHARS]
@@ -429,6 +449,7 @@ def _safe_format_exception(exc: BaseException) -> str:
 
 
 def _extract_frames(exc: BaseException, plugin_id: str, plugin_dir: str = "") -> list[dict[str, Any]]:
+    """从异常堆栈提取帧信息，仅保留最近 N 帧，插件帧与最内层帧采集局部变量。"""
     raw_frames = []
     tb = exc.__traceback__
     while tb is not None:
@@ -476,6 +497,7 @@ def _extract_frames(exc: BaseException, plugin_id: str, plugin_dir: str = "") ->
 
 
 def _extract_cause_chain(exc: BaseException) -> list[dict[str, str]]:
+    """提取异常因果链（最多 5 层），每层含类型、模块与脱敏消息。"""
     chain: list[dict[str, str]] = []
     current = exc.__cause__ or exc.__context__
     seen: set[int] = {id(exc)}
@@ -538,6 +560,7 @@ def _collect_plugin_metadata(plugin_id: str) -> tuple[dict[str, Any], str]:
 
 
 def _collect_invocation_fallback(context: PluginDumpContext | None) -> dict[str, Any]:
+    """收集调用上下文回退信息，优先使用显式 context，否则从当前调用上下文推断。"""
     phase = context.phase if context else "plugin.runtime"
     callable_name = context.callable_name if context else ""
     caller_plugin_id = context.caller_plugin_id if context else ""
@@ -580,6 +603,7 @@ def _collect_invocation_fallback(context: PluginDumpContext | None) -> dict[str,
 
 
 def _compute_fingerprint(plugin_id: str, phase: str, error_type: str, frames: list[dict[str, Any]]) -> str:
+    """计算故障指纹（SHA-256 前 32 位），用于节流去重。"""
     anchor = ""
     for frame in reversed(frames):
         if frame.get("in_plugin"):
@@ -593,6 +617,7 @@ def _compute_fingerprint(plugin_id: str, phase: str, error_type: str, frames: li
 
 
 def _prune_dumps_dir(dumps_dir: Path) -> list[str]:
+    """清理过期与超额 Dump 文件，返回已删除路径列表。"""
     removed: list[str] = []
     if not dumps_dir.is_dir():
         return removed
@@ -643,6 +668,7 @@ def _prune_dumps_dir(dumps_dir: Path) -> list[str]:
 
 
 def _encode_bounded_dump(payload: dict[str, Any]) -> bytes:
+    """编码 Dump 载荷为 JSON 字节，超出单文件上限时依次裁剪日志、帧局部变量与堆栈。"""
     encoded = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8", errors="replace")
     if len(encoded) <= PLUGIN_DUMP_MAX_SINGLE_BYTES:
         return encoded
@@ -666,6 +692,7 @@ def _encode_bounded_dump(payload: dict[str, Any]) -> bytes:
 async def capture_plugin_error_dump_async(
     plugin_id: str, exc: BaseException, *, context: PluginDumpContext,
 ) -> str | None:
+    """异步捕获插件错误 Dump（委托线程池执行同步版本）。"""
     return await asyncio.to_thread(capture_plugin_error_dump, plugin_id, exc, context=context)
 
 
@@ -804,6 +831,7 @@ def list_plugin_dumps(
     limit: int = 50,
     logs_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
+    """列出插件 Dump 摘要，按修改时间倒序，带内存缓存。"""
     safe_id = validate_safe_plugin_id(plugin_id)
     if not safe_id:
         return []
@@ -869,6 +897,7 @@ def get_plugin_dump(
     *,
     logs_dir: str | Path | None = None,
 ) -> dict[str, Any] | None:
+    """读取指定 Dump 的完整 JSON 内容，非法或不存在返回 None。"""
     safe_id = validate_safe_plugin_id(plugin_id)
     if not safe_id:
         return None
@@ -890,6 +919,7 @@ def delete_plugin_dump(
     *,
     logs_dir: str | Path | None = None,
 ) -> bool:
+    """删除指定 Dump 文件，成功返回 True。"""
     safe_id = validate_safe_plugin_id(plugin_id)
     if not safe_id:
         return False
@@ -908,6 +938,7 @@ def clear_plugin_dumps(
     *,
     logs_dir: str | Path | None = None,
 ) -> int:
+    """清空插件所有 Dump 文件，返回已删除数量。"""
     safe_id = validate_safe_plugin_id(plugin_id)
     if not safe_id:
         return 0
@@ -929,6 +960,7 @@ def clear_plugin_dumps(
 
 
 def sweep_expired_plugin_dumps(*, logs_dir: str | Path | None = None) -> list[str]:
+    """扫描所有插件 Dump 目录并清理过期/超额文件，返回已删除路径列表。"""
     removed: list[str] = []
     base = Path(logs_dir) if logs_dir is not None else _default_logs_dir()
     plugins_root = get_plugin_logs_root(base)

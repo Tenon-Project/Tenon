@@ -1,3 +1,4 @@
+"""节点生命周期 P0 级安全与功能测试。"""
 from __future__ import annotations
 
 import asyncio
@@ -56,7 +57,10 @@ from src.util.jwtUtils import generate_access_token
 
 
 class NodeLifecycleP0Tests(BaseTestCase):
+    """节点删除预检、卸载、凭据、升级与终端隔离的 P0 测试。"""
+
     def test_delete_preflight_and_conflict_soft_block_then_force_cleans_grants_certs_orphans_and_s3(self):
+        """删除预检与冲突软阻断，强制删除清理授权、证书、孤儿与 S3。"""
         self.auth_client()
         node = self.create_node(name="p0-delete-node")
 
@@ -225,6 +229,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         self.assertEqual(set(deleted_keys), set(keys))
 
     def test_delete_with_uninstall_checks_conflicts_and_force_aborts_before_creating_task(self):
+        """卸载删除检查冲突，强制模式在创建任务前中止。"""
         self.auth_client()
         node = self.create_node(name="p0-uninstall-node")
         upsert_credential(
@@ -266,6 +271,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         self.assertTrue(task.delete_node_on_success)
 
     def test_batch_delete_with_uninstall_checks_conflicts_and_force_aborts(self):
+        """批量卸载删除检查冲突，强制模式中止。"""
         self.auth_client()
         node = self.create_node(name="p0-batch-uninstall-node")
         upsert_credential(
@@ -300,6 +306,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         self.assertEqual(int(stale_task.status), int(NodeInstallTask.Status.CANCELED))
 
     def test_delete_only_user_without_node_edit_blocked_from_uninstall_agent(self):
+        """仅有删除权限的用户不得执行卸载代理操作。"""
         node = self.create_node(name="p0-del-only-node")
         upsert_credential(
             node,
@@ -333,6 +340,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         self.assertTrue(Node.objects.filter(uuid=node.uuid).exists())
 
     def test_terminal_user_cannot_access_ssh_credential_or_pass_legacy_ssh_fields(self):
+        """终端用户不得访问 SSH 凭据或传递遗留 SSH 字段。"""
         node = self.create_node(name="p0-term-iso-node")
         upsert_credential(
             node,
@@ -382,6 +390,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         self.assertEqual(ok.status_code, 200)
 
     def test_real_otp_enforcement_without_mocking_otp_true(self):
+        """真实 OTP 强制校验，不 mock 验证函数。"""
         self.auth_client()
         node = self.create_node(name="p0-real-otp-node")
         # Simulate user with active 2FA bound (no mocking of verify_otp_for_request!)
@@ -449,6 +458,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
             self.assertFalse(NodeAgentUpgradeOperation.objects.filter(node_id=node.uuid).exists())
 
     def test_unknown_fields_rejected_on_all_p0_endpoints(self):
+        """所有 P0 端点拒绝未知字段。"""
         self.auth_client()
         node = self.create_node(name="p0-unknown-fields-node")
 
@@ -475,6 +485,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
             self.assertEqual(resp.status_code, 400, msg=f"{method.upper()} {path} should reject unknown field")
 
     def test_upsert_credential_clears_stale_fingerprint_when_host_changes_and_put_endpoint_works(self):
+        """主机变更时清除过期指纹，PUT 端点正常工作。"""
         self.auth_client()
         node = self.create_node(name="p0-cred-node")
         upsert_credential(
@@ -512,6 +523,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         self.assertNotIn("private_key", read.json()["data"])
 
     def test_ssh_credential_probe_runs_in_bounded_executor_even_inside_active_event_loop(self):
+        """SSH 凭据探测在有界执行器中运行，即使处于活跃事件循环。"""
         self.auth_client()
         node = self.create_node(name="p0-probe-node")
         upsert_credential(
@@ -566,6 +578,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         self.assertEqual(probe["host_key_sha256"], "SHA256:probe-fp")
 
     def test_handle_node_online_persists_agent_version_and_ws_ticket_local_pty(self):
+        """节点上线持久化代理版本，WebSocket 票据支持本地 PTY。"""
         self.auth_client()
         node = self.create_node(name="p0-ver-node")
         handle_node_online(str(node.uuid), {"node_uuid": str(node.uuid), "agent_version": "0.9.4", "remote_addr": "127.0.0.1:9999"})
@@ -593,6 +606,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         self.assertEqual(ticket_pivot.status_code, 400)
 
     def test_unprivileged_user_blocked_on_p0_lifecycle_endpoints(self):
+        """无权限用户在 P0 生命周期端点上被阻断。"""
         admin_node = self.create_node(name="p0-sec-node")
         self.auth_client(self.regular_token)
 
@@ -623,6 +637,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         )
 
     def test_smart_upgrade_dispatches_via_ssh_with_target_version_and_grpc_publishes_sse(self):
+        """智能升级经 SSH 派发带目标版本，gRPC 发布 SSE 事件。"""
         self.auth_client()
         node = self.create_node(name="p0-upgrade-node")
         upsert_credential(
@@ -757,6 +772,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         )
 
     def test_expired_agent_upgrade_publishes_timeout_only_after_commit(self):
+        """过期代理升级仅在事务提交后发布超时事件。"""
         node = self.create_node(name="p0-expired-upgrade")
         op = NodeAgentUpgradeOperation.objects.create(
             node=node, request_id=uuid.uuid4(), idempotency_key="p0-upgrade-expiry",
@@ -779,6 +795,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
             publish.assert_called_once()
 
     def test_plugin_repair_context_uses_node_client_service_name(self):
+        """插件修复上下文使用节点客户端服务名。"""
         node = self.create_node(name="p0-repair-svc-node")
         failed_task = NodeInstallTask.objects.create(
             node=node,
@@ -804,6 +821,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         )
 
     def test_linux_uninstall_script_preserves_config_and_data(self):
+        """Linux 卸载脚本保留配置与数据。"""
         from src.apps.node_manager.services.node_installer import platform_linux
         from src.apps.node_manager.services.node_installer.contracts import (
             InstallPlan,

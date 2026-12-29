@@ -1,3 +1,4 @@
+"""scm-gitea 插件 Worker 接线与调度器任务的单元测试。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,6 +10,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_manifest_declares_membership_worker_and_scheduler_permissions():
+    """清单声明成员 Worker 与调度器权限。"""
     manifest = yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     permissions = {item["permission"] for item in manifest["permissions"]}
     assert {
@@ -21,6 +23,7 @@ def test_manifest_declares_membership_worker_and_scheduler_permissions():
 
 
 def test_plugin_load_registers_membership_sso_bootstrap_and_storage_workers(monkeypatch):
+    """插件加载时注册成员、SSO、引导与存储 Worker。"""
     import backend
 
     registered = []
@@ -94,6 +97,7 @@ def test_plugin_load_registers_membership_sso_bootstrap_and_storage_workers(monk
 
 
 def test_plugin_disable_unregisters_neutral_scm_provider(monkeypatch):
+    """插件禁用时注销中性 SCM 提供者。"""
     import backend
 
     plugin = backend.ScmGiteaPlugin()
@@ -106,6 +110,7 @@ def test_plugin_disable_unregisters_neutral_scm_provider(monkeypatch):
 
 
 def test_effective_manifest_has_single_instance_reconcile_jobs():
+    """有效清单包含单实例调和调度任务。"""
     import django
 
     django.setup()

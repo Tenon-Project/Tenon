@@ -1,3 +1,4 @@
+"""Worker 执行收据与幂等控制。"""
 from __future__ import annotations
 
 import hashlib
@@ -20,6 +21,7 @@ _RECEIPT_ALIAS = "_tenon_worker_receipts"
 
 
 def receipt_alias():
+    """返回执行收据连接别名，子进程继承时抛出异常。"""
     alias = getattr(_receipt_session, "alias", DEFAULT_DB_ALIAS)
     if alias != DEFAULT_DB_ALIAS and _receipt_session.pid != os.getpid():
         raise WorkerQueueUnavailable("子进程不能继承父进程正在使用的执行收据事务")
@@ -27,6 +29,7 @@ def receipt_alias():
 
 
 def _before_fork():
+    """fork 前关闭收据连接（如果当前进程仍持有）。"""
     alias = getattr(_receipt_session, "alias", None)
     if alias and _receipt_session.pid == os.getpid():
         db = connections[alias]
@@ -35,6 +38,7 @@ def _before_fork():
 
 
 def _after_fork_child():
+    """fork 后子进程重置收据会话 PID。"""
     alias = getattr(_receipt_session, "alias", None)
     if alias and connections[alias].connection is None:
         _receipt_session.pid = os.getpid()
@@ -45,6 +49,7 @@ if hasattr(os, "register_at_fork"):
 
 
 def maintain_receipt_connection():
+    """维护收据连接可用性（关闭过期连接）。"""
     alias = receipt_alias()
     if alias != DEFAULT_DB_ALIAS:
         connections[alias].close_if_unusable_or_obsolete()
@@ -83,6 +88,7 @@ class ExecutionPending(ExecutionBusy):
     """已有数据库执行记录，需等待核对后再消费。"""
 
     def __init__(self, task_id):
+        """初始化待核对的执行记录任务 ID。"""
         self.task_id = str(task_id)
         super().__init__(self.task_id)
 
@@ -103,11 +109,13 @@ def execution_state(task_id: str) -> str | None:
 
 
 def _transition_key(plugin_id: str) -> str:
+    """计算插件生命周期转换标记的 SHA-256 哈希。"""
     return hashlib.sha256(("lifecycle:" + plugin_id).encode()).hexdigest()
 
 
 @contextmanager
 def pause_plugin_workers(plugin_id: str):
+    """暂停插件 Worker 执行，插入转换标记并校验无进行中任务。"""
     from src.apps.plugin.models import Plugin
 
     with transaction.atomic():
@@ -127,7 +135,10 @@ def pause_plugin_workers(plugin_id: str):
 
 
 class Execution:
+    """Worker 执行收据，管理幂等锁的预留、完成与释放。"""
+
     def __init__(self, key: str, task_id: str, owner: str, plugin_id: str):
+        """初始化执行收据字段。"""
         self.fingerprint = hashlib.sha256(key.encode()).hexdigest()
         self.task_id = UUID(task_id)
         self.owner = UUID(owner)
@@ -135,6 +146,7 @@ class Execution:
         self.completed_by = None
 
     def reserve(self) -> bool:
+        """预留执行权，返回 True 表示获得执行权，False 表示已完成。"""
         alias = receipt_alias()
         if alias == DEFAULT_DB_ALIAS:
             close_old_connections()
@@ -180,9 +192,11 @@ class Execution:
             return True
 
     def owned(self):
+        """返回当前持有的执行记录查询集。"""
         return WorkerExecution.objects.using(receipt_alias()).filter(pk=self.fingerprint, owner=self.owner, completed_at=None)
 
     def finish(self):
+        """标记执行完成并清理过期记录。"""
         if self.owned().update(completed_at=timezone.now()) != 1:
             raise WorkerQueueUnavailable("任务执行权已经失效")
         if self.owner.int % 64 == 0:
@@ -192,5 +206,6 @@ class Execution:
             expired.filter(pk__in=ids).delete()
 
     def release(self):
+        """释放执行权（删除执行记录）。"""
         if self.owned().delete()[0] != 1:
             raise WorkerQueueUnavailable("任务执行权已经失效")
