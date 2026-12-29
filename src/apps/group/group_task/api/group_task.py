@@ -1,3 +1,6 @@
+"""集群定时任务 API：任务创建/更新/删除、列表与详情、执行控制、
+结果查询及周期配置管理，权限与可见性由访问服务统一裁决。
+"""
 import os.path
 from pathlib import Path
 from typing import Callable
@@ -212,6 +215,7 @@ def create_group_task(req: HttpRequest, task_uuid=None):
                 return api_fail(message=i18n_text(MSG_TASK_CYCLE_INVALID, fallback="周期设置错误"))
             cycle.save()
     def _post_save():
+        """事务提交后回调：同步任务变更（重载/新增）并写入审计。"""
         if req.method == 'PUT':
             group_task_util.handle_change_task(t='reload', task=g_task, group=g_task.node_group, user=user)
         else:

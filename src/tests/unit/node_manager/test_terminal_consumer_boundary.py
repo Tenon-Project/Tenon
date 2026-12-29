@@ -17,6 +17,7 @@ class TerminalWsTicketBoundaryTests(BaseTestCase):
     """验证 /api/nodes/<uuid>/ws-ticket 权限校验与纯本地 PTY 字段白名单边界。"""
 
     def test_live_ticket_requires_node_view_permission(self) -> None:
+        """无 node.view 权限的用户申请 live 票据被拒绝。"""
         node = self.create_node("ws-ticket-live")
         role = self.create_role("no-view-role", permissions=[])
         user = self.create_user("no-view-user", permission_group=role)
@@ -30,6 +31,7 @@ class TerminalWsTicketBoundaryTests(BaseTestCase):
         self.assertEqual(resp.status_code, 403)
 
     def test_terminal_ticket_rejects_legacy_ssh_fields(self) -> None:
+        """终端票据请求携带旧版 SSH 字段或未知字段时一律拒绝。"""
         node = self.create_node("ws-ticket-term")
         role = self.create_role("term-only-role", permissions=["node.view", "node.terminal.connect"])
         term_user = self.create_user("term-only-user", permission_group=role)
@@ -51,6 +53,7 @@ class TerminalWsTicketBoundaryTests(BaseTestCase):
             self.assertEqual(resp.status_code, 400)
 
     def test_terminal_ticket_issues_local_pty_payload_without_ssh_fields(self) -> None:
+        """合法终端票据只签发本地 PTY 配置，不含任何 SSH 字段。"""
         node = self.create_node("ws-ticket-ok")
         save_node_token_secret(node, "node-ticket-secret")
         self.auth_client()
@@ -58,6 +61,7 @@ class TerminalWsTicketBoundaryTests(BaseTestCase):
         stored: dict[str, dict[str, object]] = {}
 
         def _capture_store(ticket: str, payload: dict[str, object]) -> None:
+            """拦截票据存储并记录载荷供断言。"""
             stored[ticket] = payload
 
         with patch("src.apps.node_manager.api.ws_ticket._store_ws_ticket", side_effect=_capture_store):

@@ -194,6 +194,7 @@ class DeployKeyService:
         path = f'/repos/{organization_name}/{repository_name}/keys'
 
         def scan() -> tuple[frozenset[int], tuple[int, ...]]:
+            """分页扫描全部部署密钥，返回 (已见 key ID 集合, 匹配指纹的 key ID 元组)。"""
             seen: set[int] = set()
             matched: list[int] = []
             for page in range(1, 102):

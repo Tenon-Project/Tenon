@@ -49,6 +49,7 @@ PERM_CLEANUP = "package_proxy.cleanup"
 
 
 def _audit(action: str, *, actor: str, target: str, detail: str = "") -> None:
+    """写入脱敏审计记录（package_proxy 目标类型）。"""
     from src.apps.core.audit.actions import write_registered_audit
 
     write_registered_audit(
@@ -75,6 +76,7 @@ def _handle_view_errors(func):
 
     @wraps(func)
     def wrapper(self, request, *args, **kwargs):
+        """执行视图方法并把稳定业务错误转换为 400 响应。"""
         try:
             return func(self, request, *args, **kwargs)
         except _HandledValidationError as exc:
@@ -84,13 +86,13 @@ def _handle_view_errors(func):
 
 
 def _mirror_display_url(value: str) -> str:
-    """Display the configured mirror without URL credentials or query parameters."""
+    """展示镜像地址时去除 URL 凭证与查询参数。"""
     parts = urlsplit(value)
     return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
 
 
 def _sync_group_indexes(group: SourceGroup, urls: tuple[str, ...]) -> None:
-    """Update configured mirrors without destroying credentials or previous artifact references."""
+    """按声明地址同步源组镜像：复用既有条目、不破坏凭证与既有产物引用。"""
     existing = list(group.mirrors.select_for_update())
     retained = set()
     for url in urls:
@@ -292,6 +294,7 @@ class MirrorsView(APIView):
     @api_permission(PERM_CONFIGURE)
     @_handle_view_errors
     def put(self, request: Request, group_id: str) -> Response:
+        """轮换镜像凭证或地址（带 expected_revision 乐观版本控制）。"""
         from ..services.mirrors import save_mirror, StaleRevision
 
         payload = _validated(ser.parse_rotation, _body(request))
@@ -307,9 +310,12 @@ class MirrorsView(APIView):
 
 
 class MatchView(APIView):
+    """包名到源组的匹配解析。"""
+
     @api_permission(PERM_READ)
     @_handle_view_errors
     def post(self, request):
+        """解析包名所属源组（返回组 ID 与名称）。"""
         body = _body(request)
         try:
             ser.reject_unknown(body, {"package"})
@@ -617,6 +623,7 @@ class CleanupView(APIView):
 
     @api_permission(PERM_CLEANUP)
     def get(self, request):
+        """凭一次性票据查询清理任务结果（pending/failed/done）。"""
         from django.core import signing
         from src.apps.workers.task_queue import TaskQueue
         from ..services.cleanup import KIND
@@ -640,8 +647,11 @@ class CleanupView(APIView):
 
 
 class ArtifactsView(APIView):
+    """已就绪缓存文件列表（标注当前用户的锁）。"""
+
     @api_permission(PERM_READ)
     def get(self, request):
+        """列出就绪产物，支持文件名搜索与分页。"""
         from django.db.models import Exists, OuterRef
 
         rows = Artifact.objects.filter(status=Artifact.STATUS_READY).annotate(
@@ -703,6 +713,11 @@ def _validated(parse_fn, body: dict, **kwargs) -> dict:
 
 
 def _actor(request: Request) -> str:
+    """从请求中提取当前用户 ID 字符串；未认证时拒绝。
+
+    Raises:
+        PermissionDenied: 请求未携带有效用户身份。
+    """
     from rest_framework.exceptions import PermissionDenied
     from src.util.requestUtils import get_user_id_from_request
 

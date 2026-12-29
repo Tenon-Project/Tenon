@@ -1,3 +1,6 @@
+"""插件权限体系：声明插件模块权限项、作用域权限匹配规则、风险分级与
+说明文案，以及沙箱禁用模块清单与按权限组合的屏蔽模块计算。
+"""
 from __future__ import annotations
 
 import fnmatch
@@ -422,6 +425,7 @@ BLOCKED_MODULES_NETWORK = {"socket", "ftplib", "smtplib", "telnetlib", "imaplib"
 
 
 def _permission_name(item: Any) -> str:
+    """从权限声明项（字符串或字典）中提取权限名。"""
     if isinstance(item, str):
         return item.strip()
     if isinstance(item, dict):
@@ -430,12 +434,14 @@ def _permission_name(item: Any) -> str:
 
 
 def _permission_declared_required(item: Any) -> bool:
+    """判断权限声明项是否标记为必需（字典缺省视为必需）。"""
     if isinstance(item, dict):
         return bool(item.get("required", True))
     return True
 
 
 def _has_requirement_details(item: Any, requirement_map: dict[str, Any]) -> bool:
+    """判断权限声明是否同时具备 purpose 与 effect 说明。"""
     if isinstance(item, str):
         details = requirement_map.get(item) or {}
     elif isinstance(item, dict):
@@ -446,12 +452,14 @@ def _has_requirement_details(item: Any, requirement_map: dict[str, Any]) -> bool
 
 
 def _iter_permission_items(manifest_or_permissions: Any) -> list[Any]:
+    """统一从清单字典或权限列表中取出权限声明项列表。"""
     if isinstance(manifest_or_permissions, dict):
         return list(manifest_or_permissions.get("permissions") or [])
     return list(manifest_or_permissions or [])
 
 
 def get_manifest_permission_names(manifest_or_permissions: Any) -> list[str]:
+    """返回清单声明的权限名列表（去重保序）。"""
     names: list[str] = []
     for item in _iter_permission_items(manifest_or_permissions):
         name = _permission_name(item)
@@ -485,15 +493,21 @@ def get_manifest_approval_ids(manifest_or_permissions: Any) -> list[str]:
 
 
 def is_scoped_plugin_permission(permission: str) -> bool:
+    """判断权限是否为作用域化的跨插件权限（plugin.api:/plugin.hook:/plugin.api.bulk:）。"""
     return permission.startswith("plugin.api:") or permission.startswith("plugin.hook:") or permission.startswith("plugin.api.bulk:")
 
 
 def build_scoped_plugin_permission(permission: str, plugin_id: str, callable_name: str = "") -> str:
+    """构造作用域化跨插件权限名（基础权限 + 目标插件/可调用名后缀）。"""
     suffix = f"{plugin_id}.{callable_name}" if callable_name else plugin_id
     return f"{permission}:{suffix}"
 
 
 def scoped_plugin_permission_matches(declared: str, requested: str) -> bool:
+    """判断声明的作用域权限是否覆盖请求的作用域权限（支持通配符匹配）。
+
+    私有批量权限（plugin.api.bulk）要求声明与请求完全一致且不含通配符。
+    """
     if not is_scoped_plugin_permission(declared) or not is_scoped_plugin_permission(requested):
         return False
     declared_base, declared_scope = declared.split(":", 1)
@@ -504,6 +518,7 @@ def scoped_plugin_permission_matches(declared: str, requested: str) -> bool:
 
 
 def _path_permission_matches(declared: str, requested: str) -> bool:
+    """判断文件路径权限的声明是否覆盖请求路径（前缀目录匹配）。"""
     if requested.startswith("file.path:") and declared == "file.path":
         return True
     if not declared.startswith("file.path:") or not requested.startswith("file.path:"):
@@ -514,6 +529,10 @@ def _path_permission_matches(declared: str, requested: str) -> bool:
 
 
 def permission_matches(permissions: Iterable[str], requested: str) -> bool:
+    """判断权限声明集合是否覆盖请求权限。
+
+    依次尝试作用域权限匹配、精确匹配、路径权限匹配与 ``.*`` 前缀通配。
+    """
     requested = str(requested or "").strip()
     for declared in permissions or []:
         declared = str(declared or "").strip()
@@ -533,16 +552,19 @@ def permission_matches(permissions: Iterable[str], requested: str) -> bool:
 
 
 def is_path_permission(permission: str) -> bool:
+    """判断权限是否为文件路径权限（``file.path:`` 前缀）。"""
     return permission.startswith("file.path:")
 
 
 def parse_path_permission(permission: str) -> str:
+    """提取文件路径权限的路径部分；非路径权限返回空串。"""
     if permission.startswith("file.path:"):
         return permission[len("file.path:") :]
     return ""
 
 
 def is_known_plugin_permission(permission: str) -> bool:
+    """判断权限名是否为已知插件权限（含通配、路径与作用域变体）。"""
     if permission in PLUGIN_PERMISSIONS or permission == "*":
         return True
     if is_path_permission(permission) or is_scoped_plugin_permission(permission):
@@ -554,6 +576,11 @@ def is_known_plugin_permission(permission: str) -> bool:
 
 
 def get_permission_risk(permission: str) -> str:
+    """返回权限的风险等级；未收录的权限默认低风险。
+
+    通配 ``*`` 为 critical；路径权限与私有批量权限为 high；
+    作用域权限为 medium；敏感前缀通配为 high。
+    """
     if permission == "*":
         return "critical"
     if permission.startswith("file.path:"):
@@ -574,6 +601,7 @@ def get_permission_risk(permission: str) -> str:
 
 
 def get_permission_warning(permission: str) -> str:
+    """返回权限的风险说明文案；作用域与路径权限动态生成，未收录返回空串。"""
     if permission.startswith("plugin.api.bulk:"):
         return "允许精确批准的私有 API 同步传输有界二进制数据；禁止通配。：" + permission.split(":",1)[1]
     if is_scoped_plugin_permission(permission):
@@ -586,6 +614,7 @@ def get_permission_warning(permission: str) -> str:
 
 
 def _requires_approval(item: Any) -> bool:
+    """判断权限声明项是否需要显式审批（有权限名且未被标记为非必需）。"""
     permission = _permission_name(item)
     if not permission or not _permission_declared_required(item):
         return False
@@ -593,6 +622,7 @@ def _requires_approval(item: Any) -> bool:
 
 
 def get_permissions_requiring_approval(manifest_or_permissions: Any) -> list[dict[str, Any]]:
+    """汇总需要审批的权限项；API v2 清单追加系统服务、数据模型与缓存能力。"""
     need_approval = []
     for item in _iter_permission_items(manifest_or_permissions):
         permission = _permission_name(item)
@@ -655,6 +685,7 @@ def get_effective_permission_names(
     manifest_or_permissions: Any,
     approved_permissions: Iterable[str] | None = None,
 ) -> list[str]:
+    """返回生效权限名列表：剔除未获审批的必需权限项（去重保序）。"""
     approved = set(approved_permissions or [])
     effective: list[str] = []
     for item in _iter_permission_items(manifest_or_permissions):
@@ -672,6 +703,9 @@ def get_permission_requirement_details(
     manifest_or_permissions: Any,
     only_permissions: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
+    """返回权限需求详情（风险、警示、purpose/effect）；
+    API v2 清单追加系统服务、数据模型与缓存命名空间条目。
+    """
     only = set(only_permissions or [])
     requirement_map = {}
     if isinstance(manifest_or_permissions, dict):
@@ -766,6 +800,7 @@ def get_permission_requirement_details(
 
 
 def get_missing_permission_requirement_declarations(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """返回缺少 purpose/effect 需求说明的权限项列表（清单校验用）。"""
     requirement_map = manifest.get("permission_requirements") or {}
     missing = []
     for item in _iter_permission_items(manifest):
@@ -783,6 +818,10 @@ _blocked_cache: dict[frozenset, frozenset] = {}
 
 
 def get_blocked_modules_for_permissions(permissions: Iterable[str]) -> frozenset:
+    """按权限组合计算沙箱屏蔽模块集合（带容量受限缓存）。
+
+    默认屏蔽基础与网络模块；持有 ``runtime.async`` 权限时放开 asyncio。
+    """
     key = frozenset(permissions or [])
     cached = _blocked_cache.get(key)
     if cached is not None:
@@ -800,4 +839,5 @@ def get_blocked_modules_for_permissions(permissions: Iterable[str]) -> frozenset
 
 
 def get_critical_blocked_modules() -> set[str]:
+    """返回极高风险屏蔽模块集合的副本（任何权限组合下均屏蔽）。"""
     return set(BLOCKED_MODULES_CRITICAL)

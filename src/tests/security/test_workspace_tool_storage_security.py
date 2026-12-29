@@ -1,4 +1,4 @@
-"""Security regression for quota-accounted workspace package scratch."""
+"""工作区工具存储（配额计量）的安全回归测试。"""
 
 import os
 import stat
@@ -9,6 +9,7 @@ from src.tests.plugin_modules import REPOSITORY_ROOT
 
 
 def test_workspace_tool_storage_is_declared_in_security_matrix():
+    """校验工具存储边界已在安全矩阵中声明所需权限与必覆盖场景。"""
     from scripts.generate_security_matrix import security_matrix
 
     row = next(
@@ -21,6 +22,7 @@ def test_workspace_tool_storage_is_declared_in_security_matrix():
 
 
 def test_workspace_tool_storage_does_not_chmod_user_directory_or_delete_files(tmp_path):
+    """校验存储配置函数不会 chmod 用户目录或删除其中既有文件。"""
     home = tmp_path / "home"
     home.mkdir()
     reserved = home / ".tenon-tools"

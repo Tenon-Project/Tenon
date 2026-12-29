@@ -50,6 +50,7 @@ TERMINAL_EVENT_TYPE = "stream.closed"
 
 
 def _plugin_namespace_prefix(plugin_id: str) -> str:
+    """构造插件流命名空间前缀（``plugin/<id>/``）。"""
     return f"plugin/{plugin_id}/"
 
 
@@ -86,6 +87,8 @@ def stream_sse_path(plugin_id: str, stream_id: str) -> str:
 
 @dataclass(frozen=True)
 class _RegistryEntry:
+    """进程内流注册项：插件、流规格与打开时间。"""
+
     plugin_id: str
     spec: StreamSpec
     opened_at: int
@@ -98,6 +101,7 @@ class RealtimeStreamPortAdapter:
     _instance_lock = threading.Lock()
 
     def __new__(cls, *args, **kwargs):
+        """创建或返回进程内单例（双重检查加锁）。"""
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
@@ -112,6 +116,7 @@ class RealtimeStreamPortAdapter:
         ticket_ttl: int = WS_TICKET_TTL,
         registry_ttl: int = CACHE_TTL_PLUGIN_REALTIME_STREAM,
     ) -> None:
+        """初始化依赖与注册表；单例重复构造时保留首次注入的依赖。"""
         if self._initialized:
             # 单例：保留首次注入的依赖；测试需要重置请用 ``reset()``。
             return
@@ -125,10 +130,12 @@ class RealtimeStreamPortAdapter:
 
     @classmethod
     def reset(cls) -> None:
+        """清除单例（测试用）。"""
         with cls._instance_lock:
             cls._instance = None
 
     def _eventstream(self):
+        """返回 SSE 发送器：优先使用注入的发送器，否则懒加载 django-eventstream。"""
         if self._eventstream_send is not None:
             return self._eventstream_send
         try:
@@ -139,6 +146,11 @@ class RealtimeStreamPortAdapter:
             return None
 
     def _require_namespace(self, plugin_id: str, stream_id: str) -> None:
+        """断言流 ID 位于指定插件的命名空间内。
+
+        Raises:
+            ValueError: 流 ID 前缀与插件命名空间不符。
+        """
         prefix = _plugin_namespace_prefix(plugin_id)
         if not stream_id.startswith(prefix):
             raise ValueError(
@@ -214,6 +226,12 @@ class RealtimeStreamPortAdapter:
         return True
 
     def _require_owned(self, plugin_id: str, stream_id: str) -> _RegistryEntry:
+        """获取并校验流注册项归属；进程内缺失时从共享缓存恢复。
+
+        Raises:
+            StreamNotFound: 流不存在（含缓存失效）。
+            StreamAccessDenied: 流不属于该插件。
+        """
         self._require_namespace(plugin_id, stream_id)
         entry = self._registry.get(stream_id)
         if entry is None:
@@ -231,6 +249,11 @@ class RealtimeStreamPortAdapter:
         return entry
 
     def open_stream(self, plugin_id: str, spec: StreamSpec) -> StreamHandle:
+        """打开实时流：校验命名空间、跨进程防重复登记并写入注册表。
+
+        Raises:
+            ValueError: plugin_id 为空、命名空间不符或流已存在。
+        """
         plugin_id = str(plugin_id or "").strip()
         if not plugin_id:
             raise ValueError("plugin_id 必填")
@@ -263,6 +286,12 @@ class RealtimeStreamPortAdapter:
         stream_id: str,
         event: StreamEvent,
     ) -> None:
+        """向流推送事件：按 transport 经 WS group 或 SSE 兼容发布器发送。
+
+        Raises:
+            StreamNotFound / StreamAccessDenied: 流不存在或归属校验失败。
+            ValueError: transport 未知（DTO 校验兜底）。
+        """
         with self._lock:
             entry = self._require_owned(plugin_id, stream_id)
             transport = entry.spec.transport
@@ -304,6 +333,11 @@ class RealtimeStreamPortAdapter:
             raise ValueError(f"未知 transport: {transport!r}")
 
     def close_stream(self, plugin_id: str, stream_id: str) -> None:
+        """关闭流：先尽力发出终态事件，再从进程内注册表与共享缓存注销。
+
+        Raises:
+            StreamAccessDenied: 流不属于该插件。
+        """
         plugin_id = str(plugin_id or "").strip()
         if not plugin_id:
             raise ValueError("plugin_id 必填")
@@ -344,6 +378,12 @@ class RealtimeStreamPortAdapter:
         requester: ActorContext,
         *, workspace_binding=None,
     ) -> StreamSubscriptionTicket:
+        """签发流订阅票据：校验归属后按 transport 生成路径绑定的一次性票据。
+
+        Raises:
+            ValueError: requester 不是 ActorContext。
+            StreamAccessDenied: 归属校验或声明式票据策略拒绝。
+        """
         if not isinstance(requester, ActorContext):
             raise ValueError("requester 必须是 ActorContext")
         with self._lock:
@@ -400,7 +440,7 @@ class RealtimeStreamPortAdapter:
         return StreamSubscriptionTicket(url=url, expires_at=expires_at)
 
     def _registered(self, stream_id: str) -> bool:
-        """Only a live, exact shared registration authorizes subscription."""
+        """仅当共享注册表中存在存活且精确匹配的注册项时才授权订阅。"""
         with self._lock:
             try:
                 entry = self._entry_from_payload(cache.get(self._registry_cache_key(stream_id)))

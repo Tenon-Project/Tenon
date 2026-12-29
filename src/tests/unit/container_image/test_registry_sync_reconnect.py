@@ -30,6 +30,7 @@ async def test_registry_rpc_wait_does_not_occupy_shared_database_thread(monkeypa
     completed = []
 
     def wait_for_node(node_uuid: str) -> bool:
+        """模拟仓库账户同步：node-1 阻塞等待释放，其余节点立即完成。"""
         if node_uuid == "node-1":
             started.set()
             assert release.wait(5)

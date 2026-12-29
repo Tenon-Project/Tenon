@@ -34,6 +34,7 @@ def _ok_probe(label: str = "通过"):
     """构造恒通过的假探测函数。"""
 
     def _probe() -> tuple[bool, str]:
+        """恒返回通过结果与给定标签。"""
         return True, label
 
     return _probe
@@ -43,6 +44,7 @@ def _fail_probe(label: str = "失败"):
     """构造恒失败的假探测函数。"""
 
     def _probe() -> tuple[bool, str]:
+        """恒返回失败结果与给定标签。"""
         return False, label
 
     return _probe
@@ -147,6 +149,7 @@ class TestRunPreflight:
         """单项探测抛异常按失败计入（不中断其余项汇总）。"""
 
         def bad_prober() -> tuple[bool, str]:
+            """探测时抛出内部故障异常。"""
             raise RuntimeError("探测内部故障")
 
         monkeypatch.delenv(SKIP_ENVIRONMENT_CHECK_VAR, raising=False)
@@ -163,6 +166,7 @@ class TestRunPreflight:
         monkeypatch.setattr(preflight_module, "PROBE_WATCHDOG_SECONDS", 0.2)
 
         def slow_prober() -> tuple[bool, str]:
+            """睡眠超过看门狗时限后才返回的慢探测。"""
             time.sleep(2)
             return True, "还没醒"
 
@@ -181,6 +185,7 @@ class TestRunPreflight:
         monkeypatch.setattr(preflight_module, "PROBE_WATCHDOG_SECONDS", 0.2)
 
         def slow_prober() -> tuple[bool, str]:
+            """睡眠超过看门狗时限后才返回的慢探测。"""
             time.sleep(2)
             return True, "还没醒"
 
@@ -292,6 +297,7 @@ class TestCheckEnvironmentCommand:
         raise_error = PreflightBlockingError("启动前环境检查失败：必需依赖 redis 不可用", report)
 
         def _raise() -> PreflightReport:
+            """模拟 ensure_preflight_passed 抛出阻断异常。"""
             raise raise_error
 
         monkeypatch.setattr(command_module, "ensure_preflight_passed", _raise)
@@ -322,6 +328,7 @@ class TestCommandHook:
         report = run_preflight(probes=_fake_probes(redis=_fail_probe("Redis 不可达")))
 
         def _ensure(**_kwargs: Any) -> PreflightReport:
+            """模拟 worker 预检失败并抛出阻断异常。"""
             raise PreflightBlockingError("启动前环境检查失败：必需依赖 redis 不可用", report)
 
         monkeypatch.setattr(worker_module, "ensure_preflight_passed", _ensure)
@@ -341,6 +348,7 @@ class TestCommandHook:
         report = run_preflight(probes=_fake_probes(redis=_fail_probe("Redis 不可达")))
 
         def _ensure(**_kwargs: Any) -> PreflightReport:
+            """模拟 scheduler 预检失败并抛出阻断异常。"""
             raise PreflightBlockingError("启动前环境检查失败：必需依赖 redis 不可用", report)
 
         monkeypatch.setattr(scheduler_module, "ensure_preflight_passed", _ensure)

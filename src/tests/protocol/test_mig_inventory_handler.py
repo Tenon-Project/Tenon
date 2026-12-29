@@ -63,6 +63,7 @@ def test_upload_inventory_only_enqueues_generic_host_event() -> None:
     captured: dict[str, object] = {}
 
     def enqueue(**kwargs: object) -> str:
+        """捕获入队参数并返回固定任务 id。"""
         captured.update(kwargs)
         return "task-1"
 
@@ -99,6 +100,7 @@ def test_upload_inventory_forwards_vendor_metadata_for_non_nvidia_devices() -> N
     captured: dict[str, object] = {}
 
     def enqueue(**kwargs: object) -> str:
+        """捕获入队参数并返回固定任务 id。"""
         captured.update(kwargs)
         return "task-2"
 

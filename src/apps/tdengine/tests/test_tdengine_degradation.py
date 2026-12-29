@@ -149,6 +149,7 @@ class FallbackWriteReadTests(TransactionTestCase):
     def _write_all(self):
         """在未配置模式下批量写入各族样本数据，返回三族写入结果。"""
         async def _run():
+            """批量写入三族样本并返回各自写入结果。"""
             ok = await TDengineQuery.write_node_usage_batch(**_sample_kwargs())
             proc = await TDengineQuery.write_accelerator_process_batch(TEST_NODE_UUID, _process_samples())
             metric = await TDengineQuery.write_plugin_metric(
@@ -179,12 +180,14 @@ class FallbackWriteReadTests(TransactionTestCase):
         kwargs['timestamp'] = datetime(2026, 11, 14, 12, 0, 0, tzinfo=datetime_timezone.utc)
 
         async def _run():
+            """以固定时间戳写入节点用量样本。"""
             return await TDengineQuery.write_node_usage_batch(**kwargs)
 
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
             asyncio.run(_run())
 
         async def _query():
+            """在固定窗口内查询节点用量行。"""
             return await TDengineQuery.query_node_usage(TEST_NODE_UUID, START, END)
 
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
@@ -214,6 +217,7 @@ class FallbackWriteReadTests(TransactionTestCase):
         kwargs['cpu_usage'] = 43
 
         async def _run():
+            """同一时刻连续写入两次以验证覆盖语义。"""
             await TDengineQuery.write_node_usage_batch(**kwargs)
             return await TDengineQuery.write_node_usage_batch(**kwargs)
 
@@ -227,6 +231,7 @@ class FallbackWriteReadTests(TransactionTestCase):
         self._write_all()
 
         async def _run():
+            """修改显存用量后重写进程采样。"""
             samples = _process_samples()
             samples[0]['gpu_mem_used_bytes'] = 200
             return await TDengineQuery.write_accelerator_process_batch(TEST_NODE_UUID, samples)
@@ -243,6 +248,7 @@ class FallbackWriteReadTests(TransactionTestCase):
         del bad[0]['process_start_time_ns']
 
         async def _run():
+            """写入缺失必填字段的畸形进程采样。"""
             return await TDengineQuery.write_accelerator_process_batch(TEST_NODE_UUID, bad)
 
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
@@ -256,12 +262,14 @@ class FallbackWriteReadTests(TransactionTestCase):
         kwargs['timestamp'] = datetime(2026, 11, 14, 12, 0, 0, tzinfo=datetime_timezone.utc)
 
         async def _run():
+            """以固定时间戳写入节点用量样本。"""
             return await TDengineQuery.write_node_usage_batch(**kwargs)
 
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
             asyncio.run(_run())
 
         async def _query():
+            """查询 cpu_core/network/accelerator 与最新 usage。"""
             cores = await TDengineQuery.query_cpu_core_usage(TEST_NODE_UUID, START, END)
             nets = await TDengineQuery.query_network_usage(TEST_NODE_UUID, START, END)
             accs = await TDengineQuery.query_accelerator_usage(TEST_NODE_UUID, START, END)
@@ -295,6 +303,7 @@ class FallbackRoutingTests(TransactionTestCase):
     def test_tdengine_failure_falls_back_and_marks_degraded(self):
         """连接 TDengine 失败时标记降级并补写降级表。"""
         async def _run():
+            """模拟 TDengine 连接被拒，验证降级标记与补写。"""
             with patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                  patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \
                  patch('src.apps.tdengine.query.ensure_cpu_core_subtable', new_callable=AsyncMock), \
@@ -317,6 +326,7 @@ class FallbackRoutingTests(TransactionTestCase):
     def test_tdengine_success_stays_ok(self):
         """写入 TDengine 成功时保持正常态且不落降级表。"""
         async def _run():
+            """模拟 TDengine 写入成功，验证不落降级表。"""
             with patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                  patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \
                  patch('src.apps.tdengine.query.ensure_cpu_core_subtable', new_callable=AsyncMock), \
@@ -348,6 +358,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         """在未配置模式下写入样本，生成待回迁的降级行。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
             async def _run():
+                """写入三族样本生成待回迁的降级行。"""
                 await TDengineQuery.write_node_usage_batch(**_sample_kwargs())
                 await TDengineQuery.write_accelerator_process_batch(TEST_NODE_UUID, _process_samples())
                 await TDengineQuery.write_plugin_metric(
@@ -419,6 +430,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self._seed()
 
         async def _run():
+            """模拟 TDengine 写入失败的回迁场景。"""
             with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
                 with patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                      patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \
@@ -446,6 +458,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self._seed()
 
         async def _run():
+            """降级态下执行回迁，验证回放直写 TDengine。"""
             with patch.object(degradation, 'is_tdengine_enabled', return_value=True), \
                  patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                  patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \
@@ -470,6 +483,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self._seed()
 
         async def _run():
+            """TDengine 写失败时执行回迁，验证降级行保留。"""
             with patch.object(degradation, 'is_tdengine_enabled', return_value=True), \
                  patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                  patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \
@@ -495,6 +509,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self._seed()
 
         async def _run():
+            """降级态下回迁 accelerator 族，验证成功直写 TDengine。"""
             with patch.object(degradation, 'is_tdengine_enabled', return_value=True), \
                  patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                  patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \
@@ -516,6 +531,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self._seed()
 
         async def _run():
+            """降级态下 accelerator 族回迁失败，验证降级行保留。"""
             with patch.object(degradation, 'is_tdengine_enabled', return_value=True), \
                  patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                  patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \
@@ -538,6 +554,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         original = TDengineQuery.write_cpu_core_usage
 
         async def _spy(*, node_uuid, core_index, usage, timestamp=None, allow_fallback=True):
+            """记录写入时间戳后委托原实现。"""
             seen_ts.append(int(timestamp.timestamp() * 1000))
             return await original(
                 node_uuid=node_uuid, core_index=core_index, usage=usage,
@@ -545,6 +562,7 @@ class RecoveryMigrationTests(TransactionTestCase):
             )
 
         async def _run():
+            """执行回迁并用 spy 截获 cpu_core 写入时间戳。"""
             with patch.object(degradation, 'is_tdengine_enabled', return_value=True), \
                  patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                  patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \

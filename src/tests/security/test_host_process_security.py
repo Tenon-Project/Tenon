@@ -42,7 +42,7 @@ from src.plugin_sdk.host_process import (
 pytestmark = [pytest.mark.security, pytest.mark.django_db]
 
 def _writable_injection_marker(root: Path, name: str) -> Path:
-    """Prove an injected touch would actually be able to create the marker."""
+    """验证注入的 touch 子进程确实能够创建该标记文件。"""
     directory = root / "injection-probe"
     directory.mkdir(mode=0o700)
     credentials = resolve_drop_privileges("")
@@ -70,6 +70,7 @@ def _make_gateway(
     data_dir: Path,
     permissions: tuple[str, ...] = ("host.process.managed",),
 ) -> PluginCapabilityGateway:
+    """构造绑定指定插件上下文与权限集的能力网关。"""
     from src.apps.plugin.base import PluginContext as HostPluginContext
 
     plugin_dir.mkdir(parents=True, exist_ok=True)
@@ -104,6 +105,7 @@ def _create_valid_bundle(
     files: dict[str, bytes] | None = None,
     executables: list[str] | None = None,
 ) -> tuple[Path, Path, dict[str, object]]:
+    """在目标目录生成合法的运行时包归档与 manifest，返回两个路径与清单。"""
     target_dir.mkdir(parents=True, exist_ok=True)
     if files is None:
         script = f"#!{sys.executable}\nimport sys; print('argv=' + repr(sys.argv[1:]))\n".encode("utf-8")
@@ -494,13 +496,18 @@ def test_worker_supervisor_requires_env_flag_and_leader_lock(monkeypatch, tmp_pa
     assert _start_host_process_supervisor() is None
 
     class _DeniedLock:
+        """模拟始终无法获取与续期 leader 锁的锁实现。"""
+
         def acquire(self) -> bool:
+            """获取锁恒失败。"""
             return False
 
         def release(self) -> bool:
+            """释放锁恒成功。"""
             return True
 
         def refresh(self) -> bool:
+            """锁续期恒失败。"""
             return False
 
     monkeypatch.setenv("TENON_HOST_DEVICE_AGENT", "1")
@@ -517,13 +524,18 @@ def test_worker_supervisor_requires_env_flag_and_leader_lock(monkeypatch, tmp_pa
 
     # 若运行期失去 leader 锁，supervisor 必须在锁续期失败时终止所有子进程
     class _ExpiringLock:
+        """模拟可获取但续期失败的 leader 锁。"""
+
         def acquire(self) -> bool:
+            """获取锁成功。"""
             return True
 
         def release(self) -> bool:
+            """释放锁成功。"""
             return True
 
         def refresh(self) -> bool:
+            """锁续期失败，触发失去 leader 的路径。"""
             return False
 
     terminated: list[bool] = []
@@ -536,6 +548,7 @@ def test_worker_supervisor_requires_env_flag_and_leader_lock(monkeypatch, tmp_pa
     losing_sup._leader_acquired = True
     losing_sup._last_lock_refresh = losing_sup._clock() - 10.0
     def terminate():
+        """记录终止回调被触发并停止主循环。"""
         terminated.append(True)
         losing_sup._stop_event.set()
     monkeypatch.setattr(losing_sup, "_terminate_all_runtimes", terminate)
@@ -1289,10 +1302,14 @@ def test_host_ipmi_power_security_boundaries_and_password_redaction(
     monkeypatch.setattr("src.apps.core.host_process.services.Log.warning", logged_warnings.append)
 
     class _ExplodingCommand:
+        """模拟 IPMI 命令在认证失败时抛出含明文密码的异常。"""
+
         def __init__(self, **_kwargs) -> None:
+            """吞掉全部构造参数。"""
             pass
 
         def get_power(self):
+            """抛出携带明文密码的认证失败异常。"""
             raise RuntimeError(f"auth failed for password={secret_pw}")
 
     monkeypatch.setattr(services_mod, "_ipmi_command_factory", _ExplodingCommand)

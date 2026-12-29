@@ -142,17 +142,21 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
             """最小查询集桩，仅支持链式调用并迭代出固定步骤。"""
 
             def select_related(self, *_):
+                """忽略关联预取参数并返回自身。"""
                 return self
 
             def order_by(self, *_):
+                """忽略排序参数并返回自身。"""
                 return self
 
             def __iter__(self):
+                """同步迭代出固定步骤。"""
                 return iter([step])
 
         def immediate(fn, **_):
             """把同步函数包装成立即执行的协程，绕过 sync_to_async。"""
             async def wrapper(*args, **kwargs):
+                """立即调用同步函数并返回结果。"""
                 return fn(*args, **kwargs)
 
             return wrapper
@@ -341,9 +345,11 @@ def test_worker_resolves_real_group_outside_async_orm_context():
         """命令派发器桩，直接返回成功的空结果。"""
 
         def __init__(self, _execute, selection):
+            """记录目标节点选择集。"""
             self.selection = selection
 
         async def execute(self):
+            """直接返回成功的空执行结果。"""
             return SimpleNamespace(
                 failed=0,
                 phase="completed",

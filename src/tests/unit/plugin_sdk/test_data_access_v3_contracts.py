@@ -270,10 +270,14 @@ def test_namedtuple_helpers_reuse_declared_dto_validation_and_freezing():
 def test_cache_client_uses_logical_namespace_and_typed_key_only():
     """CacheClient 只接受逻辑命名空间与类型化键，TTL 必须为正。"""
     class CacheGateway:
+        """记录调用轨迹的缓存网关桩。"""
+
         def __init__(self):
+            """初始化空调用记录列表。"""
             self.calls = []
 
         def call_cache(self, namespace, operation, request):
+            """记录命名空间、操作与请求并返回成功。"""
             self.calls.append((namespace, operation, request))
             return True
 

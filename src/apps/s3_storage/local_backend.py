@@ -740,6 +740,7 @@ def delete_by_prefix(bucket: str, prefix: str) -> bool:
     # 历史根中可能仍保留当前根已不存在的同前缀对象。
     seen: set[str] = set()
     def _scan_error(exc: OSError) -> None:
+        """os.walk 枚举错误回调：目录被并发操作移除可忽略，其余错误计入失败。"""
         # A directory may disappear while another operation prunes it. Other
         # enumeration errors must not turn a partial deletion into success.
         if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):

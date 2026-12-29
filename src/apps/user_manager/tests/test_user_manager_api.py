@@ -1,3 +1,4 @@
+"""用户管理 API 测试：用户 CRUD、自助服务、权限与审计行为。"""
 from unittest.mock import patch
 from datetime import timedelta
 from uuid import uuid4
@@ -628,6 +629,7 @@ class UserMeTests(BaseTestCase):
         self.assertIn('maxLoginDevices', data['data'])
 
     def test_self_service_refresh_does_not_create_access_logs(self):
+        """自助服务类请求（个人信息、头像、未读消息）不产生访问日志。"""
         from src.apps.audit.models import Access_Log
 
         self.auth_client()

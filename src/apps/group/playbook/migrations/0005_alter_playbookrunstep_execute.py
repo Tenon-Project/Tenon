@@ -1,8 +1,10 @@
+"""仅状态层迁移：Playbook 运行步骤 execute 字段改指向重命名后的 ClusterExecute。"""
 from django.db import migrations, models
 import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """仅状态层调整 PlaybookRunStep.execute（无数据库操作）。"""
 
     dependencies = [
         ("commandExecution", "0006_rename_cluster_execute_models"),

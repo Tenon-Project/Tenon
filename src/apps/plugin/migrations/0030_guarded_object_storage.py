@@ -1,9 +1,12 @@
+"""创建受保护对象存储模型：所有者配额、预约与审计。"""
 from django.db import migrations, models
 import django.db.models.deletion
 import django.utils.timezone
 
 
 class Migration(migrations.Migration):
+    """创建 GuardedStorageOwnerQuota / GuardedStorageReservation / GuardedStorageAudit 表。"""
+
     dependencies = [
         ("plugin", "0029_pluginpermissiondefinition_default_resource_roles_and_more")
     ]

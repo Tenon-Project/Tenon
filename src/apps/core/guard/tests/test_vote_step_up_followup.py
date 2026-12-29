@@ -39,6 +39,7 @@ def test_vote_requiring_step_up_rejects_arbitrary_unenrolled_code(monkeypatch, b
 
 @pytest.mark.parametrize("batch", [False, True])
 def test_vote_without_required_step_up_accepts_no_code(monkeypatch, batch):
+    """未要求 step-up 的审批请求投票时无需验证码即可通过。"""
     requester = _user("vote-normal-requester")
     reviewer = _user("vote-normal-reviewer")
     _grant_permission(reviewer, "guard.center.access")

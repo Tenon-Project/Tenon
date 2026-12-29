@@ -1,3 +1,4 @@
+"""系统服务分发器安全测试：校验可信身份传递、类型校验、委托门控与授权检查。"""
 from dataclasses import dataclass
 
 import pytest
@@ -15,15 +16,20 @@ from src.plugin_sdk.errors import PluginPermissionError, PluginValidationError
 
 @dataclass(frozen=True)
 class Request:
+    """测试用请求 DTO：携带用户 id 元组。"""
+
     user_ids: tuple[int, ...]
 
 
 @dataclass(frozen=True)
 class Response:
+    """测试用响应 DTO：默认空用户元组。"""
+
     users: tuple[int, ...] = ()
 
 
 def _identity() -> PluginInvocationIdentity:
+    """构造测试用的可信调用身份。"""
     return PluginInvocationIdentity(
         caller_plugin_id="sample-plugin",
         final_user_id=7,
@@ -34,6 +40,7 @@ def _identity() -> PluginInvocationIdentity:
 
 
 def test_user_display_names_require_grant_and_exclude_private_fields(db):
+    """校验用户显示名读取需要授权，且响应排除邮箱等隐私字段。"""
     from src.apps.user_manager.models import User
     from src.apps.user_manager.plugin_services import USERS_PLUGIN_SERVICE
     from src.plugin_sdk.system.users import UserDisplayName, UserDisplayNamesRequest
@@ -60,6 +67,7 @@ def test_user_display_names_require_grant_and_exclude_private_fields(db):
 
 
 def _dispatcher(handler):
+    """构造只读 users 服务的分发器。"""
     operation = SystemOperationSpec(
         name="summaries.read",
         request_type=Request,
@@ -71,6 +79,7 @@ def _dispatcher(handler):
 
 
 def _delegated_dispatcher(handler):
+    """构造需要审批委托的写操作 repair 服务分发器。"""
     operation = SystemOperationSpec(
         name="execute",
         request_type=Request,
@@ -84,6 +93,7 @@ def _delegated_dispatcher(handler):
 
 
 def test_dispatcher_uses_trusted_identity_not_request_fields():
+    """校验分发器把可信身份原样传给处理器，而非请求内字段。"""
     seen = []
     dispatcher = _dispatcher(
         lambda current_identity, current_request: (
@@ -101,6 +111,7 @@ def test_dispatcher_uses_trusted_identity_not_request_fields():
 
 
 def test_dispatcher_rejects_undeclared_service_operation():
+    """未声明的操作调用被拒绝并抛出权限错误。"""
     dispatcher = _dispatcher(lambda identity, request: Response())
 
     with pytest.raises(PluginPermissionError, match="未获授权"):
@@ -108,6 +119,7 @@ def test_dispatcher_rejects_undeclared_service_operation():
 
 
 def test_dispatcher_rejects_untyped_request_before_handler():
+    """类型不匹配的请求在处理器执行前被拒绝。"""
     called = []
     dispatcher = _dispatcher(lambda identity, request: called.append(request) or Response())
     grant = SystemOperationGrant("users", "summaries.read", "render owner")
@@ -119,6 +131,7 @@ def test_dispatcher_rejects_untyped_request_before_handler():
 
 
 def test_dispatcher_rejects_missing_delegation_before_sensitive_handler():
+    """缺少审批委托的敏感操作在处理器执行前被拒绝。"""
     called = []
     dispatcher = _delegated_dispatcher(lambda identity, request: called.append(request) or Response())
     grant = SystemOperationGrant("repair", "execute", "execute approved repair")
@@ -130,6 +143,7 @@ def test_dispatcher_rejects_missing_delegation_before_sensitive_handler():
 
 
 def test_dispatcher_allows_host_bound_delegation_to_reach_sensitive_handler():
+    """身份携带宿主绑定的委托 id 时敏感操作可到达处理器。"""
     called = []
     dispatcher = _delegated_dispatcher(lambda identity, request: called.append(identity) or Response())
     grant = SystemOperationGrant("repair", "execute", "execute approved repair")
@@ -142,6 +156,7 @@ def test_dispatcher_allows_host_bound_delegation_to_reach_sensitive_handler():
 
 
 def test_first_plugin_gateway_resolves_real_builtin_service_without_other_plugins(db):
+    """首个插件网关无需其他插件即可解析真实内置服务，撤销授权后拒绝。"""
     from types import SimpleNamespace
     from src.apps.plugin.core.invocation import create_invocation_context, InvocationContextManager
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway

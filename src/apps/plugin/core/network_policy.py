@@ -1,3 +1,6 @@
+"""插件网络出口策略：从出口声明构建请求策略，校验 URL/方法/主机/端口，
+拦截内网、回环与云元数据目标（含编码与 IPv6 内嵌 IPv4 解包），并限制响应体大小。
+"""
 from __future__ import annotations
 
 import fnmatch
@@ -31,11 +34,15 @@ MAX_REDIRECTS = 5
 
 
 class NetworkPolicyError(PermissionError):
+    """网络出口策略校验失败的异常。"""
+
     pass
 
 
 @dataclass(frozen=True)
 class NetworkRequestPolicy:
+    """插件网络出口请求策略：scheme、主机、端口、方法与限额的冻结声明。"""
+
     schemes: tuple[str, ...] = ("http", "https")
     hosts: tuple[str, ...] = ()
     ports: tuple[int, ...] = ()
@@ -46,6 +53,7 @@ class NetworkRequestPolicy:
 
 
 def _tuple(value, default=()) -> tuple:
+    """将声明值规范化为元组（None/空串回退默认值，字符串包装为单元素）。"""
     if value in (None, ""):
         return tuple(default)
     if isinstance(value, str):
@@ -54,14 +62,21 @@ def _tuple(value, default=()) -> tuple:
 
 
 def _lower_tuple(value, default=()) -> tuple[str, ...]:
+    """规范化为去空白小写的字符串元组。"""
     return tuple(str(item or "").strip().lower() for item in _tuple(value, default) if str(item or "").strip())
 
 
 def _method_tuple(value, default=()) -> tuple[str, ...]:
+    """规范化为去空白大写的 HTTP 方法元组。"""
     return tuple(str(item or "").strip().upper() for item in _tuple(value, default) if str(item or "").strip())
 
 
 def _port_tuple(value) -> tuple[int, ...]:
+    """规范化端口声明为整数元组。
+
+    Raises:
+        ValueError: 端口不是 1..65535 的整数。
+    """
     ports: list[int] = []
     for item in _tuple(value):
         if isinstance(item, bool) or not isinstance(item, int) or not 0 < item <= 65535:
@@ -71,6 +86,7 @@ def _port_tuple(value) -> tuple[int, ...]:
 
 
 def _float_limit(value, default: float, maximum: float) -> float:
+    """解析浮点限额：非法或非正值回退默认值，并以 maximum 封顶。"""
     try:
         parsed = float(value)
     except (TypeError, ValueError):
@@ -81,6 +97,11 @@ def _float_limit(value, default: float, maximum: float) -> float:
 
 
 def policy_from_egress(definition: Any = None) -> NetworkRequestPolicy:
+    """从出口声明（NetworkEgressGrant 或字典）构建网络请求策略。
+
+    Returns:
+        规范化后的策略；声明为 None 时返回默认公网策略。
+    """
     if definition is None:
         return NetworkRequestPolicy(
             schemes=("http", "https"),
@@ -119,6 +140,14 @@ def policy_from_egress(definition: Any = None) -> NetworkRequestPolicy:
 
 
 def url_from_egress(definition: Any = None, setting_reader=None, url: str = "", path: str = "") -> str:
+    """从出口声明推导请求基址 URL，并可拼接相对路径。
+
+    优先使用显式 url，其次 url/base_url 或 url_setting 读取的配置值，
+    最后由 hosts/schemes/ports 组合出基址。
+
+    Raises:
+        NetworkPolicyError: 出口未声明 URL 或 hosts。
+    """
     if url:
         return str(url)
     raw = {}
@@ -153,6 +182,7 @@ def url_from_egress(definition: Any = None, setting_reader=None, url: str = "", 
 
 
 def _host_matches(host: str, allowed_hosts: tuple[str, ...]) -> bool:
+    """判断主机名是否命中允许列表（空列表视为放行，支持通配符）。"""
     if not allowed_hosts:
         return True
     host = host.lower().rstrip(".")
@@ -267,10 +297,16 @@ def _assert_host_is_public(
     allow_private_network: bool,
     policy: NetworkRequestPolicy | None = None,
 ) -> None:
+    """断言主机为公网目标：字面 IP 直接判定，域名解析后逐地址判定。
+
+    Raises:
+        NetworkPolicyError: DNS 解析失败，或解析结果命中禁用地址。
+    """
     host = host.lower().rstrip(".")
     local_authorized = policy is not None and _explicitly_allowed_host(host, policy)
 
     def forbidden(address: ipaddress._BaseAddress) -> bool:
+        """判断单个解析地址是否应拒绝（豁免范围优先于全部判定）。"""
         from src.apps.core.validation.network_rules import is_exempt_ip
 
         # 部署层登记的豁免范围优先：本机代理把外部域名解析到 Fake-IP 保留段时，
@@ -310,6 +346,7 @@ def _assert_host_is_public(
 
 
 def _is_loopback(ip: ipaddress._BaseAddress) -> bool:
+    """判断地址（含 IPv6 内嵌 IPv4 解包后）是否为回环地址。"""
     embedded = _embedded_ipv4(ip)
     return (embedded if embedded is not None else ip).is_loopback
 
@@ -324,6 +361,11 @@ def _is_metadata_or_link_local(ip: ipaddress._BaseAddress, allow_private_network
 
 
 def validate_url(method: str, url: str, policy: NetworkRequestPolicy) -> str:
+    """校验 HTTP 请求是否符合出口策略（方法、scheme、host、端口、内网限制）。
+
+    Raises:
+        NetworkPolicyError: 任一校验项不通过。
+    """
     method = str(method or "").strip().upper()
     if policy.methods and method not in policy.methods:
         raise NetworkPolicyError(f"网络出口不允许 HTTP 方法: {method}")
@@ -389,6 +431,11 @@ def resolve_network_target(scheme: str, host: str, port: int, policy: NetworkReq
 
 
 def enforce_response_limits(response, policy: NetworkRequestPolicy) -> None:
+    """校验响应体大小是否超出出口策略上限（Content-Length 与实际内容双重检查）。
+
+    Raises:
+        NetworkPolicyError: 响应体超过 max_response_bytes。
+    """
     content_length = response.headers.get("Content-Length")
     if content_length:
         try:

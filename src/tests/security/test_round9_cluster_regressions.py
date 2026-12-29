@@ -353,24 +353,32 @@ class PlaybookRunnerRegressionTests(SimpleTestCase):
             playbook = object()
 
             def save(self, update_fields=None):
+                """记录同步 save 调用的状态与字段轨迹。"""
                 saved.append((self.status, tuple(update_fields or ())))
 
             async def asave(self, update_fields=None):
+                """记录异步 asave 调用的状态与字段轨迹。"""
                 saved.append((self.status, tuple(update_fields or ())))
 
         class AsyncEmptyQueryset:
             """模拟空 Django 异步查询集，支持 async for 迭代。"""
             def __aiter__(self):
+                """返回自身作为异步迭代器。"""
                 return self
             async def __anext__(self):
+                """立即抛出 StopAsyncIteration 表示空迭代。"""
                 raise StopAsyncIteration
             def order_by(self, *args):
+                """忽略排序参数并返回自身。"""
                 return self
             def select_related(self, *args):
+                """忽略关联预取参数并返回自身。"""
                 return self
             def __iter__(self):
+                """同步迭代返回空迭代器。"""
                 return iter([])
             def __len__(self):
+                """长度恒为 0。"""
                 return 0
 
         run = Run()
@@ -378,6 +386,7 @@ class PlaybookRunnerRegressionTests(SimpleTestCase):
         def _sta(fn, **kw):
             """把同步函数包装成立即执行的协程，绕过 sync_to_async。"""
             async def _wrapper(*args, **kwargs):
+                """立即调用同步函数并返回结果。"""
                 return fn(*args, **kwargs)
             return _wrapper
 

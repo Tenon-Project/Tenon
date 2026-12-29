@@ -1,9 +1,12 @@
+"""创建节点系统管理画像与操作模型，并建立状态索引与幂等/活跃唯一约束。"""
 from django.db import migrations, models
 import django.db.models.deletion
 import uuid
 
 
 class Migration(migrations.Migration):
+    """创建 NodeSystemManagementProfile / NodeSystemManagementOperation 及配套约束。"""
+
     dependencies = [("node_manager", "0015_node_system_maintenance"), ("user_manager", "0001_initial")]
 
     operations = [

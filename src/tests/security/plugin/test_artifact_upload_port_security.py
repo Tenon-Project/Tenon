@@ -44,6 +44,7 @@ class _FakeStorage:
     """受限的假对象存储，模拟插件命名空间隔离与非法 key 拒绝。"""
 
     def __init__(self, plugin_id):
+        """记录所属插件 id 用于跨插件隔离判定。"""
         self._plugin_id = plugin_id
 
     def presigned_put_url(self, plugin_id, key, *, expires_seconds, content_type, max_size_bytes):

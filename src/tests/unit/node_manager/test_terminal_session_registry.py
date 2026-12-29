@@ -96,6 +96,7 @@ class TerminalSessionEventRegistryTests(BaseTestCase):
         delivered: list[str] = []
 
         def receive_close(event) -> None:
+            """首次投递抛错、重试成功后记录事件名。"""
             nonlocal attempts
             attempts += 1
             if attempts == 1:

@@ -1,3 +1,6 @@
+"""通用 Runtime 控制面：Host/Pool/Placement/Lease 的启动、停止、续租与
+取消编排，串联放置服务、租约服务与资源网关，保证幂等、栅栏与崩溃恢复。
+"""
 from __future__ import annotations
 
 import base64
@@ -44,11 +47,13 @@ from .services import (
 
 
 class RuntimeControlError(RuntimeError):
+    """Runtime 控制面操作失败的通用异常。"""
+
     pass
 
 
 class RuntimeImagePreparationPending(RuntimeControlError):
-    """Admitted image is not yet ready; no real resource lease was acquired."""
+    """已准入镜像尚未就绪；此时未获取任何真实资源租约。"""
 
 
 _OWNER_PLUGIN_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
@@ -56,10 +61,13 @@ _OWNER_PLUGIN_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
 
 @dataclass(frozen=True)
 class _StartupObservation:
+    """启动阶段观测：记录某一阶段的耗时，供网关侧可观测性使用。"""
+
     phase: str
     duration_seconds: float
 
     def __post_init__(self) -> None:
+        """校验阶段名与耗时字段的合法性（有限值且处于 0-3600 秒）。"""
         if self.phase not in {"placement", "lease"}:
             raise RuntimeControlError("Runtime startup phase is invalid")
         if (
@@ -71,6 +79,7 @@ class _StartupObservation:
             raise RuntimeControlError("Runtime startup duration is invalid")
 
     def to_dict(self) -> dict[str, object]:
+        """序列化为可 JSON 传输的字典。"""
         return {
             "phase": self.phase,
             "duration_seconds": float(self.duration_seconds),
@@ -79,6 +88,8 @@ class _StartupObservation:
 
 @dataclass(frozen=True)
 class RuntimeBindingSummary:
+    """Runtime 绑定摘要：资源、放置、租约与栅栏绑定的当前状态快照。"""
+
     resource_id: str
     placement_id: str
     lease_id: str
@@ -88,6 +99,7 @@ class RuntimeBindingSummary:
     expires_at: str
 
     def to_dict(self) -> dict[str, object]:
+        """序列化为可 JSON 传输的字典。"""
         return {
             "resource_id": self.resource_id,
             "placement_id": self.placement_id,
@@ -101,6 +113,8 @@ class RuntimeBindingSummary:
 
 @dataclass(frozen=True)
 class RuntimeStopSummary:
+    """Runtime 停止结果摘要：包含停止状态、未保存风险与错误码。"""
+
     resource_id: str
     placement_id: str
     lease_id: str
@@ -112,6 +126,7 @@ class RuntimeStopSummary:
     error_code: str | None = None
 
     def to_dict(self) -> dict[str, object]:
+        """序列化为可 JSON 传输的字典；error_code 为空时省略该键。"""
         return {
             "resource_id": self.resource_id,
             "placement_id": self.placement_id,
@@ -126,6 +141,12 @@ class RuntimeStopSummary:
 
 
 class RuntimeControlService:
+    """Runtime 控制服务：编排启动/停止/续租/取消的完整生命周期。
+
+    依赖注入网关客户端、放置服务与租约服务；所有写操作以幂等键、
+    启动栅栏与隔离代次保证并发安全与崩溃可恢复。
+    """
+
     def __init__(
         self,
         *,
@@ -137,6 +158,7 @@ class RuntimeControlService:
         monotonic_clock: Callable[[], float] = time.monotonic,
         image_preparation_enabled: bool = False,
     ) -> None:
+        """注入网关客户端、放置/租约服务与时钟；校验可调用性与布尔类型。"""
         if not callable(monotonic_clock):
             raise TypeError("monotonic_clock must be callable")
         self._gateway = gateway_client
@@ -235,6 +257,7 @@ class RuntimeControlService:
         idempotency_key: str,
         spec_value: object,
     ) -> RuntimeBindingSummary:
+        """准备运行时绑定（放置 + 租约），仅返回绑定摘要。"""
         summary, _ = self._prepare(
             owner_plugin_id=owner_plugin_id,
             pool_id=pool_id,
@@ -253,6 +276,9 @@ class RuntimeControlService:
         idempotency_key: str,
         spec_value: object,
     ) -> tuple[RuntimeBindingSummary, tuple[_StartupObservation, ...]]:
+        """幂等准备运行时绑定：复用已有租约或新建放置与租约，
+        返回绑定摘要与各启动阶段耗时观测。
+        """
         owner = _owner_plugin_id(owner_plugin_id)
         spec = parse_runtime_spec(spec_value)
         normalized_request_id = _uuid(request_id, "request_id")
@@ -338,6 +364,15 @@ class RuntimeControlService:
 
     def _prepare_image_before_lease(self, *, owner: str, pool_id: str, request_id: str,
                                     idempotency_key: str, spec, reservation):
+        """在获取租约前预热镜像缓存（仅对开启预拉取的 Pool 生效）。
+
+        Returns:
+            预热成功时返回放置身份三元组，否则返回 None。
+
+        Raises:
+            RuntimeImagePreparationPending: 镜像准备不可用或尚未完成。
+            RuntimeControlError: 镜像准备未通过策略校验。
+        """
         if not self._image_preparation_enabled:
             return None
         pool_pre_pull = RuntimePool.objects.filter(pk=pool_id).values_list("pre_pull_images", flat=True).first()
@@ -382,6 +417,10 @@ class RuntimeControlService:
         spec_value: object,
         resolve_secret: Callable[[str], bytes],
     ) -> RuntimeBindingSummary:
+        """启动运行时：准备绑定、解析密钥、派发网关启动命令并激活租约。
+
+        密钥解析失败时释放租约后重新抛出；派发前先持久标记启动栅栏。
+        """
         panel_start_started = float(self._monotonic())
         spec = parse_runtime_spec(spec_value)
         prepared, startup_observations = self._prepare(
@@ -473,6 +512,12 @@ class RuntimeControlService:
     def _ensure_placement(
         self, *, owner_plugin_id: str, pool_id: str, spec, reservation
     ):
+        """确保资源在 Pool 内存在当前放置；按允许的架构目录逐一尝试。
+
+        Raises:
+            RuntimeControlError: Pool 架构目录非法。
+            NoEligibleRuntimeHost: 所有架构均无合格宿主。
+        """
         current = RuntimePlacement.objects.filter(
             resource_id=spec.resource_id,
             is_current=True,
@@ -531,6 +576,14 @@ class RuntimeControlService:
         grace_seconds: int,
         reason: str,
     ) -> RuntimeStopSummary:
+        """停止运行时：校验租约归属与绑定新鲜度，经网关停止后释放租约。
+
+        网关因保存保护拒绝停止时恢复租约状态并返回错误码摘要。
+
+        Raises:
+            RuntimeControlError: 租约不可用、归属不符、绑定过期或结果非法。
+            LeaseStateConflict: 租约状态不允许停止。
+        """
         owner = _owner_plugin_id(owner_plugin_id)
         command = parse_runtime_stop_command(
             {
@@ -704,6 +757,11 @@ class RuntimeControlService:
         fencing_epoch: int,
         placement_version: int,
     ) -> RuntimeBindingSummary:
+        """续租活跃租约：校验绑定、推进到期时间并经网关与租约服务双侧确认。
+
+        Raises:
+            RuntimeControlError: 绑定非法、租约不可用、归属不符或到期未推进。
+        """
         owner = _owner_plugin_id(owner_plugin_id)
         normalized_resource_id = _uuid(resource_id, "resource_id")
         normalized_lease_id = _uuid(lease_id, "lease_id")
@@ -773,6 +831,7 @@ class RuntimeControlService:
         spec_sha256: str,
         require_cached_image: bool = False,
     ) -> RuntimeStartCommand:
+        """由租约与规格构造网关启动命令 DTO。"""
         return RuntimeStartCommand(
             request_id=request_id,
             idempotency_key=idempotency_key,
@@ -807,6 +866,11 @@ class RuntimeControlService:
         runtime_id: str,
         reservation: LeaseResourceReservation,
     ) -> None:
+        """断言重复启动请求与原租约的归属、资源、规格摘要及资源预留一致。
+
+        Raises:
+            RuntimeControlError: 幂等键对应的输入与已有租约不一致。
+        """
         if lease.placement.owner_plugin_id != owner_plugin_id:
             raise RuntimeControlError(
                 "Runtime start idempotency owner differs"
@@ -826,6 +890,11 @@ class RuntimeControlService:
 
 
 def _uuid(value: object, field: str) -> str:
+    """校验并规范化 UUID 字符串；非规范形式拒绝。
+
+    Raises:
+        ValueError: 值不是 UUID 或非规范化写法。
+    """
     try:
         normalized = str(uuid.UUID(str(value)))
     except (AttributeError, TypeError, ValueError) as exc:
@@ -836,12 +905,18 @@ def _uuid(value: object, field: str) -> str:
 
 
 def _owner_plugin_id(value: object) -> str:
+    """校验所属插件 ID 的格式合法性。
+
+    Raises:
+        ValueError: 值不是字符串或不匹配命名规则。
+    """
     if not isinstance(value, str) or not _OWNER_PLUGIN_ID.fullmatch(value):
         raise ValueError("owner_plugin_id is invalid")
     return value
 
 
 def _canonical_sha256(value: Mapping[str, object]) -> str:
+    """对映射做规范化 JSON 序列化后计算 SHA-256 摘要。"""
     encoded = json.dumps(
         dict(value), ensure_ascii=False, separators=(",", ":"), sort_keys=True
     ).encode("utf-8")
@@ -849,6 +924,11 @@ def _canonical_sha256(value: Mapping[str, object]) -> str:
 
 
 def _secret_value(value: object) -> bytes:
+    """校验密钥值为非空 bytes 且不超过 16 KiB。
+
+    Raises:
+        ValueError: 值类型、长度不合法。
+    """
     if not isinstance(value, bytes) or not value or len(value) > 16 * 1024:
         raise ValueError("Runtime secret value is invalid")
     return value
@@ -859,6 +939,7 @@ def _summary(
     *,
     state: str | None = None,
 ) -> RuntimeBindingSummary:
+    """由租约模型构造绑定摘要；state 参数可覆盖展示状态。"""
     return RuntimeBindingSummary(
         resource_id=str(lease.resource_id),
         placement_id=str(lease.placement_id),
@@ -876,6 +957,7 @@ def _stop_summary(
     forced_with_unsaved_risk: bool,
     error_code: str | None = None,
 ) -> RuntimeStopSummary:
+    """由租约模型构造停止摘要；保存保护场景下状态保持 running。"""
     return RuntimeStopSummary(
         resource_id=str(lease.resource_id),
         placement_id=str(lease.placement_id),
@@ -890,6 +972,7 @@ def _stop_summary(
 
 
 def _start_command_payload(command: RuntimeStartCommand) -> dict[str, object]:
+    """将启动命令序列化为网关请求 payload。"""
     return {
         "request_id": command.request_id,
         "idempotency_key": command.idempotency_key,
@@ -901,6 +984,7 @@ def _start_command_payload(command: RuntimeStartCommand) -> dict[str, object]:
 
 
 def _stop_command_payload(command: RuntimeStopCommand) -> dict[str, object]:
+    """将停止命令序列化为网关请求 payload。"""
     return {
         "request_id": command.request_id,
         "idempotency_key": command.idempotency_key,
@@ -933,6 +1017,7 @@ def _stop_notice_command_payload(command) -> dict[str, object]:
 
 
 def _route_publish_payload(command, placement) -> dict[str, object]:
+    """构造路由发布 payload：由租约与放置信息生成反向隧道路由声明。"""
     digest = hashlib.sha256(command.idempotency_key.encode()).hexdigest()[:32]
     return {
         "schema_version": 1,
@@ -953,6 +1038,7 @@ def _route_publish_payload(command, placement) -> dict[str, object]:
 
 
 def _route_revoke_payload(command: RuntimeStopCommand) -> dict[str, object]:
+    """构造路由撤销 payload：安全更新/管理员强制之外统一映射为租约撤销。"""
     digest = hashlib.sha256(command.idempotency_key.encode()).hexdigest()[:32]
     return {
         "schema_version": 1,

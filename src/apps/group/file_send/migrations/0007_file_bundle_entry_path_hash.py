@@ -1,9 +1,16 @@
+"""数据迁移：为文件包条目补充 rel_path_hash 列并回填哈希，唯一约束切换为 (bundle, rel_path_hash)。"""
 import hashlib
 
 from django.db import migrations, models
 
 
 def align_file_bundle_entry_constraint(apps, schema_editor):
+    """对齐文件包条目路径唯一约束：补列、回填哈希并替换旧约束。
+
+    Args:
+        apps: 提供历史模型访问的应用注册表。
+        schema_editor: 数据库结构编辑器，用于增删列与约束。
+    """
     FileBundleEntry = apps.get_model("file_send", "FileBundleEntry")
     connection = schema_editor.connection
     table = FileBundleEntry._meta.db_table
@@ -47,6 +54,8 @@ def align_file_bundle_entry_constraint(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    """补 rel_path_hash 列并回填，唯一约束切换为按路径哈希（非原子执行）。"""
+
     atomic = False
 
     dependencies = [

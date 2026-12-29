@@ -1,3 +1,6 @@
+"""Secret 端口与网关测试：加密存储、按需解析、认领/比较删除的 ABA 安全、
+预处理围栏、审计脱敏与事务边界。
+"""
 from __future__ import annotations
 
 import hashlib
@@ -34,12 +37,16 @@ LOCMEM_CACHES = {
 
 
 class _RecordingGateway:
+    """记录全部调用的测试网关桩。"""
+
     def __init__(self):
+        """初始化调用记录与插件目录属性。"""
         self.calls = []
         # 与真实网关契约一致：SdkPluginContext 直接读取该属性。
         self.plugin_dir = ""
 
     def call(self, operation, *args, **kwargs):
+        """记录操作调用并回显参数。"""
         self.calls.append((operation, args, kwargs))
         return {"operation": operation, "args": args, "kwargs": kwargs}
 
@@ -60,6 +67,7 @@ def test_sdk_service_and_context_forward_explicit_claim_reactivation_policy(allo
 
 
 def test_secret_request_rejects_invalid_inputs():
+    """Secret 请求 DTO 拒绝非法插件、命名空间、键、值与令牌输入。"""
     with pytest.raises(ValueError):
         SecretWriteRequest(plugin_id="", namespace="runtime", key="TOKEN", value="secret")
     with pytest.raises(ValueError):
@@ -112,6 +120,7 @@ def test_secret_request_rejects_invalid_inputs():
 
 
 def test_secret_dtos_are_frozen_and_reject_forged_result_fields():
+    """Secret DTO 不可变且拒绝伪造的结果字段注入。"""
     request = SecretWriteRequest(
         plugin_id="sample-plugin",
         namespace="runtime",
@@ -188,6 +197,7 @@ def test_secret_dtos_are_frozen_and_reject_forged_result_fields():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_port_stores_encrypted_value_and_only_resolves_on_demand():
+    """密钥加密落库，仅在按需解析时解密并记录使用时间。"""
     from src.apps.plugin.models import Plugin, PluginSecret
     from src.apps.user_manager.models import User
 
@@ -244,6 +254,7 @@ def test_secret_port_stores_encrypted_value_and_only_resolves_on_demand():
 
 @pytest.mark.django_db(transaction=True)
 def test_secret_port_describe_normalizes_missing_secret_to_key_error():
+    """描述不存在的密钥归一化为 KeyError。"""
     adapter = SecretPortAdapter()
 
     with pytest.raises(KeyError, match="secret not found"):
@@ -257,6 +268,7 @@ def test_secret_port_describe_normalizes_missing_secret_to_key_error():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_port_rejects_resolve_when_usage_timestamp_hits_transient_sqlite_lock(monkeypatch):
+    """使用时间戳更新遇瞬时数据库锁时整体回滚，不留下半成品状态。"""
     from django.db import OperationalError, connection, transaction
     from django.db.models.query import QuerySet
     from src.apps.plugin.models import Plugin, PluginSecret
@@ -285,6 +297,7 @@ def test_secret_port_rejects_resolve_when_usage_timestamp_hits_transient_sqlite_
     original_update = QuerySet.update
 
     def fail_usage_update(queryset, **fields):
+        """模拟 last_used_at 更新遭遇 SQLite 锁并置事务回滚。"""
         if "last_used_at" in fields:
             connection.set_rollback(True)
             raise OperationalError("database is locked")
@@ -303,6 +316,7 @@ def test_secret_port_rejects_resolve_when_usage_timestamp_hits_transient_sqlite_
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_port_preserves_aware_expiry_with_timezone_support():
+    """带时区的到期时间原样持久化。"""
     from src.apps.plugin.models import Plugin, PluginSecret
 
     Plugin.objects.create(
@@ -334,6 +348,7 @@ def test_secret_port_preserves_aware_expiry_with_timezone_support():
 @pytest.mark.django_db(transaction=True)
 @override_settings(USE_TZ=True, TIME_ZONE="Asia/Shanghai", CACHES=LOCMEM_CACHES)
 def test_secret_port_interprets_naive_expiry_in_project_default_timezone():
+    """无时区到期时间按项目默认时区（Asia/Shanghai）解释。"""
     from src.apps.plugin.models import Plugin, PluginSecret
 
     Plugin.objects.create(
@@ -365,6 +380,7 @@ def test_secret_port_interprets_naive_expiry_in_project_default_timezone():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_port_delete_revokes_resolution():
+    """删除密钥后解析立即失效。"""
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
 
@@ -408,6 +424,7 @@ def test_secret_port_delete_revokes_resolution():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_port_claim_replay_conflict_and_compare_delete_are_aba_safe():
+    """认领重放、冲突与比较删除在 ABA 场景下保持幂等与代次安全。"""
     from src.apps.plugin.models import Plugin, PluginSecret
 
     Plugin.objects.create(
@@ -606,9 +623,11 @@ def test_secret_port_claim_replay_conflict_and_compare_delete_are_aba_safe():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_port_claim_id_fences_plugin_delete_and_reinstall():
+    """插件删除重装后，旧 claim_id 的比较删除被判定为过期。"""
     from src.apps.plugin.models import Plugin
 
     def create_plugin():
+        """创建认领测试所需的插件实例。"""
         return Plugin.objects.create(
             name="reinstalled-claim-plugin",
             version="1.0.0",
@@ -655,9 +674,11 @@ def test_secret_port_claim_id_fences_plugin_delete_and_reinstall():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_prepared_secret_write_is_fenced_across_plugin_reinstall():
+    """插件重装后，预处理写入因插件实例不匹配被围栏拒绝。"""
     from src.apps.plugin.models import Plugin, PluginSecret
 
     def create_plugin():
+        """创建预处理测试所需的插件实例。"""
         return Plugin.objects.create(
             name="prepared-reinstall-plugin",
             version="1.0.0",
@@ -690,6 +711,7 @@ def test_prepared_secret_write_is_fenced_across_plugin_reinstall():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_prepared_secret_resolve_revalidates_revocation_and_replacement():
+    """预处理解析在吊销或替换后重新校验，不返回过期明文。"""
     from src.apps.plugin.models import Plugin
 
     Plugin.objects.create(
@@ -746,6 +768,7 @@ def test_prepared_secret_resolve_revalidates_revocation_and_replacement():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_claim_fingerprint_is_bound_to_plugin_instance_and_resource_key():
+    """认领指纹绑定插件实例与资源键，相同明文产生不同指纹。"""
     from src.apps.plugin.models import Plugin, PluginSecret
 
     first_plugin = Plugin.objects.create(
@@ -792,6 +815,7 @@ def test_secret_claim_fingerprint_is_bound_to_plugin_instance_and_resource_key()
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_claim_expired_owner_can_be_replaced_with_new_generation():
+    """过期认领可被新代次替换，复用同一行并递增代次。"""
     from django.utils import timezone as django_timezone
 
     from src.apps.plugin.models import Plugin, PluginSecret
@@ -838,6 +862,7 @@ def test_secret_claim_expired_owner_can_be_replaced_with_new_generation():
 
 @pytest.mark.django_db(transaction=True)
 def test_secret_port_compare_delete_missing_claim_is_stale():
+    """比较删除不存在的认领判定为过期而非删除或重放。"""
     from src.apps.plugin.models import Plugin
 
     Plugin.objects.create(
@@ -862,6 +887,7 @@ def test_secret_port_compare_delete_missing_claim_is_stale():
 
 
 def _secret_gateway(plugin_id: str, permissions: set[str]):
+    """构造绑定指定插件与权限集的能力网关测试夹具。"""
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
 
     context = SimpleNamespace(
@@ -877,6 +903,7 @@ def _secret_gateway(plugin_id: str, permissions: set[str]):
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_gateway_audits_permission_rate_and_dto_denials_without_secrets():
+    """网关对权限、限流与 DTO 拒绝均脱敏审计，不泄漏密钥内容。"""
     from src.apps.audit.models import Audit
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
     from src.apps.plugin.models import Plugin, PluginSecret
@@ -981,6 +1008,7 @@ def test_secret_gateway_audits_permission_rate_and_dto_denials_without_secrets()
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_gateway_rejects_mismatched_invocation_target_and_audits_anonymously():
+    """调用上下文与目标插件不匹配时拒绝访问并以匿名身份脱敏审计。"""
     from src.apps.audit.models import Audit
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
     from src.apps.plugin.models import Plugin
@@ -1030,6 +1058,7 @@ def test_secret_gateway_rejects_mismatched_invocation_target_and_audits_anonymou
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_gateway_prepares_cache_before_durable_database_transaction(monkeypatch):
+    """密钥准备与解密均在持久化事务之外执行，不污染事务边界。"""
     from django.db import connection
 
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
@@ -1053,14 +1082,17 @@ def test_secret_gateway_prepares_cache_before_durable_database_transaction(monke
     decrypt_atomic_states = []
 
     def checked_key_version():
+        """记录调用时的原子块状态后委托原实现。"""
         key_version_atomic_states.append(connection.in_atomic_block)
         return original_key_version()
 
     def checked_prepare(*args, **kwargs):
+        """记录准备值调用时的原子块状态后委托原实现。"""
         prepare_atomic_states.append(connection.in_atomic_block)
         return original_prepare(*args, **kwargs)
 
     def checked_decrypt(*args, **kwargs):
+        """记录解密调用时的原子块状态后委托原实现。"""
         decrypt_atomic_states.append(connection.in_atomic_block)
         return original_decrypt(*args, **kwargs)
 
@@ -1098,6 +1130,7 @@ def test_secret_gateway_prepares_cache_before_durable_database_transaction(monke
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_gateway_rejects_ambient_database_transaction_before_preparation():
+    """调用方已持有环境数据库事务时，网关在准备前拒绝密钥操作。"""
     from django.db import transaction
 
     from src.apps.audit.models import Audit
@@ -1145,6 +1178,7 @@ def test_secret_gateway_rejects_ambient_database_transaction_before_preparation(
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_gateway_ambient_rollback_keeps_structured_redacted_fallback(caplog):
+    """环境事务回滚后仍保留结构化脱敏的审计兜底记录。"""
     from django.db import transaction
 
     from src.apps.audit.models import Audit
@@ -1212,6 +1246,7 @@ def test_secret_gateway_ambient_rollback_keeps_structured_redacted_fallback(capl
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_gateway_binds_actor_and_persists_exact_redacted_audit_outcomes():
+    """网关绑定最终用户身份并持久化精确的脱敏审计结果。"""
     from types import SimpleNamespace
 
     from src.apps.audit.models import Audit
@@ -1336,6 +1371,7 @@ def test_secret_gateway_binds_actor_and_persists_exact_redacted_audit_outcomes()
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_gateway_rolls_back_claim_when_audit_persistence_fails(monkeypatch):
+    """审计持久化失败时认领事务整体回滚，不留半成品密钥。"""
     from types import SimpleNamespace
 
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
@@ -1360,6 +1396,7 @@ def test_secret_gateway_rolls_back_claim_when_audit_persistence_fails(monkeypatc
     )
 
     def fail_audit(_record):
+        """模拟审计持久化不可用的失败注入。"""
         raise RuntimeError("audit unavailable")
 
     monkeypatch.setattr(
@@ -1393,6 +1430,7 @@ def test_secret_gateway_rolls_back_claim_when_audit_persistence_fails(monkeypatc
 
 
 def test_sdk_context_exposes_secret_host_capability():
+    """SDK 上下文暴露密钥宿主能力并转发为对应网关操作。"""
     gateway = _RecordingGateway()
     ctx = PluginContext("sample-plugin", gateway)
 

@@ -130,12 +130,14 @@ class ScreenScopeIsolationTest(BaseTestCase):
         )
 
     def test_alarm_history_preloaded_and_scoped_to_active_events(self):
+        """告警历史按激活事件预载，且只统计查看者有权访问的节点。"""
         from datetime import timedelta
         from django.utils import timezone
         from src.apps.node_manager.models import Node_Event
 
         now = timezone.now().replace(second=0, microsecond=0)
         def event(node, start, end=None, level="Warning"):
+            """创建指定起止时间与级别的节点告警事件。"""
             obj = Node_Event.objects.create(node=node, type="cpu", level=level)
             Node_Event.objects.filter(pk=obj.pk).update(
                 start_time=now - timedelta(minutes=start),

@@ -1,3 +1,6 @@
+"""插件注册中心：集中管理插件实例及其 API、Hook、节点 action、HTTP 路由、
+前端组件与仪表盘模块的注册、查询、授权校验与受控调用。
+"""
 from src.plugin_sdk.optional_member import read_optional_member
 import os
 import sys
@@ -32,6 +35,18 @@ from src.apps.plugin.permissions import build_scoped_plugin_permission
 
 
 def normalize_frontend_entry_file(entry_file: str, allowed_extensions=None) -> str:
+    """规范化并校验插件前端入口文件路径。
+
+    Args:
+        entry_file: 原始入口文件声明。
+        allowed_extensions: 允许的扩展名集合，缺省为 .vue/.js/.ts。
+
+    Returns:
+        去除冗余分隔符后的相对路径。
+
+    Raises:
+        ValueError: 入口为空、为绝对路径、包含路径穿越或扩展名不在白名单内。
+    """
     allowed_extensions = tuple(allowed_extensions or ('.vue', '.js', '.ts'))
     entry_file = str(entry_file or '').strip().replace('\\', '/')
     if not entry_file:
@@ -47,6 +62,18 @@ def normalize_frontend_entry_file(entry_file: str, allowed_extensions=None) -> s
 
 
 def normalize_frontend_asset_files(value, allowed_extensions):
+    """将前端资源文件声明规范化为经入口校验的相对路径列表。
+
+    Args:
+        value: 字符串或字符串列表声明。
+        allowed_extensions: 允许的扩展名集合。
+
+    Returns:
+        过滤空项后的资源路径列表。
+
+    Raises:
+        ValueError: 声明不是字符串列表，或某项未通过入口文件校验。
+    """
     if value in (None, ''):
         return []
     if isinstance(value, str):
@@ -61,6 +88,17 @@ def normalize_frontend_asset_files(value, allowed_extensions):
 
 
 def normalize_frontend_dependencies(value):
+    """将前端依赖声明规范化为合法的宿主模块名列表。
+
+    Args:
+        value: 字符串或字符串列表声明。
+
+    Returns:
+        去除空白项后的依赖名列表。
+
+    Raises:
+        ValueError: 声明不是字符串列表，或依赖名不满足可调用命名规则。
+    """
     if value in (None, ''):
         return []
     if isinstance(value, str):
@@ -91,6 +129,14 @@ def _approved_hook_delegation_id(
     kwargs: dict[str, object],
     parent_context,
 ) -> str:
+    """校验审批委托的调用绑定并返回对应审批 ID。
+
+    无当前审批执行绑定时返回空串；绑定与调用方、目标、Hook、最终用户、
+    operation 或 payload 摘要任一不匹配时拒绝委托。
+
+    Raises:
+        PermissionError: 缺少父调用上下文，或绑定校验任一项不通过。
+    """
     binding = get_current_approved_execution()
     if binding is None:
         return ""
@@ -144,6 +190,11 @@ PLUGIN_API_ROUTE_RESERVED_PREFIXES = frozenset({
 
 
 def normalize_plugin_callable_name(name: str, field_name: str = 'name') -> str:
+    """规范化并校验插件调用定义名称（API/Hook 名等）。
+
+    Raises:
+        ValueError: 名称为空或不满足命名规则。
+    """
     name = str(name or '').strip()
     if not name:
         raise ValueError(f"插件调用定义 {field_name} 不能为空")
@@ -160,6 +211,11 @@ def describe_plugin_callable(handler: Callable[..., object]) -> str:
 
 
 def normalize_plugin_api_route_path(path: str) -> str:
+    """规范化插件 API 路由路径，拒绝路径穿越与保留前缀冲突。
+
+    Raises:
+        ValueError: 路径为空、包含 ``..`` 穿越段，或首段与保留路由前缀冲突。
+    """
     path = str(path or '').strip().replace('\\', '/').strip('/')
     if not path:
         raise ValueError("插件 API 路径不能为空")
@@ -178,6 +234,7 @@ _ASYNC_BRIDGE_EXECUTOR = None
 
 
 def _get_async_bridge_executor():
+    """懒创建并返回同步桥接专用的全局线程池（双重检查加锁）。"""
     global _ASYNC_BRIDGE_EXECUTOR
     if _ASYNC_BRIDGE_EXECUTOR is None:
         with _ASYNC_BRIDGE_EXECUTOR_LOCK:
@@ -192,12 +249,16 @@ def _get_async_bridge_executor():
 
 
 def _run_awaitable_sync(awaitable):
+    """同步执行 awaitable：无运行中事件循环时直接 ``asyncio.run``，
+    否则提交到桥接线程池在新事件循环中执行，并携带调用方上下文。
+    """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(awaitable)
 
     def runner():
+        """在桥接线程内新建事件循环并运行 awaitable 至完成。"""
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
@@ -211,7 +272,9 @@ def _run_awaitable_sync(awaitable):
 
 
 def _run_coroutine_function_sync(func: Callable, *args, **kwargs):
+    """以同步方式调用协程函数并返回其结果。"""
     async def invoke():
+        """将协程函数调用包装为 awaitable。"""
         return await func(*args, **kwargs)
 
     return _run_awaitable_sync(invoke())
@@ -219,6 +282,11 @@ def _run_coroutine_function_sync(func: Callable, *args, **kwargs):
 
 def normalize_config_entry_definition(plugin_id: str, definition: Dict[str, Any],
                                       plugin_name: str = '') -> Dict[str, Any]:
+    """规范化插件配置入口定义为完整的声明字典。
+
+    Raises:
+        ValueError: 定义不是字典、props 不是对象或权限声明非法。
+    """
     if not isinstance(definition, dict):
         raise ValueError(f"无效的插件配置入口定义: {definition}")
     entry_file = normalize_frontend_entry_file(
@@ -257,6 +325,11 @@ def normalize_config_entry_definition(plugin_id: str, definition: Dict[str, Any]
 
 
 def _normalize_dashboard_size(size: Any, field_name: str = 'size') -> str:
+    """规范化单个仪表盘模块尺寸；空值返回默认尺寸。
+
+    Raises:
+        ValueError: 尺寸不在允许的规格集合内。
+    """
     size = str(size or '').strip().lower()
     if not size:
         return DASHBOARD_DEFAULT_SIZE
@@ -266,6 +339,11 @@ def _normalize_dashboard_size(size: Any, field_name: str = 'size') -> str:
 
 
 def _normalize_dashboard_sizes(value: Any) -> List[str]:
+    """规范化仪表盘模块允许尺寸列表，去重保序；空值回退全部规格。
+
+    Raises:
+        ValueError: 声明不是列表，或某项尺寸非法。
+    """
     if value in (None, ''):
         return list(DASHBOARD_SIZES)
     if isinstance(value, str):
@@ -281,6 +359,7 @@ def _normalize_dashboard_sizes(value: Any) -> List[str]:
 
 
 def normalize_dashboard_definition(definition: Dict[str, Any]) -> Dict[str, Any]:
+    """规范化仪表盘模块定义，并将默认/最小尺寸纠正到允许规格内。"""
     if not isinstance(definition, dict):
         definition = {}
     allowed_sizes = _normalize_dashboard_sizes(
@@ -304,6 +383,7 @@ def normalize_dashboard_definition(definition: Dict[str, Any]) -> Dict[str, Any]
 
 
 def normalize_dashboard_layout_constraints(definition: Dict[str, Any]) -> Dict[str, int]:
+    """规范化仪表盘模块的布局尺寸约束（复用仪表盘校验逻辑）。"""
     from src.apps.dashboard.modules.validation import normalize_layout_constraints
 
     raw = definition if isinstance(definition, dict) else {}
@@ -318,6 +398,7 @@ def normalize_dashboard_layout_constraints(definition: Dict[str, Any]) -> Dict[s
 
 
 def normalize_dashboard_presentation(icon: str = '', color: str = 'primary') -> Dict[str, str]:
+    """规范化仪表盘模块的图标与颜色展示属性。"""
     from src.apps.dashboard.modules.validation import normalize_color, normalize_icon
 
     return {
@@ -327,6 +408,7 @@ def normalize_dashboard_presentation(icon: str = '', color: str = 'primary') -> 
 
 
 def normalize_dashboard_display_modes(value: Any) -> List[Dict]:
+    """规范化仪表盘模块的展示模式列表，空值使用卡片/简略/详细三种默认模式。"""
     from src.apps.dashboard.modules.validation import normalize_display_modes
 
     return normalize_display_modes(value or [
@@ -337,10 +419,17 @@ def normalize_dashboard_display_modes(value: Any) -> List[Dict]:
 
 
 class PluginRegistry:
+    """插件注册中心（单例）。
+
+    集中管理插件实例、插件 API、Hook、节点 action、HTTP 路由、前端组件、
+    配置入口与仪表盘模块的注册表和受控调用入口。
+    """
+
     _instance = None
     _instance_lock = threading.Lock()
 
     def __new__(cls):
+        """创建或返回单例实例，首次创建时初始化全部注册表。"""
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
@@ -364,9 +453,11 @@ class PluginRegistry:
 
     @classmethod
     def reset(cls):
+        """清除单例实例（用于测试或插件系统重载场景）。"""
         cls._instance = None
 
     def register_plugin(self, plugin: BasePlugin, context: PluginContext):
+        """注册插件实例及其运行时上下文。"""
         self._plugins[plugin.plugin_id] = plugin
         self._plugin_contexts[plugin.plugin_id] = context
 
@@ -411,12 +502,15 @@ class PluginRegistry:
         self.unregister_ws_route(plugin_id)
 
     def get_plugin(self, plugin_id: str) -> Optional[BasePlugin]:
+        """按插件 ID 获取插件实例，未注册返回 None。"""
         return self._plugins.get(plugin_id)
 
     def get_context(self, plugin_id: str) -> Optional[PluginContext]:
+        """按插件 ID 获取运行时上下文，未注册返回 None。"""
         return self._plugin_contexts.get(plugin_id)
 
     def get_stream_authorization(self, plugin_id: str):
+        """获取插件声明的流授权对象；上下文缺失或未声明时返回 None。"""
         context = self.get_context(plugin_id)
         if context is None:
             return None
@@ -426,9 +520,15 @@ class PluginRegistry:
             return None
 
     def get_all_plugins(self) -> Dict[str, BasePlugin]:
+        """返回全部已注册插件的浅拷贝。"""
         return dict(self._plugins)
 
     def register_plugin_dependencies(self, plugin_id: str, dependencies: List[Dict]):
+        """校验并注册插件的依赖声明列表。
+
+        Raises:
+            ValueError: 依赖项不是字典或缺少 id 字段。
+        """
         normalized = []
         for dep in dependencies or []:
             if not isinstance(dep, dict) or not dep.get('id'):
@@ -441,24 +541,28 @@ class PluginRegistry:
         self._plugin_dependencies[plugin_id] = normalized
 
     def get_plugin_dependencies(self, plugin_id: str) -> List[Dict]:
+        """返回插件依赖声明的副本列表。"""
         return [
             dict(dep)
             for dep in self._plugin_dependencies.get(plugin_id, [])
         ]
 
     def plugin_depends_on(self, plugin_id: str, target_plugin_id: str) -> bool:
+        """判断插件是否声明了对目标插件的依赖。"""
         return any(
             dep.get('id') == target_plugin_id
             for dep in self._plugin_dependencies.get(plugin_id, [])
         )
 
     def _context_has_permission(self, plugin_id: str, permission: str) -> bool:
+        """判断插件上下文是否持有指定权限；上下文不存在返回 False。"""
         context = self.get_context(plugin_id)
         if not context:
             return False
         return context.has_permission(permission)
 
     def _is_enabled_plugin(self, plugin_id: str) -> bool:
+        """查询数据库判断插件是否处于启用状态；查询失败返回 False。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel
             return PluginModel.objects.filter(name=plugin_id, status='enabled').exists()
@@ -468,6 +572,13 @@ class PluginRegistry:
 
     def _assert_cross_plugin_access(self, caller_plugin_id: str, target_plugin_id: str,
                                     permission: str, callable_name: str = ''):
+        """跨插件访问断言：校验调用方权限、目标插件加载/启用状态、
+        依赖声明与作用域审批，任一不满足即拒绝。
+
+        Raises:
+            ValueError: 目标插件未加载。
+            PermissionError: 权限、启用状态、依赖关系或作用域审批校验失败。
+        """
         if caller_plugin_id == 'system':
             if not self.get_plugin(target_plugin_id):
                 raise ValueError(f"目标插件 {target_plugin_id} 未加载")
@@ -523,6 +634,11 @@ class PluginRegistry:
 
     def register_plugin_api(self, plugin_id: str, api_name: str,
                             handler: Callable, description: str = ''):
+        """注册插件 API 处理器；同名注册将被覆盖。
+
+        Raises:
+            ValueError: API 名非法或 handler 不可调用。
+        """
         api_name = normalize_plugin_callable_name(api_name, 'name')
         if not callable(handler):
             raise ValueError(f"插件 API {api_name} handler 不可调用")
@@ -536,6 +652,7 @@ class PluginRegistry:
         Log.debug(f"[Registry] 插件 {plugin_id} 注册插件 API: {api_name}")
 
     def unregister_plugin_api(self, plugin_id: str, api_name: str):
+        """注销插件 API；该插件 API 清空时一并清理插件条目。"""
         api_name = normalize_plugin_callable_name(api_name, 'name')
         if plugin_id in self._plugin_apis:
             self._plugin_apis[plugin_id].pop(api_name, None)
@@ -543,14 +660,17 @@ class PluginRegistry:
                 del self._plugin_apis[plugin_id]
 
     def get_plugin_api(self, plugin_id: str, api_name: str) -> Optional[Dict]:
+        """获取指定插件 API 的注册项副本，不存在返回 None。"""
         api_name = normalize_plugin_callable_name(api_name, 'name')
         api = self._plugin_apis.get(plugin_id, {}).get(api_name)
         return dict(api) if api else None
 
     def get_plugin_api_names(self, plugin_id: str) -> frozenset[str]:
+        """返回插件已注册的 API 名称集合。"""
         return frozenset(self._plugin_apis.get(plugin_id, ()))
 
     def get_all_plugin_apis(self) -> Dict[str, Dict[str, Dict]]:
+        """返回按插件分组的全部插件 API 注册项深拷贝。"""
         return {
             plugin_id: {
                 name: dict(api)
@@ -560,6 +680,12 @@ class PluginRegistry:
         }
 
     def _resolve_call(self, caller, target, permission, name):
+        """解析并授权跨插件 API/Hook 调用目标，返回其注册项。
+
+        Raises:
+            PermissionError: 跨插件访问断言失败。
+            ValueError: 目标插件未注册对应 API/Hook。
+        """
         is_api = permission == 'plugin.api'
         entry = self.get_plugin_api(target, name) if is_api else self.get_plugin_hook(target, name)
         self._assert_cross_plugin_access(caller, target, permission, name if entry else '')
@@ -569,6 +695,11 @@ class PluginRegistry:
         return entry
 
     async def _resolve_call_async(self, caller, target, permission, name):
+        """``_resolve_call`` 的异步版本；解析后复核插件上下文未变更。
+
+        Raises:
+            PermissionError: 解析期间调用方或目标插件上下文已变更。
+        """
         target_context = self.get_context(target)
         caller_context = self.get_context(caller)
         entry = await database_sync_to_async(self._resolve_call)(caller, target, permission, name)
@@ -584,7 +715,7 @@ class PluginRegistry:
         handler: Callable,
         event: object,
     ):
-        """Invoke one subscribed handler under the subscriber's trusted context."""
+        """在订阅方的可信上下文中调用一个已订阅的事件处理器。"""
         parent_context = get_current_invocation()
         ctx = create_invocation_context(
             caller_plugin_id=str(source_plugin_id or "system"),
@@ -610,16 +741,19 @@ class PluginRegistry:
             )
 
     def _private_bulk_declared(self, target_plugin_id, api_name):
+        """判断目标 API 是否为清单声明的私有批量 API。"""
         from src.apps.plugin.core.private_bulk_api import is_declared_bulk_api
         context=self.get_context(target_plugin_id)
         return is_declared_bulk_api(context.manifest if context else None,api_name)
 
     @staticmethod
     def _private_bulk_identity(caller_plugin_id,target_plugin_id,api_name):
+        """构建私有批量调用的身份映射，供敏感输出诊断绑定使用。"""
         return {"action":f"plugin.api:{target_plugin_id}.{api_name}","caller_plugin_id":caller_plugin_id,
                 "target_plugin_id":target_plugin_id,"private_bulk":True}
 
     def _private_bulk_spec(self, caller_plugin_id, target_plugin_id, api_name):
+        """获取私有批量 API 的请求/响应 schema，并断言调用方持有批量权限。"""
         from src.apps.plugin.core.private_bulk_api import declared_bulk_api, assert_bulk_caller
         context = self.get_context(target_plugin_id)
         request,response=declared_bulk_api(context.manifest if context else None, api_name)
@@ -629,6 +763,7 @@ class PluginRegistry:
         return request,response
 
     def _reject_non_sync_bulk(self,caller_plugin_id,target_plugin_id,api_name):
+        """私有批量 API 不支持异步调用；命中时抛出脱敏后的执行错误。"""
         if self._private_bulk_declared(target_plugin_id,api_name):
             from src.apps.plugin.core.crash_dump import bind_sensitive_output_diagnostics, mark_sensitive_output_error
             from src.apps.plugin.core.sandbox import PluginExecutionError
@@ -637,6 +772,7 @@ class PluginRegistry:
                 raise mark_sensitive_output_error(PluginExecutionError(target_plugin_id,"private bulk API requires synchronous mode","PrivateBulkCallError"),identity) from None
 
     def _call_plugin_api_sync_impl(self,caller_plugin_id,target_plugin_id,api_name,args,kwargs,*,private):
+        """跨插件 API 同步调用实现：解析、校验 payload、创建调用上下文并在沙箱执行。"""
         api = self._resolve_call(caller_plugin_id, target_plugin_id, 'plugin.api', api_name)
         request=response=None
         if private:
@@ -662,6 +798,7 @@ class PluginRegistry:
 
     def call_plugin_api(self, caller_plugin_id: str, target_plugin_id: str,
                         api_name: str, *args, **kwargs):
+        """跨插件同步 API 调用入口；私有批量 API 走脱敏错误路径。"""
         if self._private_bulk_declared(target_plugin_id,api_name):
             from src.apps.plugin.core.crash_dump import bind_sensitive_output_diagnostics, mark_sensitive_output_error
             from src.apps.plugin.core.sandbox import PluginExecutionError
@@ -763,6 +900,7 @@ class PluginRegistry:
 
     async def call_plugin_api_async(self, caller_plugin_id: str, target_plugin_id: str,
                                     api_name: str, *args, **kwargs):
+        """跨插件异步 API 调用入口；先拒绝私有批量 API，再解析、校验并在沙箱执行。"""
         self._reject_non_sync_bulk(caller_plugin_id,target_plugin_id,api_name)
         api = await self._resolve_call_async(caller_plugin_id, target_plugin_id, 'plugin.api', api_name)
         self._validate_call_payload(args, kwargs, 'plugin.api', api_name)
@@ -783,6 +921,11 @@ class PluginRegistry:
 
     def register_plugin_hook(self, plugin_id: str, hook_name: str,
                              handler: Callable, description: str = ''):
+        """注册插件 Hook 处理器；同名注册将被覆盖。
+
+        Raises:
+            ValueError: Hook 名非法或 handler 不可调用。
+        """
         hook_name = normalize_plugin_callable_name(hook_name, 'name')
         if not callable(handler):
             raise ValueError(f"插件 Hook {hook_name} handler 不可调用")
@@ -796,6 +939,7 @@ class PluginRegistry:
         Log.debug(f"[Registry] 插件 {plugin_id} 注册插件 Hook: {hook_name}")
 
     def unregister_plugin_hook(self, plugin_id: str, hook_name: str):
+        """注销插件 Hook；该插件 Hook 清空时一并清理插件条目。"""
         hook_name = normalize_plugin_callable_name(hook_name, 'name')
         if plugin_id in self._plugin_hooks:
             self._plugin_hooks[plugin_id].pop(hook_name, None)
@@ -803,11 +947,13 @@ class PluginRegistry:
                 del self._plugin_hooks[plugin_id]
 
     def get_plugin_hook(self, plugin_id: str, hook_name: str) -> Optional[Dict]:
+        """获取指定插件 Hook 的注册项副本，不存在返回 None。"""
         hook_name = normalize_plugin_callable_name(hook_name, 'name')
         hook = self._plugin_hooks.get(plugin_id, {}).get(hook_name)
         return dict(hook) if hook else None
 
     def get_all_plugin_hooks(self) -> Dict[str, Dict[str, Dict]]:
+        """返回按插件分组的全部插件 Hook 注册项深拷贝。"""
         return {
             plugin_id: {
                 name: dict(hook)
@@ -817,6 +963,7 @@ class PluginRegistry:
         }
 
     def list_hook_providers(self, caller_plugin_id: str, hook_name: str) -> tuple[str, ...]:
+        """列出可为调用方提供指定 Hook 的插件 ID（经跨插件授权过滤后排序返回）。"""
         hook_name = normalize_plugin_callable_name(hook_name, 'name')
         providers = []
         for plugin_id, hooks in self._plugin_hooks.items():
@@ -830,6 +977,7 @@ class PluginRegistry:
         return tuple(sorted(providers))
 
     def _runtime_context_with_call_context(self, plugin_id: str, call_context):
+        """复制插件上下文并绑定当前调用上下文为 SDK 运行时上下文。"""
         context = self.get_context(plugin_id)
         if not context:
             return None
@@ -843,6 +991,9 @@ class PluginRegistry:
 
     def trigger_plugin_hook(self, caller_plugin_id: str, target_plugin_id: str,
                             hook_name: str, *args, **kwargs):
+        """跨插件同步触发 Hook：解析授权、校验 payload，
+        携带调用上下文与审批委托 ID 在沙箱执行。
+        """
         hook = self._resolve_call(caller_plugin_id, target_plugin_id, 'plugin.hook', hook_name)
         self._validate_call_payload(args, kwargs, 'plugin.hook', hook_name)
         
@@ -874,6 +1025,7 @@ class PluginRegistry:
 
     async def trigger_plugin_hook_async(self, caller_plugin_id: str, target_plugin_id: str,
                                         hook_name: str, *args, **kwargs):
+        """``trigger_plugin_hook`` 的异步版本。"""
         hook = await self._resolve_call_async(caller_plugin_id, target_plugin_id, 'plugin.hook', hook_name)
         self._validate_call_payload(args, kwargs, 'plugin.hook', hook_name)
         
@@ -904,9 +1056,13 @@ class PluginRegistry:
             return await self._invoke_plugin_callable_async(target_plugin_id, hook['handler'], *args, **kwargs)
 
     def _invoke_plugin_callable_sync(self, plugin_id: str, handler: Callable, *args, **kwargs):
+        """同步调用插件可调用对象（``_invoke_plugin_callable_sync_impl`` 的薄包装）。"""
         return self._invoke_plugin_callable_sync_impl(plugin_id, handler, args, kwargs, False)
 
     def _invoke_plugin_callable_sync_impl(self, plugin_id, handler, args, kwargs, execution_grant):
+        """同步执行插件可调用对象：绑定运行时上下文后经沙箱或直调执行，
+        失败时捕获插件崩溃转储后重新抛出。
+        """
         context = self.get_context(plugin_id)
         if not context:
             raise ValueError(f"插件 {plugin_id} 上下文不存在")
@@ -968,6 +1124,9 @@ class PluginRegistry:
                 raise
 
     async def _invoke_plugin_callable_async(self, plugin_id: str, handler: Callable, *args, **kwargs):
+        """异步执行插件可调用对象：绑定运行时上下文后经沙箱执行，
+        失败时捕获插件崩溃转储后重新抛出。
+        """
         context = self.get_context(plugin_id)
         if not context:
             raise ValueError(f"插件 {plugin_id} 上下文不存在")
@@ -1057,6 +1216,7 @@ class PluginRegistry:
         Log.debug(f"[Registry] 插件 {plugin_id} 注册节点动作: {full_action}")
 
     def unregister_node_action(self, plugin_id: str, action_name: str):
+        """注销插件节点 action；该插件 action 清空时一并清理插件条目。"""
         if plugin_id in self._node_actions:
             full_action = f"plugin:{plugin_id}:{action_name}"
             self._node_actions[plugin_id].pop(full_action, None)
@@ -1064,12 +1224,18 @@ class PluginRegistry:
                 del self._node_actions[plugin_id]
 
     def get_node_action(self, full_action: str) -> Optional[Dict]:
+        """按完整 action 名（``plugin:<插件>:<动作>``）获取节点 action 注册项。
+
+        Returns:
+            注册项字典；格式非法或未注册时返回 None。
+        """
         parts = full_action.split(':', 2)
         if len(parts) != 3 or parts[0] != 'plugin':
             return None
         return self._node_actions.get(parts[1], {}).get(full_action)
 
     def get_all_node_actions(self) -> Dict[str, Dict]:
+        """合并返回全部插件的节点 action 注册表。"""
         result = {}
         for plugin_id, actions in self._node_actions.items():
             result.update(actions)
@@ -1085,6 +1251,7 @@ class PluginRegistry:
         resource_scope: str = '',
         resource_param: str = '',
     ):
+        """注册插件动态 WebSocket 路由（委托给动态 WS 路由器）。"""
         from src.apps.plugin.core.sandbox import trusted_internal_imports
         with trusted_internal_imports():
             from src.apps.plugin.core.dynamic_ws_router import get_dynamic_ws_router
@@ -1099,6 +1266,7 @@ class PluginRegistry:
         )
 
     def unregister_ws_route(self, plugin_id: str, route_path: str = None):
+        """注销插件动态 WebSocket 路由；route_path 为空时注销该插件全部路由。"""
         from src.apps.plugin.core.sandbox import trusted_internal_imports
         with trusted_internal_imports():
             from src.apps.plugin.core.dynamic_ws_router import get_dynamic_ws_router
@@ -1110,6 +1278,15 @@ class PluginRegistry:
                            *, authentication: str = 'user', max_body_bytes: int | None = None,
                            webhook_verifier: Callable[..., object] | None = None,
                            resource_scope: str = '', resource_param: str = '', download_stream: bool = False):
+        """注册插件 HTTP API 路由。
+
+        校验认证模式（user / signed_webhook）、下载流声明的前置条件与
+        强签名 Webhook 的体积上限和验证器要求，并生成路由执行授权。
+
+        Raises:
+            ValueError: 路径、resource_scope、认证模式或 Webhook 声明非法。
+            PermissionError: 下载流或强签名 Webhook 缺少显式权限。
+        """
         authentication = str(authentication or 'user')
         normalized_methods = [str(method).upper() for method in (methods or ['GET', 'POST'])]
         clean_scope = str(resource_scope or '').strip()
@@ -1170,6 +1347,7 @@ class PluginRegistry:
         })
 
     def get_all_api_routes(self) -> Dict[str, List[Dict]]:
+        """返回按插件分组的全部 HTTP 路由注册表。"""
         return dict(self._api_routes)
 
     def invoke_plugin_route_handler(
@@ -1216,6 +1394,7 @@ class PluginRegistry:
         return result
 
     def plugin_action_needs_signature(self, full_action: str) -> bool:
+        """判断节点 action 是否要求消息签名。"""
         action = self.get_node_action(full_action)
         return bool(action and action.get('needs_signature'))
 
@@ -1237,6 +1416,11 @@ class PluginRegistry:
                                      menu_parent_icon: str = '',
                                      menu_parent_order: int | None = None,
                                      menu_active_route: str = ''):
+        """注册插件前端组件声明（页面/仪表盘等）。
+
+        规范化入口文件、依赖与样式资源，拒绝 scripts 额外脚本声明，
+        计算菜单策略违规；dashboard 类型组件同时注册仪表盘模块。
+        """
         if plugin_id not in self._frontend_components:
             self._frontend_components[plugin_id] = []
         component_type = str(component_type or 'widget').strip() or 'widget'
@@ -1361,6 +1545,12 @@ class PluginRegistry:
                                   color: str = 'primary', category: str = 'plugin',
                                   required_permission=None, props: dict = None,
                                   dashboard: dict = None):
+        """注册仪表盘模块声明；校验 moduleType 非空且唯一，
+        并规范化入口、布局约束、展示属性与展示模式。
+
+        Raises:
+            ValueError: moduleType 为空、重复或入口文件非法。
+        """
         module_type = str(module_type or '').strip()
         if not module_type:
             raise ValueError("仪表盘模块 moduleType 不能为空")
@@ -1436,6 +1626,7 @@ class PluginRegistry:
         return self._enabled_plugins_obj_cache
 
     def get_dashboard_modules(self) -> List[Dict]:
+        """返回已启用插件的仪表盘模块声明副本。"""
         enabled_plugins = self._get_enabled_plugins()
         return [
             dict(item)
@@ -1448,6 +1639,7 @@ class PluginRegistry:
                               props: dict = None, required_permission='setting.manage',
                               frontend_dependencies: list = None,
                               title_key: str = ''):
+        """注册插件配置入口声明（规范化后存入注册表）。"""
         self._config_entries[plugin_id] = normalize_config_entry_definition(plugin_id, {
             'name': component_name,
             'entry': entry_file,
@@ -1460,16 +1652,19 @@ class PluginRegistry:
         })
 
     def get_config_entry(self, plugin_id: str) -> Optional[Dict]:
+        """获取插件配置入口声明副本，未注册返回 None。"""
         entry = self._config_entries.get(plugin_id)
         return dict(entry) if entry else None
 
     def get_all_config_entries(self) -> Dict[str, Dict]:
+        """返回按插件分组的全部配置入口声明副本。"""
         return {
             plugin_id: dict(entry)
             for plugin_id, entry in self._config_entries.items()
         }
 
     def get_config_entries_for_enabled_plugins(self) -> List[Dict]:
+        """返回已启用插件的配置入口声明，按标题排序。"""
         enabled_plugins = self._get_enabled_plugins()
         result = []
         for plugin_id, entry in self._config_entries.items():
@@ -1480,6 +1675,7 @@ class PluginRegistry:
         return result
 
     def get_frontend_components_for_menu(self) -> List[Dict]:
+        """返回已启用插件中带菜单声明且无策略违规的组件，按菜单顺序排序。"""
         enabled_plugins = self._get_enabled_plugins()
         result = []
         for plugin_id, components in self._frontend_components.items():
@@ -1495,6 +1691,7 @@ class PluginRegistry:
         return result
 
     def get_frontend_components_by_type(self, component_type: str) -> List[Dict]:
+        """返回已启用插件中指定类型的组件，按菜单顺序排序。"""
         enabled_plugins = self._get_enabled_plugins()
         result = []
         for plugin_id, components in self._frontend_components.items():
@@ -1511,6 +1708,7 @@ class PluginRegistry:
         return result
 
     def get_dashboard_modules_for_enabled_plugins(self) -> List[Dict]:
+        """返回已启用插件的仪表盘组件并补齐模块信息，按仪表盘 order 排序。"""
         enabled_plugins = self._get_enabled_plugins_dict()
         result = []
         for plugin_id, components in self._frontend_components.items():
@@ -1540,6 +1738,7 @@ class PluginRegistry:
         return result
 
     def store_plugin_module(self, plugin_id: str, module_name: str):
+        """记录插件主模块名（注销时用于清理其 Python 模块缓存）。"""
         self._plugin_modules[plugin_id] = module_name
 
     def register_screen_hook(self, plugin_id: str, hook_type: str, config) -> None:

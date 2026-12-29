@@ -77,6 +77,7 @@ class _S3Transport(Protocol):
     """用于 S3 只读传输层的最小协议接口。"""
 
     def request(self, method: str, url: str, *, headers: Mapping[str, str]) -> _HttpResponse:
+        """发起一次 S3 HTTP 请求并返回响应快照（实现方注入）。"""
         ...
 
 

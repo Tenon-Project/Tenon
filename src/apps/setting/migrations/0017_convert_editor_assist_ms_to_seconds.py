@@ -74,6 +74,8 @@ def convert_editor_assist_ms_to_seconds(
 
 
 class Migration(migrations.Migration):
+    """把 editor_assist 存量毫秒配置换算为秒并删除旧键。"""
+
     dependencies = [
         ("setting", "0016_remove_legacy_web_status_settings"),
     ]

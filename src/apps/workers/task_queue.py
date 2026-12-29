@@ -211,6 +211,7 @@ class TaskQueue:
 
     @staticmethod
     def reservation(delivery: TaskDelivery) -> tuple[str, str]:
+        """返回投递对应的合并预留键与合并属主令牌；非合并任务返回空串对。"""
         task = delivery.task
         if not task.get("coalesce_key") or not task.get("coalesce_token"):
             return "", ""
@@ -536,6 +537,11 @@ class TaskQueue:
 
     @staticmethod
     def check_owner(delivery: TaskDelivery, lock=None) -> None:
+        """核对投递租约（及可选执行锁）仍归当前 worker 所有。
+
+        Raises:
+            WorkerQueueUnavailable: 租约或执行权已失效。
+        """
         key, value = TaskQueue._lock_args(lock)
         if not _redis().eval(_OWNED_CLAIM + "return 1", 2,
                              worker_claimed_queue_key(delivery.queue), key, delivery.lease, value):
@@ -543,6 +549,11 @@ class TaskQueue:
 
     @staticmethod
     def _lock_args(lock):
+        """把执行锁规范化为 Redis 脚本参数；本地缓存后端就地核对属主。
+
+        Raises:
+            WorkerQueueUnavailable: 本地缓存后端上锁属主不匹配。
+        """
         if not lock:
             return "", b""
         key, owner = lock
@@ -700,6 +711,7 @@ _handler_lanes: dict[str, str] = {}
 
 
 def handler_lane(task_type: str) -> str:
+    """返回任务类型注册时声明的处理泳道；未声明返回空串。"""
     return _handler_lanes.get(task_type, "")
 
 

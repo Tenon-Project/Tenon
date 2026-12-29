@@ -1,7 +1,9 @@
+"""为集群执行记录增加策略、阶段、节点计数、起止时间与中止原因字段。"""
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为 ClusterExecute 增加策略阶段计数器与执行时间字段。"""
 
     dependencies = [
         ('commandExecution', '0003_initial'),

@@ -1,7 +1,9 @@
+"""为终端记录增加关闭事件派发认领与派发时间字段。"""
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为 NodeTerminalRecord 增加关闭事件派发状态字段。"""
 
     dependencies = [
         ("node_manager", "0070_nodecertificateauthority_nodebootstraptoken_and_more"),

@@ -1,8 +1,11 @@
+"""创建维护预览项模型及唯一约束。"""
 import django.db.models.deletion
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 MaintenancePreviewItem 与 uniq_maint_preview_item 约束。"""
+
     dependencies = [("node_manager", "0021_maintenance_hook_run")]
     operations = [migrations.CreateModel(name="MaintenancePreviewItem", fields=[
         ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),

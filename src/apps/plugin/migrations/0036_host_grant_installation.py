@@ -1,7 +1,10 @@
+"""创建插件宿主授权安装记录模型。"""
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 PluginHostGrantInstallation 表。"""
+
     dependencies = [("plugin", "0035_runtime_package_grant")]
     operations = [
         migrations.CreateModel(

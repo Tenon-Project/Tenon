@@ -23,6 +23,8 @@ def test_private_editor_lineage_rejects_foreign_owner_and_missing_same_repositor
             """返回指定表的只读列表仓库替身。"""
 
             class Repo:
+                """单表只读列表仓库桩。"""
+
                 def list(self, query):
                     """按页码返回预置行集合。"""
                     rows = model_rows[name]

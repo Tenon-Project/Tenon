@@ -518,6 +518,7 @@ def test_notification_port_preserves_unrelated_integrity_error(monkeypatch):
     )
 
     def fail_delivery(**_kwargs):
+        """模拟底层投递抛出无关的完整性约束错误。"""
         raise IntegrityError('unrelated message constraint')
 
     monkeypatch.setattr(NotificationService, 'send_messages_bulk', fail_delivery)
@@ -558,6 +559,7 @@ def test_notification_audit_failure_rolls_back_user_visible_message(monkeypatch)
     )
 
     def fail_audit(_record):
+        """模拟审计持久化不可用并抛出运行时错误。"""
         raise RuntimeError('audit persistence unavailable')
 
     monkeypatch.setattr(AuditRepository, 'create_operation', fail_audit)
@@ -583,6 +585,7 @@ def test_notification_gateway_rate_limits_every_site_delivery_attempt(monkeypatc
     calls = []
 
     def send(_adapter, request, **_kwargs):
+        """记录每次投递请求并返回成功结果。"""
         calls.append(request)
         return NotificationSendResult(delivered_count=1, skipped_count=0, replayed=False)
 

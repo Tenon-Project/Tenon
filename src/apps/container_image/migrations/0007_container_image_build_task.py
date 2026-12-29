@@ -1,9 +1,11 @@
+"""创建容器镜像构建任务模型并调整镜像来源类型字段。"""
 from django.db import migrations, models
 import django.db.models.deletion
 import uuid
 
 
 class Migration(migrations.Migration):
+    """创建 ContainerImageBuildTask 并调整 ContainerImage.source_type。"""
 
     dependencies = [
         ('container_image', '0007_remove_containerimage_uniq_image_repo_tag_arch_and_more'),

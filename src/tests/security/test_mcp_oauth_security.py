@@ -197,6 +197,8 @@ def _subject_request(user: User) -> Any:
         def __init__(self, u: User) -> None:
             """按用户身份装配请求属性。"""
             class _P:
+                """JWT 载荷替身：仅携带用户身份字段。"""
+
                 user_id = int(u.pk)
                 username = str(u.userName)
                 is_node = False
