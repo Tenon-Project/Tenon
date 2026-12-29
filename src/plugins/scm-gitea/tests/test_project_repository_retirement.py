@@ -63,6 +63,7 @@ def isolated_gitea():
     from types import SimpleNamespace
 
     def native_http(method, url, **kwargs):
+        """将宿主网络请求重定向到一次性隔离 Gitea 容器的真实端口。"""
         assert url.startswith("http://127.0.0.1:33000/api/v1/")
         kwargs.pop("egress")
         return requests.request(method, url.replace("http://127.0.0.1:33000", f"http://127.0.0.1:{port}", 1), **kwargs)
@@ -70,6 +71,7 @@ def isolated_gitea():
     capability = SimpleNamespace(_handlers={"network.request": native_http})
 
     def request(method, url, **kwargs):
+        """经真实宿主 SDK 派发入口与事务门控发起请求，仅替换传输端点。"""
         # Use the real host SDK dispatch entry point and its transaction gate;
         # only the transport endpoint is substituted with disposable Gitea.
         return PluginCapabilityGateway.call(capability, "network.request", method, url, **kwargs)
@@ -146,6 +148,7 @@ def _fixture(monkeypatch, scm_real_db, client):
     monkeypatch.setattr(module, "get_invocation_project_ids", lambda: (project,))
     service = module.ProjectRepositoryRetirement(plugin=plugin)
     def create(project_id, name):
+        """为指定项目创建组织、项目团队与代码仓库绑定并返回绑定行。"""
         org = identity.ensure_organization(project_id=project_id, display_name="isolated test", owner_plugin_id="training-workspace")
         teams.ensure_project_teams(project_id=project_id, organization_name=org["gitea_owner"],
                                    organization_id=org["gitea_object_id"])
@@ -293,6 +296,7 @@ def test_real_multi_repository_partial_receipt_and_native_crash_replay(monkeypat
     original = plugin.write_audit
 
     def fail_audit(*args):
+        """模拟审计写入失败（合成回执丢失），抛出 503 错误。"""
         raise module.GiteaApiError("synthetic lost receipt", status_code=503)
 
     for _ in range(3):
@@ -337,13 +341,17 @@ def test_real_existing_deleting_scope_converges_with_host_rate_limit(monkeypatch
         }}), expected_version=row.version)
 
     class LimitedClient:
+        """带宿主速率限制检查的 Gitea 客户端替身，用于验证速率收敛行为。"""
+
         def __init__(self):
+            """初始化速率锁、限流窗口与调用/拒绝计数器。"""
             self._rate_lock = threading.Lock()
             self._rate_windows = {}
             self.calls = 0
             self.denied = 0
 
         def _check(self):
+            """执行宿主速率检查；被限流时累加拒绝计数并抛出异常。"""
             try:
                 PluginCapabilityGateway._check_rate(self, "network.request", max_calls=30, window_seconds=10.0)
             except module.PluginRateLimitError:
@@ -352,14 +360,17 @@ def test_real_existing_deleting_scope_converges_with_host_rate_limit(monkeypatch
             self.calls += 1
 
         def request(self, *args, **kwargs):
+            """先做速率检查，再向真实隔离 Gitea 转发请求。"""
             self._check()
             return raw.request(*args, **kwargs)
 
         def get_optional(self, *args, **kwargs):
+            """先做速率检查，再向真实隔离 Gitea 转发可选查询。"""
             self._check()
             return raw.get_optional(*args, **kwargs)
 
         def advance_window(self):
+            """将合成限流器的时钟拨快 11 秒以模拟窗口滚动。"""
             # Advance the synthetic limiter clock by 11s, not its rate or cap.
             for key in self._rate_windows:
                 self._rate_windows[key] = [value - 11 for value in self._rate_windows[key]]
@@ -424,7 +435,10 @@ def test_real_lost_delete_response_checks_absence_without_repeating_delete(monke
     deletes = []
 
     class LostResponse:
+        """模拟原生 DELETE 响应丢失的客户端替身。"""
+
         def request(self, method, path, **kwargs):
+            """转发请求；对目标仓库的原生 DELETE 记录路径并抛出合成响应丢失错误。"""
             response = client.request(method, path, **kwargs)
             if method == "DELETE" and path == native_path:
                 deletes.append(path)
@@ -432,6 +446,7 @@ def test_real_lost_delete_response_checks_absence_without_repeating_delete(monke
             return response
 
         def get_optional(self, *args, **kwargs):
+            """直接转发可选查询到底层真实客户端。"""
             return client.get_optional(*args, **kwargs)
 
     service.client = LostResponse()
@@ -465,7 +480,10 @@ def test_real_parallel_worker_claim_and_crash_after_native_delete(monkeypatch, s
     attempted_deletes = []
 
     class PausedClient:
+        """在首次 GET /user 处暂停的客户端替身，用于并行认领竞争测试。"""
+
         def request(self, method, path, **kwargs):
+            """转发请求；首次 GET /user 时阻塞等待放行信号，并记录原生 DELETE 路径。"""
             if method == "GET" and path == "/user" and not enters.is_set():
                 enters.set()
                 assert proceed.wait(timeout=10)
@@ -474,9 +492,11 @@ def test_real_parallel_worker_claim_and_crash_after_native_delete(monkeypatch, s
             return client.request(method, path, **kwargs)
 
         def get_optional(self, *args, **kwargs):
+            """直接转发可选查询到底层真实客户端。"""
             return client.get_optional(*args, **kwargs)
 
     def worker():
+        """在独立工作进程中认领并执行仓库退役回收。"""
         close_old_connections()
         try:
             worker_store = ScmDataRepository(DataClient(_Gateway(scm_real_db)))

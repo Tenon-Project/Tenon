@@ -52,7 +52,10 @@ def scenario(monkeypatch):
     queue = deque()
 
     class Client:
+        """经宿主限流检查的伪 Gitea 客户端，模拟密钥查询与删除。"""
+
         def request(self, method, endpoint, *, params=None):
+            """模拟 Gitea API 请求：先做宿主速率检查，再按方法查询或删除密钥。"""
             gateway._check_rate('network.request', max_calls=30, window_seconds=10.0)
             calls.append((method, endpoint, params))
             user_id = int(endpoint.split('/')[3 if method == 'DELETE' else 2].removeprefix('sm-u-'))
@@ -66,6 +69,7 @@ def scenario(monkeypatch):
     service = WorkspaceSshSessionService(client=Client(), store=_CleanupStore(), cleanup_secret='s'*64, now=lambda: 2000)
 
     def key(user_id, key_id, expiry=None, kind='ws', signer=None):
+        """构造伪 SSH 公钥记录；给定过期时间时生成与清理服务匹配的标题。"""
         pub = _public_key(key_id % 256)
         title = 'personal' if expiry is None else service._title(
             signer or user_id, expiry, str(uuid4()), _fingerprint(pub), kind,
@@ -73,12 +77,16 @@ def scenario(monkeypatch):
         return {'id': key_id, 'title': title, 'key': pub}
 
     class Repo:
+        """模拟分页查询用户目录的伪数据仓库。"""
+
         def list(self, query):
+            """按查询返回分页用户目录；页大小固定为 20。"""
             assert query.page_size == 20
             users = list(rows)[(query.page - 1) * 20:query.page * 20]
             return PageDTO(tuple(RecordDTO(RecordKey(user), {'user_id': user}) for user in users), len(rows), query.page, 20)
 
     def enqueue(queue_name, task, payload, *, delay_seconds, coalesce_key):
+        """模拟延迟任务入队：校验队列名与任务名后追加到本地队列。"""
         assert queue_name == 'default' and task == 'scm_gitea.workspace_ssh_cleanup'
         assert delay_seconds >= 11
         queue.append((payload, delay_seconds, coalesce_key))
@@ -156,6 +164,7 @@ def test_retry_enqueue_failure_is_not_acknowledged(scenario):
     for _ in range(30):
         s.gateway._check_rate('network.request', max_calls=30, window_seconds=10.0)
     def unavailable(*args, **kwargs):
+        """模拟队列不可用，始终抛出 RuntimeError。"""
         raise RuntimeError('queue unavailable')
     s.plugin.host_enqueue_task = unavailable
     with pytest.raises(RuntimeError, match='queue unavailable'):

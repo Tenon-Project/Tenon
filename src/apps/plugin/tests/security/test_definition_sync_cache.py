@@ -98,7 +98,7 @@ def test_default_valued_audit_is_inserted_and_unchanged_repeat_does_not_write():
 
 @pytest.mark.parametrize('same_transaction', [True, False])
 def test_intervening_sync_invalidates_both_modes_and_prior_committed_fingerprint(same_transaction):
-    """ intervening sync invalidates both modes and prior committed fingerprint."""
+    """ intervening sync invalidates both sync modes and the previously committed fingerprint."""
     original = manifest()
     changed = {**original, 'audit_actions': [*original['audit_actions'],
         {'action': 'extra.saved', 'module': 'Sample'}]}
@@ -132,12 +132,14 @@ def test_older_sync_committing_last_invalidates_newer_fingerprint(monkeypatch):
     newer = {**original, 'audit_actions': [{**original['audit_actions'][0], 'description': 'newer'}]}
 
     def gated_ensure(owner):
+        """门控模型确保调用：旧同步线程在放行前持有闸门，随后执行真实确保逻辑。"""
         if current_thread().name == 'older-definition-sync' and not entered.is_set():
             entered.set()
             assert release.wait(10)
         return ensure(owner)
 
     def sync_older():
+        """在独立线程执行较旧清单同步，记录异常并关闭连接。"""
         try:
             definitions.sync_manifest_definitions('cache-owner', older)
         except BaseException as exc:

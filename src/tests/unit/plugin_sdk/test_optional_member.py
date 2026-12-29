@@ -24,8 +24,11 @@ def test_public_property_read_once_and_other_errors_propagate():
     """公共属性只读一次，其他异常向上传播。"""
     calls = []
     class DTO:
+        """属性始终抛出运行时异常的测试 DTO。"""
+
         @property
         def state(self):
+            """记录读取次数并抛出运行时异常。"""
             calls.append(1)
             raise RuntimeError("broken field")
     with pytest.raises(RuntimeError, match="broken field"):
@@ -38,8 +41,11 @@ def test_public_property_read_once_and_other_errors_propagate():
 def test_property_attribute_error_preserves_legacy_default_semantics():
     """属性抛 AttributeError 时保留旧默认值语义。"""
     class DTO:
+        """属性抛 AttributeError 的测试 DTO，模拟缺失的可选字段。"""
+
         @property
         def state(self):
+            """抛出 AttributeError 模拟可选字段不存在。"""
             raise AttributeError("absent optional field")
     assert read_optional_member(DTO(), lambda member: member.state, "fallback") == "fallback"
     assert not has_optional_member(DTO(), lambda member: member.state)

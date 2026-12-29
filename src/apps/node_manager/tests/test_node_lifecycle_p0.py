@@ -177,6 +177,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         enqueued_tasks: list[dict[str, object]] = []
 
         def _capture_enqueue(**kwargs):
+            """捕获任务队列入队调用并记录参数，返回固定任务 id。"""
             enqueued_tasks.append(kwargs)
             return "worker-s3-cleanup-1"
 
@@ -532,23 +533,31 @@ class NodeLifecycleP0Tests(BaseTestCase):
         )
 
         class _FakeSession:
+            """伪 SSH 会话对象，提供固定主机指纹。"""
+
             def host_fingerprint(self) -> str:
+                """返回固定的测试主机指纹。"""
                 return "SHA256:probe-fp"
 
             async def close(self) -> None:
+                """关闭会话；伪实现不做任何事。"""
                 return None
 
         async def _fake_connect(*_args, **_kwargs):
+            """伪连接入口，返回伪 SSH 会话。"""
             return _FakeSession()
 
         async def _fake_detect(_session):
+            """伪平台探测，返回固定的 linux/x86_64 平台信息。"""
             return TargetPlatform(os_name="linux", arch="x86_64")
 
         from src.apps.node_manager.services.node_installer.installer_service import _run_ssh_probe_bounded
 
         async def _call_bounded_inside_running_loop():
+            """在活跃事件循环内调用有界执行器探测。"""
             # Previously asyncio.run() raised RuntimeError inside an active loop
             async def _inner():
+                """简单探测协程，返回固定成功结果。"""
                 return {"ok": True, "source": "active-loop"}
 
             return _run_ssh_probe_bounded(_inner)
@@ -654,6 +663,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         captured_payloads: list[dict] = []
 
         def _capture_install_enqueue(**kwargs):
+            """捕获安装任务入队调用，记录 payload 并返回固定任务 id。"""
             captured_payloads.append(kwargs["payload"])
             return "w-upg"
 
@@ -695,6 +705,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         sse_events: list[tuple[str, str]] = []
 
         def _record_sse(op, *, phase: str):
+            """记录 SSE 事件回调，追加阶段与操作状态。"""
             sse_events.append((phase, op.status))
 
         with patch(
@@ -832,11 +843,15 @@ class NodeLifecycleP0Tests(BaseTestCase):
         executed: list[tuple[str, str]] = []
 
         class FakeSession:
+            """伪 SSH 执行会话，记录已执行的步骤与命令。"""
+
             async def run(self, step: str, command: str, timeout: int = 60) -> InstallStepResult:
+                """记录执行步骤与命令，返回固定成功结果。"""
                 executed.append((step, command))
                 return InstallStepResult(step=step, success=True, log="ok")
 
         async def _emit(_res: InstallStepResult) -> None:
+            """伪步骤结果发射器，不做任何事。"""
             return None
 
         plan = InstallPlan(
