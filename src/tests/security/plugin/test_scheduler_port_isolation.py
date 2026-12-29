@@ -15,27 +15,37 @@ from src.apps.plugin.ports.scheduler import (
 
 
 class _FakeRunner:
+    """伪调度执行器：用字典记录已注册任务。"""
+
     def __init__(self):
+        """初始化空任务表。"""
         self.jobs: dict[str, callable] = {}
 
     def add_interval_job(self, func, job_id, seconds, *, owner='scheduler'):
+        """登记固定间隔任务。"""
         self.jobs[job_id] = func
 
     def add_cron_job(self, func, job_id, *, hour='*', minute='0', day_of_week='*', owner='scheduler'):
+        """登记 Cron 任务。"""
         self.jobs[job_id] = func
 
     def remove_job(self, job_id):
+        """移除任务并返回是否存在。"""
         return self.jobs.pop(job_id, None) is not None
 
 
 class _FakeTaskQueue:
+    """伪任务队列：入队一律返回固定任务 id。"""
+
     @classmethod
     def enqueue(cls, **kwargs):
+        """入队并返回 'task-id'。"""
         return 'task-id'
 
 
 @pytest.fixture
 def adapter():
+    """构造并复位调度端口适配器，供各用例使用。"""
     SchedulerPortAdapter.reset()
     instance = SchedulerPortAdapter(runner=_FakeRunner(), task_queue_cls=_FakeTaskQueue, queue_grant_resolver=lambda spec: None)
     yield instance
@@ -63,6 +73,7 @@ class TestSchedulerPortIsolation:
         assert set(adapter._runner.jobs) == {'plugin:runtime-owner:tick', 'plugin:runtime-neighbor:tick'}
 
     def test_plugin_cannot_unregister_other_plugin_job(self, adapter):
+        """插件不得注销其他插件的任务（跨插件越权拒绝）。"""
         adapter.register_job(SchedulerJobSpec(
             plugin_id='plugin-victim',
             job_id='critical-cleanup',
@@ -79,6 +90,7 @@ class TestSchedulerPortIsolation:
         assert remaining[0].job_id == 'critical-cleanup'
 
     def test_plugin_list_jobs_does_not_leak_other_plugin_jobs(self, adapter):
+        """列任务视图不得泄漏其他插件的任务与载荷。"""
         adapter.register_job(SchedulerJobSpec(
             plugin_id='plugin-victim',
             job_id='secret-job',
@@ -104,7 +116,10 @@ class TestSchedulerPortIsolation:
         from src.plugin_sdk import PluginService
 
         class _Plugin(PluginService):
+            """测试插件：空生命周期钩子。"""
+
             def on_load(self):
+                """加载钩子（无操作）。"""
                 pass
 
         plugin = _Plugin()
@@ -125,14 +140,21 @@ class TestSchedulerPortIsolation:
         from src.plugin_sdk import PluginService
 
         class _Plugin(PluginService):
+            """测试插件：空生命周期钩子。"""
+
             def on_load(self):
+                """加载钩子（无操作）。"""
                 pass
 
         class _Port:
+            """伪调度端口：记录注册的 spec。"""
+
             def __init__(self):
+                """初始化空 spec 列表。"""
                 self.specs = []
 
             def register_job(self, spec, *, replace: bool = False):
+                """记录注册的 spec。"""
                 self.specs.append(spec)
 
         plugin = _Plugin()
@@ -161,7 +183,10 @@ class TestSchedulerPortIsolation:
         from src.plugin_sdk import PluginService
 
         class _Plugin(PluginService):
+            """测试插件：空生命周期钩子。"""
+
             def on_load(self):
+                """加载钩子（无操作）。"""
                 pass
 
         plugin = _Plugin()
@@ -178,10 +203,14 @@ class TestSchedulerPortIsolation:
             )
 
     def test_unregister_without_permission_denied(self):
+        """无管理权限时注销与列任务均被拒绝。"""
         from src.plugin_sdk import PluginService
 
         class _Plugin(PluginService):
+            """测试插件：空生命周期钩子。"""
+
             def on_load(self):
+                """加载钩子（无操作）。"""
                 pass
 
         plugin = _Plugin()
@@ -221,6 +250,7 @@ class TestSchedulerPortIsolation:
             loader._validate_manifest(manifest)
 
     def test_spec_payload_must_be_mapping(self):
+        """spec 载荷必须是映射，非映射被拒绝。"""
         with pytest.raises(ValueError, match='mapping'):
             SchedulerJobSpec(
                 plugin_id='p', job_id='j',

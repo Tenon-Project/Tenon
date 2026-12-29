@@ -208,6 +208,7 @@ _HISTORICAL_CONTRACT_MIGRATION_SHA256 = {
 
 
 def _is_frozen_historical_contract_migration(root: Path, relative_path: Path) -> bool:
+    """判断文件是否为已评审冻结的历史契约迁移（字节级 SHA-256 精确匹配）。"""
     if relative_path.parent != Path('src/apps/plugin/migrations') or relative_path.suffix != '.py':
         return False
     expected = _HISTORICAL_CONTRACT_MIGRATION_SHA256.get(relative_path.name.split('_', 1)[0])

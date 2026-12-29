@@ -702,6 +702,7 @@ class TDengineQueryPerformanceRecordTests(SimpleTestCase):
         }]
 
         async def mock_query(sql):
+            """伪查询：按超级表名分派返回行。"""
             if 'st_node_usage' in sql:
                 return usage_rows
             elif 'st_node_cpu_core' in sql:
@@ -741,6 +742,7 @@ class TDengineQueryPerformanceRecordTests(SimpleTestCase):
         }]
 
         async def mock_query(sql):
+            """伪查询：仅返回使用率行。"""
             if 'st_node_usage' in sql:
                 return usage_rows
             return []
@@ -767,6 +769,7 @@ class TDengineQueryPerformanceRecordTests(SimpleTestCase):
         queries = []
 
         async def mock_query(sql):
+            """伪查询：记录 SQL 并按表名分派返回行。"""
             queries.append(sql)
             if 'st_node_usage' in sql:
                 return usage_rows
@@ -799,6 +802,7 @@ class TDengineQueryPerformanceRecordTests(SimpleTestCase):
         queries = []
 
         async def mock_query(sql):
+            """伪查询：记录 SQL 并仅返回使用率行。"""
             queries.append(sql)
             if 'st_node_usage' in sql:
                 return usage_rows
@@ -927,6 +931,7 @@ class TDengineClientLifecycleTests(SimpleTestCase):
         sessions: list[_LoopBoundAsyncSession] = []
 
         def make_session():
+            """会话工厂：创建并登记伪会话。"""
             session = _LoopBoundAsyncSession()
             sessions.append(session)
             return session
@@ -951,6 +956,7 @@ class TDengineClientLifecycleTests(SimpleTestCase):
         old_loop = asyncio.new_event_loop()
 
         def make_session():
+            """会话工厂：创建并登记伪会话。"""
             session = _LoopBoundAsyncSession()
             sessions.append(session)
             return session
@@ -1451,6 +1457,7 @@ class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
         max_in_flight = 0
 
         async def mock_aquery(sql):
+            """伪查询：统计并发度并按表名分派返回行。"""
             nonlocal in_flight, max_in_flight
             queries.append(sql)
             in_flight += 1
@@ -1503,6 +1510,7 @@ class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
         queries: list[str] = []
 
         async def mock_aquery(sql):
+            """伪查询：记录 SQL 并返回空行。"""
             queries.append(sql)
             return []
 
@@ -1524,13 +1532,16 @@ class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
         called = {'fallback_read': 0, 'exists': 0}
 
         async def ok_read():
+            """成功读路径：返回单行数据。"""
             return [{'ts': 1700000000000, 'cpu_usage': 42}]
 
         def exists_check():
+            """存在性检查哨兵：计数并返回 False。"""
             called['exists'] += 1
             return False
 
         def fallback_read():
+            """降级读哨兵：计数并返回降级行。"""
             called['fallback_read'] += 1
             return [{'ts': 1700000001000, 'cpu_usage': 99}]
 
@@ -1549,6 +1560,7 @@ class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
         session = _FakeAsyncSession()
 
         async def _run_test():
+            """绑定会话到当前循环后执行关闭。"""
             client._async_session = session
             client._async_session_loop = asyncio.get_running_loop()
             await client.close_for_current_loop()

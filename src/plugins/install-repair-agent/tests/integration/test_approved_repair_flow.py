@@ -1,3 +1,5 @@
+"""审批修复流程集成测试：宿主审批经真实 Hook 与节点服务落地执行。"""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -27,14 +29,18 @@ from src.tests.base import BaseTestCase
 @pytest.mark.integration
 @pytest.mark.security
 class ApprovedRepairFlowTests(BaseTestCase):
+    """审批修复流程的端到端安全集成测试。"""
+
     @staticmethod
     def _approval_grants():
+        """构造审批执行服务的三操作授权。"""
         return tuple(
             SystemOperationGrant("approval_execution", operation, "approve exact repair flow")
             for operation in ("execution.request", "execution.decide", "execution.bind")
         )
 
     def test_host_approval_flows_through_real_hook_and_node_service(self):
+        """宿主审批请求/决定/绑定后经真实 Hook 派发节点修复命令。"""
         task = NodeInstallTask.objects.create(
             node=self.create_node(name="approved-repair-flow-node"),
             initiator=self.admin_user,
@@ -80,7 +86,10 @@ class ApprovedRepairFlowTests(BaseTestCase):
         )
 
         class NodeGateway:
+            """节点网关：以受信身份转发系统服务调用。"""
+
             def call_system(self, service, operation, request):
+                """构造受信调用身份并派发节点安装服务。"""
                 from src.apps.plugin.core.invocation import trusted_plugin_invocation_identity
 
                 return node_dispatcher.dispatch(

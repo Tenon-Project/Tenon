@@ -372,14 +372,17 @@ def test_plugin_preview_preserves_text_and_rejects_unknown_fields(monkeypatch, t
     try:
         @guard_sdk.summary("bad_preview")
         def summarize(payload):
+            """摘要处理器：返回固定文本。"""
             return "ok"
 
         @guard_sdk.preview("bad_preview")
         def bad_preview(payload, risk):
+            """预览处理器：返回含未知字段的块。"""
             return {"blocks": [{"type": "summary", "text": "hi", "extra_field": 1}]}
 
         @guard_sdk.executor("bad_preview")
         def execute(ctx):
+            """执行处理器：返回成功结果。"""
             return guard_sdk.ExecuteResult(ok=True)
     finally:
         exit_plugin_context(token)

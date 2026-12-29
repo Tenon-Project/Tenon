@@ -1,3 +1,5 @@
+"""集群定时任务领域的模型：任务定义、运行批次、审计与 DAG 依赖。"""
+
 from django.db import models
 from django.utils import timezone
 import uuid

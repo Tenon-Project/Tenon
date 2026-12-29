@@ -1,3 +1,5 @@
+"""Worker 任务所有权与安全边界测试：过期租约、幂等回执、失败结算与数据库会话隔离。"""
+
 import threading
 from uuid import uuid4
 from unittest.mock import patch
@@ -15,6 +17,7 @@ from src.plugin_sdk.errors import PluginError
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("fail", [False, True])
 def test_expired_execution_cannot_overlap_or_publish(monkeypatch, fail):
+    """租约过期后旧执行不得与新执行重叠，其结果也不得覆盖已验证的回执。"""
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
     queue = "default"
     name = "example." + uuid4().hex
@@ -24,6 +27,7 @@ def test_expired_execution_cannot_overlap_or_publish(monkeypatch, fail):
     effects, errors = [], []
 
     def old(payload):
+        """旧执行：阻塞等待放行后写入效果，按参数模拟失败或成功。"""
         started.set()
         assert release.wait(8)
         effects.append("old")
@@ -32,6 +36,7 @@ def test_expired_execution_cannot_overlap_or_publish(monkeypatch, fail):
         return {"writer": "old"}
 
     def consume():
+        """消费线程：处理首个投递并捕获队列丢失异常。"""
         try:
             WorkerRunner(queue, {name: old})._process_delivery(first)
         except WorkerQueueUnavailable:
@@ -63,6 +68,7 @@ def test_expired_execution_cannot_overlap_or_publish(monkeypatch, fail):
 
 @pytest.mark.django_db(transaction=True)
 def test_success_survives_loss_of_redis_keys(monkeypatch):
+    """成功回执的 Redis 键被删除后，重复执行仍被幂等锁拦截。"""
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
     name, key = "example." + uuid4().hex, uuid4().hex
     effects = []
@@ -79,6 +85,7 @@ def test_success_survives_loss_of_redis_keys(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_plugin_execution_and_lifecycle_exclude_each_other():
+    """插件暂停与在途执行互斥：任一方活跃时另一方无法进入。"""
     from src.apps.plugin.models import Plugin
     from src.apps.workers.execution import Execution, ExecutionBusy, pause_plugin_workers
     Plugin.objects.create(name="demo", version="1", directory_name="demo", status="enabled")
@@ -96,6 +103,7 @@ def test_plugin_execution_and_lifecycle_exclude_each_other():
 
 
 def test_expired_unclaimed_delivery_cannot_renew_or_publish(monkeypatch):
+    """过期未确认的投递不得续租、发布结果、入队或进入死信。"""
     from src.apps.workers.dead_letter import DeadLetterQueue
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
     queue, name = "default", "test.lease"
@@ -115,6 +123,7 @@ def test_expired_unclaimed_delivery_cannot_renew_or_publish(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_running_sandbox_timeout_does_not_replay(monkeypatch):
+    """沙箱执行超时（未确认失败）保留在途执行记录且不重放任务。"""
     from src.apps.plugin.core.sandbox import PluginExecutionUnconfirmed
     from src.apps.workers.models import WorkerExecution
     from src.apps.workers.dead_letter import DeadLetterQueue
@@ -122,6 +131,7 @@ def test_running_sandbox_timeout_does_not_replay(monkeypatch):
     calls = []
 
     def handler(payload):
+        """任务处理函数：记录调用并抛出未确认的超时异常。"""
         calls.append(1)
         raise PluginExecutionUnconfirmed("demo", "timeout", "TimeoutError")
 
@@ -135,6 +145,7 @@ def test_running_sandbox_timeout_does_not_replay(monkeypatch):
 
 @pytest.mark.django_db
 def test_drain_check_refuses_queued_claimed_and_delayed(monkeypatch):
+    """队列清空检查在存在排队、已认领或延迟任务时必须拒绝。"""
     from django.core.management import call_command
     from django.core.management.base import CommandError
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
@@ -156,6 +167,7 @@ def test_drain_check_refuses_queued_claimed_and_delayed(monkeypatch):
 @pytest.mark.django_db
 @pytest.mark.parametrize("outcome", ["not-applied", "completed"])
 def test_resolution_requires_exact_owner_and_stopped_process(outcome):
+    """执行记录核对必须精确匹配任务与持有者，且确认原进程已停止。"""
     from django.core.management import call_command
     from django.core.management.base import CommandError
     from src.apps.workers.models import WorkerExecution
@@ -175,6 +187,7 @@ def test_resolution_requires_exact_owner_and_stopped_process(outcome):
 
 @pytest.mark.django_db(transaction=True)
 def test_result_publish_interruption_restores_completed_scope(monkeypatch):
+    """结果发布中途断连后，恢复执行不得重复副作用并补写降级回执。"""
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
     queue, name = "default", "test.completion"
     task_id = TaskQueue.enqueue(queue, name, {})
@@ -186,6 +199,7 @@ def test_result_publish_interruption_restores_completed_scope(monkeypatch):
     publish = TaskQueue.set_result
 
     def interrupt(key, result, **kwargs):
+        """模拟 set_result：成功状态写入时抛连接错误制造中断。"""
         if result["status"] == "ok":
             raise ConnectionError
         publish(key, result, **kwargs)
@@ -203,6 +217,7 @@ def test_result_publish_interruption_restores_completed_scope(monkeypatch):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("lose_receipt", [True, False])
 def test_same_task_with_live_completed_lock_restores_terminal_status(monkeypatch, lose_receipt):
+    """幂等锁存活时同一任务重复执行不重放，终态回执可恢复。"""
     import hashlib
     from src.apps.workers.keys import worker_result_key
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
@@ -225,6 +240,7 @@ def test_same_task_with_live_completed_lock_restores_terminal_status(monkeypatch
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("retry", [False, True])
 def test_disposition_consumes_original_claim_before_ack(monkeypatch, retry):
+    """失败处置在确认前先消耗原租约，再按可重试性入延迟队列或死信。"""
     from src.apps.workers.dead_letter import DeadLetterQueue
     from src.apps.workers.keys import worker_delayed_queue_key
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
@@ -233,6 +249,7 @@ def test_disposition_consumes_original_claim_before_ack(monkeypatch, retry):
     first = TaskQueue.claim(queue, timeout=1)
 
     def handler(payload):
+        """任务处理函数：按参数抛出可重试或不可重试的插件错误。"""
         raise PluginError("unavailable", retryable=retry, retry_after=30)
 
     with patch("src.apps.workers.retry.time.sleep"), patch.object(TaskQueue, "acknowledge"):
@@ -248,6 +265,7 @@ def test_disposition_consumes_original_claim_before_ack(monkeypatch, retry):
 
 @pytest.mark.django_db(transaction=True)
 def test_unconfirmed_failure_callback_retains_execution(monkeypatch):
+    """终态失败回调自身未确认时，在途执行记录必须保留。"""
     from src.apps.plugin.core.sandbox import PluginExecutionUnconfirmed
     from src.apps.workers.models import WorkerExecution
     from src.apps.workers.dead_letter import DeadLetterQueue
@@ -255,9 +273,11 @@ def test_unconfirmed_failure_callback_retains_execution(monkeypatch):
     name = "demo.callback"
 
     def handler(payload):
+        """任务处理函数：直接抛出普通插件错误。"""
         raise PluginError("failed")
 
     def callback(payload, failure):
+        """终态失败回调：抛出未确认超时模拟回调侧失败。"""
         raise PluginExecutionUnconfirmed("demo", "timeout")
 
     task_id = TaskQueue.enqueue("default", name, {})
@@ -270,12 +290,14 @@ def test_unconfirmed_failure_callback_retains_execution(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_unclassified_handler_failure_does_not_repeat_side_effect(monkeypatch):
+    """未分类的 handler 失败不重放已发生的副作用，仅标记延迟确认。"""
     from src.apps.workers.dead_letter import DeadLetterQueue
 
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
     effects = []
 
     def handler(payload):
+        """任务处理函数：先写入副作用再抛提交后异常。"""
         effects.append("applied")
         raise RuntimeError("notification failed after commit")
 
@@ -303,6 +325,7 @@ def test_unclassified_handler_failure_does_not_repeat_side_effect(monkeypatch):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("phase", ["handler", "callback", "teardown", "rate_limit"])
 def test_registered_plugin_worker_preserves_failure_class(monkeypatch, phase):
+    """注册型插件 Worker 在 handler/回调/清理/限流各阶段保留失败分类。"""
     from types import SimpleNamespace
     from src.apps.plugin.core.worker_port import PluginWorkerPortAdapter
     from src.apps.plugin.models import Plugin
@@ -321,6 +344,7 @@ def test_registered_plugin_worker_preserves_failure_class(monkeypatch, phase):
     effects, attempts = [], []
 
     def handler(payload):
+        """任务处理函数：按阶段模拟声明失败、限流或写入后异常。"""
         attempts.append(1)
         if phase == "callback":
             raise PluginError("declared failure")
@@ -332,6 +356,7 @@ def test_registered_plugin_worker_preserves_failure_class(monkeypatch, phase):
         return {"ok": True}
 
     def callback(payload, failure):
+        """终态失败回调：清理后抛异常模拟回调侧失败。"""
         effects.append("cleanup")
         raise RuntimeError("after cleanup")
 
@@ -340,6 +365,7 @@ def test_registered_plugin_worker_preserves_failure_class(monkeypatch, phase):
         close_connections = sandbox._close_worker_connections
 
         def finish_connections():
+            """替换连接收尾：handler 返回后抛连接错误模拟清理失败。"""
             close_connections()
             if effects:
                 raise ConnectionError("database cleanup failed after handler returned")
@@ -369,6 +395,7 @@ def test_registered_plugin_worker_preserves_failure_class(monkeypatch, phase):
 
 @pytest.mark.django_db(transaction=True)
 def test_pending_execution_protects_missing_handler_and_preexisting_replay(monkeypatch):
+    """在途执行保护缺失 handler 的任务与死信重放，防止重复副作用。"""
     from src.apps.workers.dead_letter import DeadLetterQueue
     from src.apps.workers.execution import Execution, ExecutionBusy
     from src.apps.workers.keys import worker_delayed_queue_key
@@ -411,6 +438,7 @@ def test_pending_execution_protects_missing_handler_and_preexisting_replay(monke
 
 @pytest.mark.django_db(transaction=True)
 def test_uncertain_coalesced_task_backs_off_without_new_work_or_log_storm(monkeypatch):
+    """不确定的合并任务按退避重排，不产生新工作与日志风暴。"""
     import json
     from src.apps.workers.execution import Execution
     from src.apps.workers.keys import worker_delayed_queue_key
@@ -447,6 +475,7 @@ def test_uncertain_coalesced_task_backs_off_without_new_work_or_log_storm(monkey
 
 @pytest.mark.parametrize("changed", ["lock", "lease", "newer_reservation", "none"])
 def test_success_settlement_all_or_nothing(monkeypatch, changed):
+    """成功结算要么全部落账要么全部不变（租约/锁/预留任一变化即拒绝）。"""
     from src.apps.workers.keys import worker_result_key
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
     queue, task_type = "default", "atomic-success"
@@ -468,6 +497,7 @@ def test_success_settlement_all_or_nothing(monkeypatch, changed):
     elif changed == "newer_reservation":
         red.set(reservation, "newer-token")
     def publish():
+        """以当前租约/锁/预留状态尝试结算成功结果。"""
         return TaskQueue.set_result(task_id, result, delivery=delivery, lock=lock, receipt_key=receipt, settle=True)
     if changed in ("lease", "lock"):
         with pytest.raises(WorkerQueueUnavailable):
@@ -485,6 +515,7 @@ def test_success_settlement_all_or_nothing(monkeypatch, changed):
 
 @pytest.mark.django_db(transaction=True)
 def test_receipt_session_closes_and_recovers_without_reconnecting_business():
+    """回执专用数据库会话关闭后可恢复，且业务连接不受影响。"""
     from django.db import DatabaseError, transaction
     from src.apps.workers.execution import Execution, receipt_alias, worker_database_session
 
@@ -524,6 +555,7 @@ def test_receipt_session_closes_and_recovers_without_reconnecting_business():
 
 @pytest.mark.django_db(transaction=True)
 def test_commit_response_lost_after_atomic_success_does_not_repeat(monkeypatch):
+    """原子成功后的确认回执丢失不导致任务重复执行。"""
     from src.apps.workers.task_queue import _SETTLE_SUCCESS
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
     queue, name = "default", "network-lost-after-ack"
@@ -533,6 +565,7 @@ def test_commit_response_lost_after_atomic_success_does_not_repeat(monkeypatch):
     writes = []
     runner = WorkerRunner(queue, {name: lambda _: writes.append(1)})
     def lose_reply(script, *args, **kwargs):
+        """模拟 Redis eval：成功结算脚本执行后丢失应答。"""
         result = normal(script, *args, **kwargs)
         if script == _SETTLE_SUCCESS:
             raise ConnectionError("settle reply unavailable")
@@ -548,6 +581,7 @@ def test_commit_response_lost_after_atomic_success_does_not_repeat(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_fork_guard_separates_idle_receipts_and_fences_open_transaction():
+    """fork 前关闭空闲回执连接，fork 后隔离打开中的事务连接。"""
     from os import getpid
     from django.db import transaction
     from src.apps.workers.execution import (

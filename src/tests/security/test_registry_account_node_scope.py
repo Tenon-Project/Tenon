@@ -49,6 +49,7 @@ class TestRegistryAccountNodeScope:
         self._orig_get_auth = registry_account_manager._get_registry_auth_config
 
         def _fake_auth(account):
+            """凭据解析替身：返回固定用户名/密码/地址。"""
             return {"username": account.username, "password": "secret", "serveraddress": account.registry_url}
 
         registry_account_manager._get_registry_auth_config = _fake_auth

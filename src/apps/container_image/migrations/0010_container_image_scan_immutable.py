@@ -1,9 +1,11 @@
 # Generated for issue #22 — Trivy 漏洞扫描 + 标签不可变
+"""迁移：容器镜像增加标签不可变标志与 Trivy 漏洞扫描结果字段。"""
 
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """补 immutable 与扫描状态/时间/各等级漏洞计数字段。"""
 
     dependencies = [
         ('container_image', '0009_container_image_build_context'),

@@ -1,3 +1,5 @@
+"""工作区恢复续连 ACL 测试：跨属主或过期私有会话不得被派发。"""
+
 from __future__ import annotations
 
 from uuid import uuid4
@@ -9,6 +11,7 @@ from src.tests.plugin_modules import load_plugin_module
 
 @pytest.mark.unit
 def test_recovery_resume_cannot_dispatch_cross_owner_or_stale_private_session(monkeypatch):
+    """恢复续连在底层返回过期/被替换数据时仍复验私有身份事实。"""
     module = load_plugin_module("training-workspace", "services/access", exec_package_init=True)
     project_id, workspace_id = str(uuid4()), str(uuid4())
     actor = module.ActorContext(user_id=10, username="fixture-admin", is_superuser=True)

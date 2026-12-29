@@ -1,3 +1,5 @@
+"""管理命令：worker_execution——列出未完成执行记录或核对后解除阻塞。"""
+
 from uuid import UUID
 
 from django.core.management.base import BaseCommand, CommandError
@@ -10,9 +12,12 @@ from src.util.logger import Log
 
 
 class Command(BaseCommand):
+    """列出未完成的执行记录，或在停止旧执行进程并核对业务结果后解除阻塞。"""
+
     help = "列出未完成的执行记录，或在停止旧执行进程并核对业务结果后解除阻塞"
 
     def add_arguments(self, parser):
+        """声明命令行参数：任务/持有者过滤、核对结果与队列清空检查。"""
         parser.add_argument("--task-id", type=UUID)
         parser.add_argument("--owner", type=UUID)
         parser.add_argument("--outcome", choices=("completed", "not-applied", "transition-ended"))
@@ -21,6 +26,7 @@ class Command(BaseCommand):
         parser.add_argument("--queue", action="append", default=[])
 
     def handle(self, *args, **options):
+        """执行主流程：队列清空检查 / 列出未完成记录 / 核对并落账。"""
         pending = WorkerExecution.objects.filter(completed_at=None)
         task_id, owner = options["task_id"], options["owner"]
         if options["check_drained"]:

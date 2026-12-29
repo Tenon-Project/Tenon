@@ -1,4 +1,4 @@
-"""Host stream guard: no live Redis, database or production runtime."""
+"""工作区绑定 SSE 流的宿主守卫测试：不依赖真实 Redis、数据库或生产运行时。"""
 from types import SimpleNamespace
 from uuid import uuid4
 import pytest
@@ -7,6 +7,7 @@ import pytest
 @pytest.mark.parametrize("pin_ticket", [False, True], ids=["legacy-ticket", "pinned-ticket"])
 @pytest.mark.parametrize("local_template", ["projects/{}/telemetry", "jobs/{}/all"])
 def test_workspace_bound_stream_rechecks_lease_and_actor_on_each_batch(monkeypatch, local_template, pin_ticket):
+    """工作区绑定流在每批数据前复查租约与调用者身份。"""
     from django.http import StreamingHttpResponse
     from django.test import RequestFactory
     import django_eventstream
@@ -40,6 +41,7 @@ def test_workspace_bound_stream_rechecks_lease_and_actor_on_each_batch(monkeypat
     monkeypatch.setattr(authority, "runtime_stream_lease_active",
                         lambda value, *, owner_plugin_id: value == binding and owner_plugin_id == "training-workspace" and state["lease"])
     def authorize(caller, target, api, **kwargs):
+        """授权替身：校验调用方/目标/执行者并记录调用。"""
         invocation = get_current_invocation()
         assert (caller, target, invocation.actor_user_id) == ("system", "training-core", 7)
         seen.append((invocation.actor_user_id, api, kwargs))
@@ -71,9 +73,11 @@ def test_workspace_bound_stream_rechecks_lease_and_actor_on_each_batch(monkeypat
 
 
 def test_workspace_binding_checks_exact_active_fence_and_expiry(monkeypatch):
+    """工作区绑定校验精确的活跃围栏与过期条件。"""
     from src.apps.core.runtime_control.models import RuntimeLease
     from src.apps.plugin.core.realtime_stream_authorization import runtime_stream_lease_active
     def workspace_stream_lease_active(binding):
+        """以 training-workspace 归属检查绑定租约是否活跃。"""
         return runtime_stream_lease_active(binding, owner_plugin_id="training-workspace")
     from uuid import UUID
     workspace, lease = str(uuid4()), str(uuid4())

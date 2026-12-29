@@ -98,7 +98,10 @@ def test_plugin_consumer_revokes_all_assertions_and_propagates_failure(monkeypat
     calls = []
 
     class Service:
+        """伪 SSO 服务：记录撤销调用并返回固定数量。"""
+
         def revoke_user_sessions(self, user_id, *, event_id, reason, occurred_at):
+            """记录撤销调用参数并返回 3。"""
             calls.append((user_id, event_id, reason, occurred_at))
             return 3
 
@@ -119,7 +122,10 @@ def test_plugin_consumer_revokes_all_assertions_and_propagates_failure(monkeypat
     ]
 
     class FailingService:
+        """伪 SSO 服务：模拟数据库不可用。"""
+
         def revoke_user_sessions(self, user_id, *, event_id, reason, occurred_at):
+            """抛出数据库不可用异常。"""
             raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(plugin, "_sso_service", lambda: FailingService())
@@ -134,7 +140,10 @@ def test_sso_service_user_revocation_is_idempotent_and_rejects_coercion():
     calls = []
 
     class Store:
+        """伪存储：记录撤销调用并按次数返回结果数。"""
+
         def apply_sso_revocation(self, *, user_id, event_id, reason, occurred_at):
+            """记录调用，首次返回 2，之后返回 0。"""
             calls.append((user_id, event_id, reason, occurred_at))
             return 2 if len(calls) == 1 else 0
 
@@ -206,7 +215,10 @@ def test_durable_host_dispatch_reaches_plugin_consumer_end_to_end(monkeypatch):
     revoked = []
 
     class Service:
+        """伪 SSO 服务：记录被撤销的用户。"""
+
         def revoke_user_sessions(self, user_id, *, event_id, reason, occurred_at):
+            """记录用户并返回 2。"""
             revoked.append(user_id)
             return 2
 
@@ -215,6 +227,7 @@ def test_durable_host_dispatch_reaches_plugin_consumer_end_to_end(monkeypatch):
     bus = EventBus()
 
     def handler(raw_event):
+        """事件处理器：归一化事件后转发给插件消费者。"""
         normalized = PluginEvent(
             name=raw_event.name,
             data=raw_event.data,

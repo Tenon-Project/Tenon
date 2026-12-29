@@ -52,6 +52,7 @@ def test_publish_builds_hashed_presigned_bundle(tmp_path: Path) -> None:
     uploaded: dict[str, object] = {}
 
     def upload_bytes(payload: bytes, object_key: str, content_type: str) -> bool:
+        """上传替身：记录字节、对象键与内容类型。"""
         uploaded.update(payload=payload, object_key=object_key, content_type=content_type)
         return True
 
@@ -198,6 +199,7 @@ def test_install_config_signing_key_read_failure_is_reported(
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY", raising=False)
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY_FILE", raising=False)
     def broken_config():
+        """配置读取替身：抛解密失败异常。"""
         raise ValueError("配置无法解密")
 
     monkeypatch.setattr("src.apps.install.api.config_manager.read_config", broken_config)

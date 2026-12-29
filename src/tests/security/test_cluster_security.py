@@ -393,6 +393,7 @@ class DispatcherPendingOrderTest(SimpleTestCase):
         selection = SimpleNamespace(nodes=(node,))
 
         async def run_case():
+            """构造分发器并执行单节点命令。"""
             cmd = CommandDispatcher(task, selection)
             return await cmd._execute_single_inner(node)
 
@@ -441,6 +442,7 @@ class DispatcherPendingOrderTest(SimpleTestCase):
         selection = SimpleNamespace(nodes=(node,))
 
         async def run_case():
+            """构造分发器并执行单节点命令。"""
             dispatcher = CommandDispatcher(task, selection)
             return await dispatcher._execute_single_inner(node)
 

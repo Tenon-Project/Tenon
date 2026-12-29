@@ -100,9 +100,11 @@ class TestReadWithFallbackPrimitive(SimpleTestCase):
         """读取成功时返回 TDengine 数据、不再读降级表。"""
 
         async def ok_read():
+            """成功读路径：返回 TDengine 行。"""
             return [{'ts': 1, 'cpu_usage': 50}]
 
         def fail_fallback():
+            """降级路径哨兵：成功读时绝不应被调用。"""
             raise AssertionError('不应读降级表')
 
         rows = _run(_read_with_fallback(ok_read, fail_fallback, reason='x'))
@@ -113,6 +115,7 @@ class TestReadWithFallbackPrimitive(SimpleTestCase):
         _clear_degraded_key()
 
         async def bad_read():
+            """坏读路径：模拟连接被重置。"""
             raise TDengineConnectionError('Connection reset by peer')
 
         rows = _run(_read_with_fallback(bad_read, lambda: [{'ts': 2}], reason='测试查询失败'))
@@ -125,6 +128,7 @@ class TestReadWithFallbackPrimitive(SimpleTestCase):
         """参数校验错误必须上抛，不能被降级掩盖成空数据。"""
 
         async def bad_read():
+            """坏读路径：模拟参数校验错误。"""
             raise ValueError('无效的 node_uuid 格式')
 
         with pytest.raises(ValueError):
@@ -134,9 +138,11 @@ class TestReadWithFallbackPrimitive(SimpleTestCase):
         """两条路径都失败时返回空列表，不向上抛（读失败不该中断渲染）。"""
 
         async def bad_read():
+            """坏读路径：模拟连接中断。"""
             raise TDengineConnectionError('down')
 
         def bad_fallback():
+            """坏降级路径：模拟主库锁住。"""
             raise RuntimeError('db locked')
 
         assert _run(_read_with_fallback(bad_read, bad_fallback, reason='x')) == []
@@ -150,9 +156,11 @@ class TestWriteSingleWithFallbackPrimitive(SimpleTestCase):
         """成功写入时不写降级表。"""
 
         async def ok_write():
+            """成功写路径：返回 True。"""
             return True
 
         def fail_fallback():
+            """降级路径哨兵：成功写时绝不应被调用。"""
             raise AssertionError('不应写降级表')
 
         assert _run(_write_single_with_fallback(ok_write, fail_fallback, reason='x')) is True
@@ -163,9 +171,11 @@ class TestWriteSingleWithFallbackPrimitive(SimpleTestCase):
         called = {'hit': False}
 
         async def bad_write():
+            """坏写路径：模拟连接中断。"""
             raise TDengineConnectionError('down')
 
         def fb():
+            """降级补写哨兵：记录是否被调用。"""
             called['hit'] = True
 
         assert _run(_write_single_with_fallback(bad_write, fb, reason='x')) is True
@@ -185,9 +195,11 @@ class TestWriteSingleWithFallbackPrimitive(SimpleTestCase):
         called = {'hit': False}
 
         async def timeout_write():
+            """超时写路径：模拟总超时。"""
             raise TimeoutError('total timeout')
 
         def fb():
+            """降级补写哨兵：记录是否被调用。"""
             called['hit'] = True
 
         try:
@@ -210,9 +222,11 @@ class TestWriteSingleWithFallbackPrimitive(SimpleTestCase):
         called = {'hit': False}
 
         async def ddl_boom():
+            """DDL 失败路径：模拟权限拒绝。"""
             raise TDengineSchemaError('Permission denied')
 
         def fb():
+            """降级补写哨兵：记录是否被调用。"""
             called['hit'] = True
 
         try:
@@ -234,9 +248,11 @@ class TestWriteSingleWithFallbackPrimitive(SimpleTestCase):
         called = {'hit': False}
 
         async def soft_false():
+            """软失败路径：返回 False（未进 TDengine）。"""
             return False
 
         def fb():
+            """降级补写哨兵：记录是否被调用。"""
             called['hit'] = True
 
         assert _run(_write_single_with_fallback(soft_false, fb, reason='x')) is True
@@ -444,6 +460,7 @@ class TestReadMethodsSelfHealOnConnectionError(TransactionTestCase):
         _clear_degraded_key()
 
         async def _ddl_boom(*args, **kwargs):
+            """DDL 失败路径：模拟连接拒绝。"""
             raise ConnErr('Connection refused')
 
         with patch('src.apps.tdengine.query.ensure_node_subtables', side_effect=_ddl_boom), \
@@ -538,6 +555,7 @@ class TestMultiNodeQueryFacade(TransactionTestCase):
         captured = {}
 
         async def fake_aquery(sql):
+            """伪查询：捕获 SQL 并返回空行。"""
             captured['sql'] = sql
             return []
 
@@ -672,6 +690,7 @@ class TestClientTimeoutClassification(SimpleTestCase):
         client = self._client()
 
         async def _boom(sql, db=None):
+            """执行哨兵：抛超时。"""
             raise TimeoutError('total timeout')
 
         with patch.object(client, '_raw_aexecute', _boom):
@@ -685,6 +704,7 @@ class TestClientTimeoutClassification(SimpleTestCase):
         client = self._client()
 
         async def _boom(sql, db=None):
+            """执行哨兵：抛连接错误。"""
             raise TDengineConnectionError('Connection refused')
 
         with patch.object(client, '_raw_aexecute', _boom):
@@ -700,6 +720,7 @@ class TestClientTimeoutClassification(SimpleTestCase):
         client = self._client()
 
         async def _sql_err(sql, db=None):
+            """执行哨兵：抛 SQL 错误。"""
             raise TDengineQueryError('TDengine SQL error: syntax error')
 
         with patch.object(client, '_raw_aexecute', _sql_err):
@@ -742,10 +763,12 @@ class TestClientTimeoutClassification(SimpleTestCase):
         calls = {'n': 0}
 
         async def _fail_stables(*, client):
+            """建超表失败哨兵：计数并抛连接错误。"""
             calls['n'] += 1
             raise TDengineConnectionError('down')
 
         async def _ok_db():
+            """建库成功哨兵：空实现。"""
             return None
 
         with patch.object(client, 'ensure_database', _ok_db), \
@@ -776,16 +799,20 @@ class TestClientTimeoutClassification(SimpleTestCase):
         seen = {'ensure_stables_calls': 0}
 
         async def _ok_db():
+            """建库成功哨兵：空实现。"""
             return None
 
         async def _slow_stables(*, client):
+            """慢建超表哨兵：计数、延时并模拟重入初始化。"""
             seen['ensure_stables_calls'] += 1
             await asyncio.sleep(0.02)
             # 模拟 ensure_stables 内部走 aexecute → ensure_initialized 的重入
             await client.ensure_initialized()
 
         async def _gather():
+            """并发聚合：同时发起 6 个初始化。"""
             async def one():
+                """单个初始化任务：限时等待完成。"""
                 await asyncio.wait_for(client.ensure_initialized(), timeout=5)
             await asyncio.gather(*[one() for _ in range(6)])
 
@@ -804,11 +831,13 @@ class TestClientTimeoutClassification(SimpleTestCase):
         executions = []
 
         async def prepare():
+            """首个初始化：记录建库、置起始信号并等待放行。"""
             executions.append('database')
             started.set()
             assert await asyncio.to_thread(ready.wait, 5)
 
         async def join():
+            """后到初始化：放行首个初始化后加入等待。"""
             ready.set()
             await asyncio.wait_for(client.ensure_initialized(), timeout=5)
 

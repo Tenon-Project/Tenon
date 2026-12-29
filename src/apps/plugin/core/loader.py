@@ -1,3 +1,5 @@
+"""插件加载器：清单解析校验、沙箱检查、模块导入与生命周期注册/注销。"""
+
 import copy
 import os
 import sys
@@ -85,8 +87,10 @@ _PLUGIN_MODULE_LOCK = threading.RLock()
 
 
 def _serialize_plugin_modules(method):
+    """装饰器：把插件模块的导入/加载操作串行化到全局模块锁内。"""
     @wraps(method)
     def synchronized(*args, **kwargs):
+        """持锁执行被装饰的插件模块操作。"""
         with _PLUGIN_MODULE_LOCK:
             return method(*args, **kwargs)
     return synchronized
@@ -111,6 +115,7 @@ def _publish_plugin_lifecycle_event(event_name: str, plugin_id: str, version: st
 
 
 def manifest_disables_sandbox(manifest: Dict) -> bool:
+    """判断清单是否声明禁用沙箱（显式开关或 trusted_builtin 运行配置）。"""
     runtime = manifest.get('runtime') or {}
     return bool(manifest.get('disable_sandbox', False) or runtime.get('profile') == 'trusted_builtin')
 
@@ -175,6 +180,7 @@ TELEMETRY_SUPER_TABLES = {
 
 
 def validate_plugin_id(plugin_id: str, field_name: str = '插件ID') -> str:
+    """校验插件 ID：非空、字符集合法且不与系统路由保留词冲突。"""
     plugin_id = str(plugin_id or '').strip()
     if not plugin_id:
         raise ValueError(f"{field_name}不能为空")
@@ -186,6 +192,7 @@ def validate_plugin_id(plugin_id: str, field_name: str = '插件ID') -> str:
 
 
 def normalize_plugin_dependency_definition(definition: Any, plugin_id: str = '') -> Dict[str, Any]:
+    """把单条依赖声明（字符串或字典）规范化为 {id, version, optional} 结构。"""
     if isinstance(definition, str):
         dep_id = validate_plugin_id(definition, '依赖插件ID')
         version = ''
@@ -211,6 +218,7 @@ def normalize_plugin_dependency_definition(definition: Any, plugin_id: str = '')
 
 
 def normalize_plugin_dependencies(plugin_id: str, dependencies: Any) -> List[Dict[str, Any]]:
+    """规范化插件依赖列表（必须是列表，逐条归一化并拒绝自依赖）。"""
     if dependencies in (None, ''):
         return []
     if not isinstance(dependencies, list):
@@ -222,6 +230,7 @@ def normalize_plugin_dependencies(plugin_id: str, dependencies: Any) -> List[Dic
 
 
 def normalize_plugin_callable_name(name: str, field_name: str = 'name') -> str:
+    """校验并规范化插件可调用名（handler/task/stream 等标识）。"""
     name = str(name or '').strip()
     if not name:
         raise ValueError(f"插件调用定义 {field_name} 不能为空")
@@ -231,6 +240,7 @@ def normalize_plugin_callable_name(name: str, field_name: str = 'name') -> str:
 
 
 def _localized_text_has_value(value: Any) -> bool:
+    """判断本地化文本（字符串/字典/其他）是否含有效内容。"""
     if isinstance(value, str):
         return bool(value.strip())
     if isinstance(value, dict):
@@ -239,6 +249,7 @@ def _localized_text_has_value(value: Any) -> bool:
 
 
 def normalize_plugin_agreements(agreements: Any) -> List[Dict[str, Any]]:
+    """规范化插件协议声明：ID 唯一、标题与正文必填，输出冻结结构。"""
     if agreements in (None, ''):
         return []
     if not isinstance(agreements, list):
@@ -275,7 +286,10 @@ def normalize_plugin_agreements(agreements: Any) -> List[Dict[str, Any]]:
 
 
 class PluginModuleLoadError(Exception):
+    """插件模块加载失败异常：携带插件、模块与错误类型上下文。"""
+
     def __init__(self, plugin_id: str, module_name: str, message: str, error_type: str = ''):
+        """记录加载失败的插件、模块、消息与错误类型。"""
         self.plugin_id = plugin_id
         self.module_name = module_name
         self.message = message
@@ -283,6 +297,7 @@ class PluginModuleLoadError(Exception):
         super().__init__(f"插件 {plugin_id} 模块 {module_name} 加载失败: {message}")
 
     def to_dict(self):
+        """返回加载失败的序列化字典表示。"""
         return {
             'plugin_id': self.plugin_id,
             'module': self.module_name,
@@ -292,10 +307,13 @@ class PluginModuleLoadError(Exception):
 
 
 class PluginLoader:
+    """插件加载器单例：管理发现缓存、清单缓存与插件加载/卸载状态。"""
+
     _instance = None
     _instance_lock = threading.Lock()
 
     def __new__(cls):
+        """双重检查锁定创建单例并初始化内部缓存结构。"""
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
@@ -308,9 +326,11 @@ class PluginLoader:
 
     @classmethod
     def reset(cls):
+        """重置单例（主要用于测试隔离）。"""
         cls._instance = None
 
     def _path_signature(self, path: str):
+        """计算路径的 (mtime_ns, size) 签名，路径不存在时返回 None。"""
         try:
             st = os.stat(path)
         except OSError:
@@ -338,12 +358,14 @@ class PluginLoader:
         return root_sig, tuple(sorted(child_sigs))
 
     def _put_bounded_cache(self, cache: OrderedDict, key: str, value: Dict, max_entries: int):
+        """写入 LRU 有界缓存并淘汰超额条目。"""
         cache[key] = value
         cache.move_to_end(key)
         while len(cache) > max_entries:
             cache.popitem(last=False)
 
     def invalidate_caches(self, path: str = None):
+        """失效发现与清单缓存：无路径清全部，有路径按条目失效。"""
         with self._cache_lock:
             if path is None:
                 self._discovery_cache.clear()
@@ -405,6 +427,7 @@ class PluginLoader:
         return [os.path.basename(path) for path in self.discover_plugin_dirs(plugins_dir)]
 
     def load_manifest(self, plugin_dir: str) -> Dict:
+        """读取并校验插件清单，带 mtime 签名的有界缓存。"""
         manifest_path = os.path.join(plugin_dir, MANIFEST_FILENAME)
         if not os.path.isfile(manifest_path):
             raise ValueError(f"插件清单文件不存在: {manifest_path}")
@@ -438,6 +461,7 @@ class PluginLoader:
         return manifest
 
     def _validate_manifest(self, manifest: Dict):
+        """全量校验清单声明：权限、事件、节点动作、前端、路由、调度与网络出口等。"""
         plugin_id = validate_plugin_id(manifest['id'])
         api_v2 = manifest.get('api_version') == 2
 
@@ -1010,6 +1034,7 @@ class PluginLoader:
         return False
 
     def _validate_websocket_routes(self, manifest: Dict, permissions: List[str], plugin_id: str):
+        """校验并规范化 WebSocket 路由声明（path/consumer/权限/资源作用域）。"""
         websocket_routes = manifest.get('websocket_routes')
         if websocket_routes is None:
             return
@@ -1100,6 +1125,7 @@ class PluginLoader:
         manifest['websocket_routes'] = normalized
 
     def _manifest_has_permission(self, permissions: List[str], permission: str) -> bool:
+        """判断权限集合是否覆盖目标权限（支持 * 与 .* 通配）。"""
         if '*' in permissions or permission in permissions:
             return True
         return any(item.endswith('.*') and permission.startswith(item[:-1]) for item in permissions)
@@ -1113,6 +1139,7 @@ class PluginLoader:
         approved_capability_ids: Optional[List[str]] = None,
         apply_retirement: bool = False,
     ) -> BasePlugin:
+        """加载插件：清单校验、沙箱检查、数据迁移、模块导入与注册，失败时整体回滚。"""
         started = time.perf_counter()
         manifest = self.load_manifest(plugin_dir)
         plugin_id = manifest['id']
@@ -1318,11 +1345,13 @@ class PluginLoader:
 
     def _find_plugin_class(self, plugin_id: str, backend_dir: str, manifest: Dict,
                            sandbox_disabled: bool = False, permissions: Optional[List[str]] = None) -> Optional[type]:
+        """在模块锁保护下查找插件 backend 中的插件类。"""
         with _PLUGIN_MODULE_LOCK, _ModuleLockManager(f'plugins.{plugin_id}.backend'):
             return self._find_plugin_class_locked(plugin_id, backend_dir, manifest, sandbox_disabled, permissions)
 
     @staticmethod
     def _ensure_plugin_namespace(plugin_id: str, backend_dir: str):
+        """确保 plugins.<id> 命名空间包存在并把搜索路径指向 backend 父目录。"""
         root = sys.modules.get('plugins')
         if root is None:
             root = importlib.util.module_from_spec(ModuleSpec('plugins', loader=None, is_package=True))
@@ -1340,7 +1369,10 @@ class PluginLoader:
             # The temporary finder answers only the exact, host-resolved name;
             # no broader root search path or reflective parent writes are needed.
             class ExactNamespaceFinder:
+                """只应答宿主解析出的确切模块名的临时命名空间查找器。"""
+
                 def find_spec(self, fullname, path=None, target=None):
+                    """仅当请求名精确匹配插件命名空间时返回其 ModuleSpec。"""
                     return spec if fullname == name else None
 
             finder = ExactNamespaceFinder()
@@ -1356,6 +1388,7 @@ class PluginLoader:
 
     def _find_plugin_class_locked(self, plugin_id: str, backend_dir: str, manifest: Dict,
                                   sandbox_disabled: bool = False, permissions: Optional[List[str]] = None) -> Optional[type]:
+        """持锁执行：清旧模块缓存、经沙箱导入 backend/__init__ 并解析插件类。"""
         if not os.path.isdir(backend_dir):
             return None
 
@@ -1448,6 +1481,7 @@ class PluginLoader:
         manifest: Dict,
         plugin_dir: str = '',
     ) -> Optional[type]:
+        """模块带 plugin 属性时构建 SDK 插件类，否则返回 None。"""
         try:
             module.plugin
         except AttributeError:
@@ -1455,6 +1489,7 @@ class PluginLoader:
         return build_sdk_plugin_class(plugin_id, module, manifest, plugin_dir=plugin_dir)
 
     def _register_from_manifest(self, plugin: BasePlugin, manifest: Dict, register_callables: bool = True):
+        """按清单注册事件、节点动作、前端组件、API/WS 路由、调度任务与集群动作。"""
         registry = plugin.context.registry
 
         ensure_manifest_definitions_registered(plugin.plugin_id, manifest)
@@ -1674,6 +1709,7 @@ class PluginLoader:
                     Log.error(f"[PluginLoader] 注册集群动作提供者失败: {provider_class_path}: {e}")
 
     def _register_agent_tool_modules(self, plugin: BasePlugin, manifest: Dict) -> None:
+        """校验并注册清单声明的单个 Agent 工具模块。"""
         declarations = manifest.get("agent_tools")
         if declarations is None:
             return
@@ -1711,6 +1747,7 @@ class PluginLoader:
         plugin._bound_sdk_context().agent_tools.register(module)
 
     def _register_manifest_callables(self, plugin: BasePlugin, manifest: Dict):
+        """注册清单声明的 plugin_apis 与 plugin_hooks 处理函数。"""
         for api_def in manifest.get('plugin_apis', []):
             api_name = normalize_plugin_callable_name(api_def.get('name'), 'name')
             handler = self._resolve_handler(plugin, api_def.get('handler', ''))
@@ -1734,6 +1771,7 @@ class PluginLoader:
                 )
 
     def _resolve_handler(self, plugin: BasePlugin, handler_name):
+        """解析 handler：callable 直接绑定，字符串走插件显式注册表。"""
         if callable(handler_name) and not isinstance(handler_name, str):
             if isinstance(plugin, (SdkPluginAdapter, PluginServiceAdapter)):
                 return plugin.bind_external_handler(handler_name)
@@ -1769,7 +1807,9 @@ class PluginLoader:
         return None
 
     def _bind_plugin_handler(self, plugin: BasePlugin, handler):
+        """包装插件 handler：调用期间绑定插件身份与正确的 SDK 上下文。"""
         def target_context():
+            """推导 handler 执行时应绑定的上下文（同插件当前上下文优先）。"""
             try:
                 current_context = get_context()
             except RuntimeError:
@@ -1800,6 +1840,7 @@ class PluginLoader:
         if inspect.iscoroutinefunction(handler):
             @wraps(handler)
             async def async_handler(*args, **kwargs):
+                """异步 handler 包装：在插件上下文绑定内等待原协程。"""
                 with bind_plugin(plugin):
                     with bind_context(target_context()):
                         return await handler(*args, **kwargs)
@@ -1808,6 +1849,7 @@ class PluginLoader:
 
         @wraps(handler)
         def sync_handler(*args, **kwargs):
+            """同步 handler 包装：在插件上下文绑定内执行原函数。"""
             with bind_plugin(plugin):
                 with bind_context(target_context()):
                     return handler(*args, **kwargs)
@@ -1815,6 +1857,7 @@ class PluginLoader:
         return sync_handler
 
     def _setup_plugin_venv(self, plugin_id: str, plugin_dir: str):
+        """创建（如缺失）并安装插件隔离 venv 依赖，成功后加入模块搜索路径。"""
         with plugin_venv_manager.dependency_lock(plugin_dir):
             has_venv = plugin_venv_manager.has_venv(plugin_dir)
             if not has_venv:
@@ -1834,6 +1877,7 @@ class PluginLoader:
 
     @_serialize_plugin_modules
     def unload_plugin(self, plugin_id: str, sandbox_disabled: bool = False):
+        """卸载插件：执行 on_unload、注销全部宿主托管资源并清理模块缓存。"""
         info = self._loaded_plugins.get(plugin_id)
         if not info:
             return
@@ -1904,7 +1948,7 @@ class PluginLoader:
 
     @staticmethod
     def _unregister_owned_runtime_resources(plugin_id: str) -> None:
-        """Host-owned finalizer for resources that must not survive unload."""
+        """宿主侧最终清理：注销 Worker handler、调度任务与 SCM 提供方。"""
         from src.apps.plugin.core.port_adapters import SchedulerPortAdapter
         from src.apps.plugin.ports.scm import default_scm_provider_registry
         from src.apps.workers.task_queue import unregister_handlers_by_owner
@@ -1960,6 +2004,7 @@ class PluginLoader:
 
     @_serialize_plugin_modules
     def reload_plugin(self, plugin_id: str) -> BasePlugin:
+        """重载插件：先卸载再按原目录重新加载。"""
         info = self._loaded_plugins.get(plugin_id)
         if not info:
             raise ValueError(f"插件 {plugin_id} 未加载")
@@ -1969,7 +2014,9 @@ class PluginLoader:
         return self.load_plugin(plugin_dir)
 
     def get_loaded_plugin(self, plugin_id: str) -> Optional[Dict]:
+        """返回指定插件的加载状态记录，未加载时返回 None。"""
         return self._loaded_plugins.get(plugin_id)
 
     def get_all_loaded_plugins(self) -> Dict[str, Dict]:
+        """返回全部已加载插件记录的浅拷贝。"""
         return dict(self._loaded_plugins)

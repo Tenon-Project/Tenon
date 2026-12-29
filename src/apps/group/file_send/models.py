@@ -1,3 +1,5 @@
+"""集群文件分发领域的模型：分发任务（V1/V2）、文件清单与节点进度。"""
+
 import uuid
 import hashlib
 from django.db import models

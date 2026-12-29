@@ -1,8 +1,7 @@
-"""Object-oriented SDK facade for complex plugins.
+"""面向复杂插件的面向对象 SDK 门面。
 
-`PluginService` is still part of the single public SDK. It exists for larger
-plugins that need state and helper methods, while `Plugin` remains the small
-function-registration API.
+``PluginService`` 仍属于对外 SDK 的公开部分：它服务于需要自身状态与
+辅助方法的大型插件，而 ``Plugin`` 保持小型函数注册式 API 的形态。
 """
 
 from __future__ import annotations
@@ -51,6 +50,7 @@ class SecretDelegationAcceptance:
     claim_generation: int = field(default=0, repr=False)
 
     def __post_init__(self) -> None:
+        """校验委托接受结果的必填身份字段与认领信息，并把 metadata 冻结为只读映射。"""
         if not self.plugin_id or not self.namespace or not self.key or not self.secret_ref:
             raise ValueError("Secret 委托接受结果缺少身份字段")
         if self.key_version < 0:
@@ -68,6 +68,7 @@ class SecretDelegationAcceptance:
 
 
 def _is_api_v2_context(context: object) -> bool:
+    """判断上下文对象是否声明为 API v2（属性缺失或非对象时按否处理）。"""
     if context is None:
         return False
     try:
@@ -77,10 +78,12 @@ def _is_api_v2_context(context: object) -> bool:
 
 
 def _normalize_event_name(event_name: str) -> str:
+    """转发 SDK 的事件名规范化函数。"""
     return normalize_event_name(event_name)
 
 
 def _network_accepts_egress(network) -> bool:
+    """探测网络端口是否接受命名出口（egress）作为第一个位置参数。"""
     try:
         signature = inspect.signature(network.get)
     except (TypeError, ValueError, AttributeError):
@@ -175,6 +178,8 @@ def _normalize_scheduler_schedule(schedule):
 
 
 class PluginService:
+    """插件服务基类：聚合事件订阅、宿主能力转发与生命周期清理的统一门面。"""
+
     plugin_id: str = ""
     plugin_name: str = ""
     version: str = "1.0.0"
@@ -183,6 +188,7 @@ class PluginService:
     event_handlers: Mapping[str, Callable] = {}
 
     def __init__(self, plugin_id: str = ""):
+        """初始化服务实例：绑定插件标识、SDK 定义、上下文覆盖与清理栈。"""
         self.plugin_id = str(plugin_id or self.plugin_id).strip()
         self._sdk_definition = Plugin(self.plugin_id) if self.plugin_id else None
         self._context_override = None
@@ -190,36 +196,43 @@ class PluginService:
         self._runtime_event_names: set[str] = set()
 
     def __enter__(self):
+        """进入同步上下文管理器，确保内部状态就绪。"""
         self._ensure_internal_state()
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        """退出同步上下文时执行资源清理，不吞异常。"""
         self.cleanup()
         return False
 
     async def __aenter__(self):
+        """进入异步上下文管理器，确保内部状态就绪。"""
         self._ensure_internal_state()
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
+        """退出异步上下文时执行资源清理，不吞异常。"""
         await self.acleanup()
         return False
 
     def _ensure_internal_state(self):
+        """内部状态就绪钩子（当前实现为空操作）。"""
         return None
 
     @property
     def ctx(self):
+        """返回当前上下文：优先测试注入的覆盖上下文，否则取宿主运行时上下文。"""
         if self._context_override is not None:
             return self._context_override
         return get_context()
 
     @property
     def context(self):
+        """``ctx`` 的别名属性。"""
         return self.ctx
 
     def set_context(self, context) -> None:
-        """Bind a context for direct unit tests outside the host adapter."""
+        """绑定上下文，供宿主适配器之外的直接单元测试使用。"""
         from src.plugin_sdk.context import PluginContext
 
         if not isinstance(context, PluginContext):
@@ -227,11 +240,12 @@ class PluginService:
         self._context_override = context
 
     def load_request(self, request):
-        """Normalize a Django/DRF-like request into a reusable wrapper."""
+        """把 Django/DRF 风格请求规范化为可复用的包装对象。"""
         from src.plugin_sdk.request import load_request as _load_request
         return _load_request(request)
 
     def _runtime_plugin_id(self) -> str:
+        """解析运行时插件标识：实例字段优先，其次上下文，最后宿主运行时。"""
         plugin_id = str(self.plugin_id or "").strip()
         if plugin_id:
             return plugin_id
@@ -243,6 +257,7 @@ class PluginService:
             return ""
 
     def _has_permission(self, permission: str) -> bool:
+        """检查当前上下文是否具备指定权限；无上下文或异常时默认拒绝。"""
         context = self._context_override
         if context is None:
             try:
@@ -260,6 +275,7 @@ class PluginService:
             return False
 
     def _require_permission(self, permission: str) -> None:
+        """要求指定权限，缺失时抛 PermissionError。"""
         if not self._has_permission(permission):
             raise PermissionError(f"缺少权限: {permission}")
 
@@ -284,10 +300,12 @@ class PluginService:
             raise PermissionError(f"缺少显式权限: {permission}")
 
     def _call_host_capability(self, operation: str, *args):
+        """经上下文转发调用宿主声明式能力。"""
         return self.ctx.call_capability(operation, *args)
 
     @staticmethod
     def _plugin_stream_full_id(plugin_id: str, stream_id_local: str) -> str:
+        """拼装插件流的完整标识并拒绝空值与路径穿越。"""
         plugin_id = str(plugin_id or "").strip()
         local = str(stream_id_local or "").strip().lstrip("/")
         if not plugin_id:
@@ -299,16 +317,20 @@ class PluginService:
         return f"plugin/{plugin_id}/{local}"
 
     def _get_object_storage_port(self):
+        """返回上下文中的对象存储端口。"""
         return self.ctx.object_storage
 
     def _get_event_facade(self):
+        """返回事件门面及其模式标记（当前固定为 modern）。"""
         return "modern", self.ctx.events
 
     def _get_realtime_port(self):
+        """返回实时流端口适配器。"""
         from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
         return RealtimeStreamPortAdapter()
 
     def _get_scheduler_port(self):
+        """返回调度器端口适配器。"""
         from src.apps.plugin.core.port_adapters import default_scheduler_port_adapter
         return default_scheduler_port_adapter()
 
@@ -323,10 +345,12 @@ class PluginService:
         return default_node_service_port_adapter()
 
     def _get_telemetry_port(self):
+        """返回遥测端口适配器。"""
         from src.apps.plugin.core.port_adapters import default_telemetry_port_adapter
         return default_telemetry_port_adapter()
 
     def _definition(self) -> Plugin:
+        """返回或惰性创建本服务的 SDK Plugin 定义对象。"""
         self._ensure_internal_state()
         definition = self._sdk_definition
         if definition is None:
@@ -337,10 +361,12 @@ class PluginService:
         return definition
 
     def _wrap_lifecycle_handler(self, phase: str, handler):
+        """包装卸载/禁用阶段的生命周期回调，确保其结束时执行清理。"""
         if phase not in {"unload", "disable"}:
             return handler
 
         def wrapped(*args, **kwargs):
+            """执行原回调并在 finally 中触发清理。"""
             try:
                 return handler(*args, **kwargs)
             finally:
@@ -349,25 +375,30 @@ class PluginService:
         return wrapped
 
     def _normalize_event(self, event: Any, *, default_name: str = "") -> PluginEvent:
+        """把任意事件形态规范化为 PluginEvent。"""
         return PluginEvent.from_any(event, default_name=default_name)
 
     def _call_with_optional_ctx(self, handler, *args, **kwargs):
+        """按签名决定是否向 handler 注入当前上下文后调用。"""
         signature = inspect.signature(handler)
         if "ctx" in signature.parameters:
             return handler(self.ctx, *args, **kwargs)
         return handler(*args, **kwargs)
 
     def _call_event_handler(self, handler, event: Any, *args, default_name: str = "", **kwargs):
+        """规范化事件后按需注入上下文调用事件处理器。"""
         normalized = self._normalize_event(event, default_name=default_name)
         return self._call_with_optional_ctx(handler, normalized, *args, **kwargs)
 
     def _wrap_event_handler(self, handler, *, default_name: str = ""):
+        """把同步/异步处理器统一包装为异步事件回调。"""
         if handler is None:
             return None
         if not callable(handler):
             raise TypeError("event handler must be callable")
 
         async def async_handler(event, *args, **kwargs):
+            """统一事件入口：协程直接调用，同步函数丢线程池执行。"""
             if inspect.iscoroutinefunction(handler):
                 result = self._call_event_handler(handler, event, *args, default_name=default_name, **kwargs)
             else:
@@ -386,11 +417,13 @@ class PluginService:
         return async_handler
 
     def _coerce_event_subscription(self, event_name: str, result):
+        """把订阅返回值统一为 EventSubscription，并挂接收尾清理与运行名跟踪。"""
         if isinstance(result, EventSubscription):
             subscription = result
             original_close_callback = subscription._close_callback
 
             def _close_callback():
+                """关闭订阅并从运行时事件名集合中移除该事件。"""
                 try:
                     return original_close_callback()
                 finally:
@@ -408,6 +441,7 @@ class PluginService:
         return subscription
 
     def _is_default_lifecycle_handler(self, phase: str) -> bool:
+        """判断某生命周期阶段是否仍使用基类默认实现（未被业务覆写）。"""
         handlers = {
             "load": (type(self).on_load, PluginService.on_load),
             "unload": (type(self).on_unload, PluginService.on_unload),
@@ -418,9 +452,11 @@ class PluginService:
         return current is default
 
     def register_event(self, event_name: str):
+        """声明事件注册装饰器（``event`` 的别名）。"""
         return self.event(event_name)
 
     def event_subscriptions(self):
+        """返回声明与运行时订阅事件名的合并有序集合。"""
         self._ensure_internal_state()
         declared = set()
         try:
@@ -430,9 +466,11 @@ class PluginService:
         return tuple(sorted(declared | set(self._runtime_event_names)))
 
     def resolve_handler(self, handler_name: str):
+        """按名称查找已注册的事件处理器。"""
         return self.event_handlers.get(str(handler_name or "").strip())
 
     def sdk_definition(self) -> Plugin:
+        """把事件处理器与生命周期方法投影到 SDK Plugin 定义并返回。"""
         definition = self._definition()
         for event_name, handler in self.event_handlers.items():
             if definition.get_event_handler(event_name) is not None:
@@ -452,31 +490,42 @@ class PluginService:
                 definition.lifecycle(phase)(method)
         return definition
 
-    def on_load(self): ...
+    def on_load(self):
+        """插件加载完成钩子（默认无操作）。"""
+        ...
     def on_unload(self):
+        """插件卸载钩子：默认触发资源清理。"""
         self.cleanup()
-    def on_enable(self): ...
+    def on_enable(self):
+        """插件启用钩子（默认无操作）。"""
+        ...
     def on_disable(self):
+        """插件禁用钩子：默认触发资源清理。"""
         self.cleanup()
 
     def _auto_subscribe_hooks(self):
+        """自动订阅钩子（PluginService 显式声明事件，无需自动接线）。"""
         # Host loader calls this hook on legacy BasePlugin-style plugins too.
         # PluginService plugins register their manifest events explicitly, so
         # there is nothing to auto-wire here.
         return None
 
     async def _default_event_handler(self, event):
+        """默认事件处理器占位（不处理任何事件）。"""
         return None
 
     # Common host capabilities. These wrappers keep complex plugins readable
     # while all permissions still live in the host gateway.
     def get_setting(self, key: str, default=None):
+        """读取系统设置项，缺失时返回默认值。"""
         return self.ctx.settings.get(key, default)
 
     def set_setting(self, key: str, value):
+        """写入系统设置项。"""
         return self.ctx.settings.set(key, value)
 
     def call_plugin_api(self, target_plugin_id: str, api_name: str, *args, **kwargs):
+        """同步调用目标插件声明的 plugin_api。"""
         return self.ctx.plugins.call_api(target_plugin_id, api_name, *args, **kwargs)
 
     def call_plugin_api_delegated(
@@ -488,6 +537,7 @@ class PluginService:
         *args,
         **kwargs,
     ):
+        """以委托凭据方式同步调用目标插件的 plugin_api。"""
         return self.ctx.plugins.call_api_delegated(
             target_plugin_id,
             api_name,
@@ -508,6 +558,7 @@ class PluginService:
         purpose: str,
         expires_at: int,
     ):
+        """签发跨插件调用委托（要求显式授权 plugin.invocation.delegate）。"""
         self._require_exact_permission("plugin.invocation.delegate")
         from src.apps.plugin.core.sandbox import trusted_internal_imports
 
@@ -529,30 +580,38 @@ class PluginService:
         return self._call_host_capability("invocation_delegation.issue", request)
 
     def host_register_scm_provider(self, operations: dict):
+        """以当前插件身份注册 SCM 提供方及其操作集合。"""
         return self.ctx.scm.register_provider({
             "provider_id": self._runtime_plugin_id() or self.plugin_id,
             "operations": dict(operations or {}),
         })
 
     def host_unregister_scm_provider(self):
+        """注销当前插件注册的 SCM 提供方。"""
         return self.ctx.scm.unregister_provider()
 
     def host_call_scm_provider(self, operation: str, payload: object):
+        """调用已注册的 SCM 提供方操作。"""
         return self.ctx.scm.call(operation, payload)
 
     def host_resolve_runner(self, kind: str) -> str | None:
+        """按类型解析可用的运行器标识。"""
         return self.ctx.runners.resolve(kind)
 
     async def call_plugin_api_async(self, target_plugin_id: str, api_name: str, *args, **kwargs):
+        """异步调用目标插件声明的 plugin_api。"""
         return await self.ctx.plugins.call_api_async(target_plugin_id, api_name, *args, **kwargs)
 
     def trigger_plugin_hook(self, target_plugin_id: str, hook_name: str, *args, **kwargs):
+        """同步触发目标插件的 Hook。"""
         return self.ctx.plugins.trigger_hook(target_plugin_id, hook_name, *args, **kwargs)
 
     async def trigger_plugin_hook_async(self, target_plugin_id: str, hook_name: str, *args, **kwargs):
+        """异步触发目标插件的 Hook。"""
         return await self.ctx.plugins.trigger_hook_async(target_plugin_id, hook_name, *args, **kwargs)
 
     def publish_event(self, event_name: str, data=None):
+        """发布事件（要求 event.publish 权限），兼容 modern 与旧版门面。"""
         self._require_permission("event.publish")
         event_name = _normalize_event_name(event_name)
         mode, events = self._get_event_facade()
@@ -562,10 +621,12 @@ class PluginService:
         return events.publish_sync(event_name, data, source_plugin=source_plugin)
 
     async def publish_event_async(self, event_name: str, data=None, *, strict: bool = False):
+        """异步发布事件，strict 时投递失败即抛错。"""
         self._require_permission("event.publish")
         return await self.ctx.events.publish_async(event_name, data, strict=strict)
 
     def publish_event_strict(self, event_name: str, data=None):
+        """同步严格发布事件：无订阅者或投递失败时抛错。"""
         self._require_permission("event.publish")
         event_name = _normalize_event_name(event_name)
         mode, events = self._get_event_facade()
@@ -575,9 +636,11 @@ class PluginService:
         return events.publish_sync_strict(event_name, data, source_plugin=source_plugin)
 
     def _publish_internal_event(self, event_name: str, data=None):
+        """内部事件发布入口（转发 publish_event）。"""
         return self.publish_event(event_name, data)
 
     def subscribe_event(self, event_name: str, handler=None):
+        """订阅事件并要求 event.subscribe 权限，返回订阅句柄。"""
         self._ensure_internal_state()
         self._require_permission("event.subscribe")
         event_name = _normalize_event_name(event_name)
@@ -599,6 +662,7 @@ class PluginService:
         return self._coerce_event_subscription(event_name, result)
 
     def subscribe_once(self, event_name: str, handler=None):
+        """订阅事件一次：首次触发后自动关闭订阅。"""
         self._ensure_internal_state()
         self._require_permission("event.subscribe")
         event_name = _normalize_event_name(event_name)
@@ -613,6 +677,7 @@ class PluginService:
             subscription_ref: dict[str, EventSubscription | None] = {"subscription": None}
 
             async def once_handler(event, *args, **kwargs):
+                """一次性事件回调：触发后立即关闭订阅再转发给原处理器。"""
                 subscription = subscription_ref.get("subscription")
                 if subscription is not None:
                     subscription.close()
@@ -633,6 +698,7 @@ class PluginService:
         return self._coerce_event_subscription(event_name, result)
 
     def unsubscribe_event(self, event_name: str):
+        """取消事件订阅并从运行时事件名集合中移除。"""
         self._ensure_internal_state()
         event_name = _normalize_event_name(event_name)
         mode, events = self._get_event_facade()
@@ -646,7 +712,7 @@ class PluginService:
         return events.unsubscribe(event_name, plugin_id)
 
     def manage_resource(self, resource, cleanup: Callable | None = None):
-        """Register a resource for automatic cleanup during unload/disable."""
+        """登记资源或清理回调，卸载/禁用时自动释放。"""
         self._ensure_internal_state()
         if cleanup is not None:
             if not callable(cleanup):
@@ -667,12 +733,15 @@ class PluginService:
         raise TypeError("resource must be a cleanup callable or context manager")
 
     def add_cleanup(self, cleanup: Callable):
+        """登记清理回调（``manage_resource`` 的别名）。"""
         return self.manage_resource(cleanup)
 
     def register_cleanup(self, cleanup: Callable):
+        """登记清理回调（``manage_resource`` 的别名）。"""
         return self.manage_resource(cleanup)
 
     def cleanup(self):
+        """执行并重置清理栈，释放全部登记资源。"""
         self._ensure_internal_state()
         try:
             self._cleanup_stack.close()
@@ -680,32 +749,40 @@ class PluginService:
             self._cleanup_stack = ExitStack()
 
     async def acleanup(self):
+        """异步清理入口（当前直接复用同步清理）。"""
         self.cleanup()
 
     def write_audit(self, user, action: str, module: str = "", content: str = ""):
+        """写审计日志（要求 audit.write 权限）。"""
         self._require_permission('audit.write')
         return self.ctx.audit.write(user, action, module, content)
 
     def smtp_send(self, config: dict, message: dict):
+        """按给定 SMTP 配置发送邮件。"""
         return self.ctx.smtp.send(config, message)
 
     def smtp_test_connection(self, config: dict, recipient: str):
+        """测试 SMTP 连接并发送验证邮件。"""
         return self.ctx.smtp.test_connection(config, recipient)
 
     def read_file(self, filename: str, mode: str = "r"):
+        """读取插件数据目录中的文件。"""
         return self.ctx.storage.read(filename, mode)
 
     def write_file(self, filename: str, content, mode: str = "w"):
+        """写入插件数据目录中的文件。"""
         return self.ctx.storage.write(filename, content, mode)
 
     def data_file_exists(self, filename: str):
+        """判断插件数据目录中文件是否存在。"""
         return self.ctx.storage.exists(filename)
 
     def ensure_data_dir(self, dirname: str = ""):
+        """确保插件数据目录（或其子目录）存在并返回路径。"""
         return self.ctx.storage.ensure_dir(dirname)
 
     def data_path(self, filename: str = "") -> str:
-        """Return a safe path inside the plugin data directory."""
+        """返回插件数据目录内的安全路径，拒绝目录穿越。"""
         import os
 
         data_dir = self.ensure_data_dir()
@@ -722,6 +799,7 @@ class PluginService:
         return filepath
 
     def remove_data_file(self, filename: str) -> bool:
+        """删除插件数据目录中的文件，返回是否实际删除。"""
         self._require_permission("file.write")
         import os
 
@@ -739,6 +817,7 @@ class PluginService:
         content_type: str = None,
         as_attachment: bool = True,
     ):
+        """把插件数据目录中的文件包装为分块下载响应。"""
         self._require_permission("file.read")
         from src.util.asgi_file import get_file_response
 
@@ -751,6 +830,7 @@ class PluginService:
         )
 
     def calculate_data_file_hash(self, filename: str) -> str:
+        """分块计算插件数据目录文件的 SHA-256。"""
         self._require_permission("file.read")
         import hashlib
 
@@ -764,10 +844,12 @@ class PluginService:
         return sha256.hexdigest()
 
     async def host_realtime_group_send(self, group_name: str, event: dict):
+        """向实时分组异步推送事件。"""
         self._require_permission("realtime.send")
         return await self.ctx.realtime.send_group(group_name, event)
 
     def host_realtime_group_send_sync(self, group_name: str, event: dict):
+        """向实时分组同步推送事件。"""
         self._require_permission("realtime.send")
         return self.ctx.realtime.send_group_sync(group_name, event)
 
@@ -807,6 +889,7 @@ class PluginService:
         return self._get_realtime_port().open_stream(plugin_id, spec)
 
     def host_push_realtime_event(self, stream_id: str, event_type: str, data: dict, seq: int = 0, ts_ms: int | None = None):
+        """向已打开的实时流推送一条事件。"""
         self._require_permission("plugin.realtime.publish")
         import time as _time
         from src.apps.plugin.ports.realtime import StreamEvent
@@ -822,12 +905,14 @@ class PluginService:
         return self._get_realtime_port().push_event(plugin_id, full_id, event)
 
     def host_close_realtime_stream(self, stream_id: str):
+        """关闭本插件打开的实时流。"""
         self._require_permission("plugin.realtime.publish")
         plugin_id = self._runtime_plugin_id()
         full_id = self._plugin_stream_full_id(plugin_id, stream_id)
         return self._get_realtime_port().close_stream(plugin_id, full_id)
 
     def host_issue_stream_subscription_ticket(self, stream_id: str, requester, *, workspace_binding=None):
+        """为请求者签发实时流订阅票据（可携带工作区绑定）。"""
         self._require_permission("plugin.realtime.publish")
         requester_actor = _coerce_command_actor_context(requester)
         plugin_id = self._runtime_plugin_id()
@@ -837,6 +922,7 @@ class PluginService:
         return self._get_realtime_port().issue_subscription_ticket(plugin_id, full_id, requester_actor)
 
     def http_get(self, url: str, **kwargs):
+        """经宿主网络端口发起 GET 请求（可指定命名出口）。"""
         egress = kwargs.pop("egress", "")
         network = self.ctx.network
         if _network_accepts_egress(network):
@@ -844,6 +930,7 @@ class PluginService:
         return network.get(url, **kwargs)
 
     def http_post(self, url: str, data=None, json=None, **kwargs):
+        """经宿主网络端口发起 POST 请求（可指定命名出口）。"""
         egress = kwargs.pop("egress", "")
         network = self.ctx.network
         if _network_accepts_egress(network):
@@ -851,6 +938,7 @@ class PluginService:
         return network.post(url, data=data, json=json, **kwargs)
 
     def http_request(self, method: str, url: str, **kwargs):
+        """经宿主网络端口发起任意方法的 HTTP 请求（可指定命名出口）。"""
         egress = kwargs.pop("egress", "")
         network = self.ctx.network
         if _network_accepts_egress(network):
@@ -858,6 +946,7 @@ class PluginService:
         return network.request(method, url, **kwargs)
 
     async def send_to_node(self, node_uuid: str, action: str, data: dict | None = None):
+        """经节点命令总线异步下发插件命名空间 action 到目标节点。"""
         self._require_permission("node.command")
         from src.apps.core.contracts.node_commands import NodeChannelMessage
         from src.apps.core.realtime.node_command_bus import default_node_command_bus
@@ -875,6 +964,7 @@ class PluginService:
         return {"node_uuid": str(node_uuid), "action": action, "status": "sent"}
 
     def send_to_node_sync(self, node_uuid: str, action: str, data: dict | None = None):
+        """经节点命令总线下发插件命名空间 action 到目标节点（同步入口）。"""
         self._require_permission("node.command")
         from src.apps.core.contracts.node_commands import NodeChannelMessage
         from src.apps.core.realtime.node_command_bus import default_node_command_bus
@@ -892,6 +982,7 @@ class PluginService:
         return {"node_uuid": str(node_uuid), "action": action, "status": "sent"}
 
     def get_nodes(self, online_only: bool = False):
+        """分页拉取可见节点列表（上限 5000 条安全阈值）。"""
         nodes = []
         page = 1
         while len(nodes) < 5000:
@@ -907,6 +998,7 @@ class PluginService:
         return nodes
 
     def get_inventory_nodes(self):
+        """分页拉取在线清单节点（上限 5000 条安全阈值）。"""
         nodes = []
         page = 1
         while len(nodes) < 5000:
@@ -918,22 +1010,28 @@ class PluginService:
         return nodes
 
     def get_node(self, uuid: str):
+        """读取节点详情。"""
         return self.ctx.nodes.get_detail(node_id=uuid)
 
     def get_node_usage(self, node_uuid: str):
+        """读取节点运行时用量信息。"""
         return self.ctx.nodes.get_runtime(node_id=node_uuid)
 
     def get_node_events(self, node_uuid: str, **kwargs):
+        """读取节点事件列表（limit/page_size 控制条数）。"""
         limit = kwargs.get("limit", kwargs.get("page_size", 100))
         return self.ctx.nodes.get_events(node_id=node_uuid, limit=int(limit)).events
 
     def get_node_alarm(self, node_uuid: str):
+        """读取节点告警设置。"""
         return self.ctx.nodes.alarm(node_uuid)
 
     def set_node_alarm(self, node_uuid: str, settings: dict):
+        """更新节点告警设置。"""
         return self.ctx.nodes.set_alarm(node_uuid, settings)
 
     def get_node_performance(self, node_uuid: str, start_time: str, end_time: str, device: str = "cpu"):
+        """读取节点性能历史（按设备指标与时间范围）。"""
         return self.ctx.nodes.get_performance(
             node_id=node_uuid,
             metric=device,
@@ -942,52 +1040,67 @@ class PluginService:
         )
 
     def get_node_processes(self, node_uuid: str):
+        """读取节点进程列表。"""
         return self.ctx.nodes.get_runtime(node_id=node_uuid).processes
 
     def kill_node_process(self, node_uuid: str, pid: int, tree_mode: bool = False):
+        """终止节点进程（tree_mode 时连同进程树）。"""
         return self.ctx.nodes.kill_process(node_uuid, pid, tree_mode)
 
     def get_group(self, group_id: str):
+        """读取节点组详情。"""
         return self.ctx.groups.get(group_id)
 
     def get_groups(self, **kwargs):
+        """列出节点组。"""
         return self.ctx.groups.list(**kwargs)
 
     def get_group_nodes(self, group_id: str):
+        """读取节点组成员节点。"""
         return self.ctx.groups.nodes(group_id)
 
     def execute_command(self, group_id: str, shell: str, base_path: str = "/", user_id: int | None = None):
+        """向节点组下发集群命令（要求 command.execute 权限）。"""
         self._require_permission("command.execute")
         return self.ctx.ops.execute_cluster_command(group_id, shell, base_path, user_id)
 
     def host_execute_command(self, actor_context: dict, group_id: int, shell: str, base_path: str = ""):
+        """按执行身份向节点组下发命令。"""
         self._require_permission("command.execute")
         return self.ctx.ops.execute_command(actor_context, group_id, shell, base_path)
 
     def host_get_command_result(self, actor_context: dict, task_uuid: str, max_lines: int = 100):
+        """读取集群命令执行结果。"""
         self._require_permission("command.read")
         return self.ctx.ops.get_command_result(actor_context, task_uuid, max_lines)
 
     def host_list_command_history(self, actor_context: dict, group_id: int | None = None, limit: int = 20):
+        """列出命令执行历史。"""
         self._require_permission("command.read")
         return self.ctx.ops.list_command_history(actor_context, group_id, limit)
 
     def host_create_node(self, actor_context: dict, **kwargs):
+        """创建节点。"""
         return self.ctx.ops.create_node(actor_context, **kwargs)
 
     def host_update_node(self, actor_context: dict, **kwargs):
+        """更新节点信息。"""
         return self.ctx.ops.update_node(actor_context, **kwargs)
 
     def host_set_node_auth_restrictions(self, actor_context: dict, node_uuid: str, auth_restrictions: dict):
+        """设置节点认证限制。"""
         return self.ctx.ops.set_node_auth_restrictions(actor_context, node_uuid, auth_restrictions)
 
     def host_reset_node_token(self, actor_context: dict, node_uuid: str):
+        """重置节点凭证令牌。"""
         return self.ctx.ops.reset_node_token(actor_context, node_uuid)
 
     def host_delete_node(self, actor_context: dict, node_uuid: str):
+        """删除节点。"""
         return self.ctx.ops.delete_node(actor_context, node_uuid)
 
     def host_execute_command_on_node(self, node_uuid: str, shell: str, **kwargs):
+        """在单个节点上执行命令；缺省身份时按后台系统身份处理。"""
         self._require_permission("command.execute_node")
 
         actor_context = kwargs.pop("actor_context", None)
@@ -1004,6 +1117,7 @@ class PluginService:
         owner_user_id: int | None = None,
         owner=None,
     ):
+        """获取命令执行句柄（校验命令执行权限与归属）。"""
         self._require_permission("command.execute_node")
         return self.ctx.command.get_command_handle(
             handle_id,
@@ -1012,6 +1126,7 @@ class PluginService:
         )
 
     async def host_stream_command_output(self, handle_id: str):
+        """异步流式读取命令输出分块。"""
         self._require_permission("command.execute_node")
         async for chunk in self.ctx.command.stream_command_output(handle_id):
             yield chunk
@@ -1024,6 +1139,7 @@ class PluginService:
         owner_user_id: int | None = None,
         owner=None,
     ):
+        """读取命令输出（限时限量的单次拉取）。"""
         self._require_permission("command.execute_node")
         return self.ctx.command.read_command_output(
             handle_id,
@@ -1034,26 +1150,32 @@ class PluginService:
         )
 
     def host_create_file_distribution(self, actor_context: dict, group_id: int, object_name: str, remote_path: str):
+        """创建集群文件分发任务。"""
         self._require_permission("file.distribute")
         return self.ctx.ops.create_file_distribution(actor_context, group_id, object_name, remote_path)
 
     def host_distribute_artifact(self, actor_context: dict, artifact: dict, remote_path: str, **kwargs):
+        """分发制品到节点组。"""
         self._require_permission("file.distribute")
         return self.ctx.ops.distribute_artifact(actor_context, artifact, remote_path, **kwargs)
 
     def host_dispatch_node_file_action(self, actor_context: dict, node_uuid: str, operation: str, payload: dict):
+        """派发节点文件操作。"""
         self._require_permission("node.command")
         return self.ctx.ops.dispatch_node_file_action(actor_context, node_uuid, operation, payload)
 
     def host_dispatch_docker_action(self, actor_context: dict, node_uuid: str, resource: str, operation: str, payload: dict):
+        """派发节点 Docker 操作。"""
         self._require_permission("node.command")
         return self.ctx.ops.dispatch_docker_action(actor_context, node_uuid, resource, operation, payload)
 
     def host_dispatch_node_action(self, actor_context: dict, node_uuid: str, action: str, payload: dict):
+        """派发通用节点操作。"""
         self._require_permission("node.command")
         return self.ctx.ops.dispatch_node_action(actor_context, node_uuid, action, payload)
 
     def host_get_node_operation_result(self, actor_context: dict, request_id: str):
+        """查询节点操作派发结果。"""
         self._require_permission("node.command")
         return self.ctx.ops.get_node_operation_result(actor_context, request_id)
 
@@ -1085,6 +1207,7 @@ class PluginService:
         delay_seconds: int = 0,
         coalesce_key: str | None = None,
     ):
+        """向宿主任务队列入队（支持幂等键、延迟与合并键）。"""
         self._require_permission("worker.enqueue")
         return self.ctx.workers.enqueue(
             queue,
@@ -1272,10 +1395,12 @@ class PluginService:
         )
 
     def host_validate_webhook_url(self, url: str):
+        """校验 Webhook 目标 URL 的合法性与出口策略。"""
         self._require_permission("webhook.deliver")
         return self.ctx.webhooks.validate_url(url)
 
     def host_deliver_webhook(self, url: str, payload: dict, **kwargs):
+        """经宿主投递 Webhook 负载。"""
         self._require_permission("webhook.deliver")
         return self.ctx.webhooks.deliver(url, payload, **kwargs)
 
@@ -1313,14 +1438,17 @@ class PluginService:
         return self.ctx.messages.send(payload)
 
     def host_store_secrets(self, namespace: str, key: str, items: tuple, *, expires_at=None):
+        """批量存储 Secret 条目。"""
         self._require_permission('plugin.secret.write')
         return self.ctx.secrets.store_many(namespace, key, items, expires_at=expires_at)
 
     def host_resolve_secrets(self, namespace: str, key: str, keys: tuple[str, ...]):
+        """批量解析 Secret 引用。"""
         self._require_permission('plugin.secret.read')
         return self.ctx.secrets.resolve_many(namespace, key, keys)
 
     def host_delete_secrets(self, namespace: str, key: str, keys: tuple[str, ...]):
+        """批量删除 Secret 条目。"""
         self._require_permission('plugin.secret.write')
         return self.ctx.secrets.delete_many(namespace, key, keys)
 
@@ -1333,6 +1461,7 @@ class PluginService:
         metadata: dict | None = None,
         expires_at=None,
     ):
+        """存储单个 Secret 值（可带元数据与过期时间）。"""
         self._require_permission("plugin.secret.write")
         return self.ctx.secrets.store(
             namespace,
@@ -1366,10 +1495,12 @@ class PluginService:
         )
 
     def host_describe_secret(self, namespace: str, key: str):
+        """读取 Secret 的元数据描述（不含明文）。"""
         self._require_permission("plugin.secret.write")
         return self.ctx.secrets.describe(namespace, key)
 
     def host_resolve_secret(self, namespace: str, key: str):
+        """解析单个 Secret 引用。"""
         self._require_permission("plugin.secret.read")
         return self.ctx.secrets.resolve(namespace, key)
 
@@ -1387,6 +1518,7 @@ class PluginService:
         )
 
     def host_delete_secret(self, namespace: str, key: str):
+        """删除单个 Secret。"""
         self._require_permission("plugin.secret.write")
         return self.ctx.secrets.delete(namespace, key)
 
@@ -1398,6 +1530,7 @@ class PluginService:
         claim_id: str,
         claim_generation: int,
     ):
+        """按认领信息删除已认领的 Secret。"""
         self._require_permission("plugin.secret.write")
         return self.ctx.secrets.delete_claim(
             namespace,
@@ -1419,6 +1552,7 @@ class PluginService:
         expires_at: int,
         retain_source: bool = False,
     ):
+        """签发跨插件 Secret 委托（要求显式授权 plugin.secret.delegate）。"""
         self._require_exact_permission("plugin.secret.delegate")
         from src.apps.plugin.ports.secret_delegation import SecretDelegationIssueRequest
 
@@ -1443,6 +1577,7 @@ class PluginService:
         expected_target_key: str,
         expected_purpose: str,
     ) -> SecretDelegationAcceptance:
+        """接受 Secret 委托并把宿主返回统一为冻结的接受结果视图。"""
         self._require_exact_permission("plugin.secret.delegation.accept")
         from src.apps.plugin.ports.secret_delegation import SecretDelegationAcceptRequest
         from src.apps.plugin.ports.secrets import SecretReference, SecretClaimReference
@@ -1493,19 +1628,23 @@ class PluginService:
         raise TypeError("Secret 委托宿主返回了未知类型")
 
     def host_build_pip_wheelhouse(self, **kwargs):
+        """请求宿主构建 pip wheelhouse（要求 package.install 权限）。"""
         self._require_permission("package.install")
         return self.ctx.packages.build_wheelhouse(**kwargs)
 
     def host_get_redis_client(self, key: str | None = None, *, write: bool = False):
+        """获取受控 Redis 客户端（按读写分别要求缓存权限）。"""
         self._require_permission("cache.write" if write else "cache.read")
         from src.util.redis_client import get_redis_client
         return get_redis_client(key=key, write=write)
 
     def host_storage_presigned_put(self, key: str, **kwargs):
+        """签发对象存储上传预签名 URL。"""
         self._require_permission("plugin.storage.write")
         return self._get_object_storage_port().presigned_put(key, **kwargs)
 
     def host_storage_temporary_credentials(self, prefix: str, **kwargs):
+        """签发对象前缀的临时存储凭据。"""
         self._require_permission("plugin.storage.write")
         return self._get_object_storage_port().temporary_credentials(prefix, **kwargs)
 
@@ -1586,35 +1725,43 @@ class PluginService:
         ))
 
     def host_storage_presigned_get(self, key: str, **kwargs):
+        """签发对象存储下载预签名 URL。"""
         self._require_permission("plugin.storage.read")
         return self._get_object_storage_port().presigned_get(key, **kwargs)
 
     def host_storage_head(self, key: str):
+        """读取对象元信息（HEAD）。"""
         self._require_permission("plugin.storage.read")
         return self._get_object_storage_port().head(key)
 
     def host_storage_read(self, key: str, **kwargs):
+        """读取对象内容。"""
         self._require_permission("plugin.storage.read")
         return self._get_object_storage_port().read(key, **kwargs)
 
     def host_storage_write(self, key: str, data: bytes, **kwargs):
+        """写入对象内容。"""
         self._require_permission("plugin.storage.write")
         return self._get_object_storage_port().write(key, data, **kwargs)
 
     def host_storage_compose(self, destination_key: str, sources, **kwargs):
+        """合并多个源对象为目标对象（需同时具备读写权限）。"""
         self._require_permission("plugin.storage.read")
         self._require_permission("plugin.storage.write")
         return self._get_object_storage_port().compose(destination_key, sources, **kwargs)
 
     def host_storage_sha256(self, key: str):
+        """计算对象内容 SHA-256。"""
         self._require_permission("plugin.storage.read")
         return self._get_object_storage_port().sha256(key)
 
     def host_storage_delete(self, key: str):
+        """删除对象。"""
         self._require_permission("plugin.storage.delete")
         return self._get_object_storage_port().delete(key)
 
     def host_storage_list(self, prefix: str = ""):
+        """按前缀列出对象。"""
         self._require_permission("plugin.storage.read")
         return self._get_object_storage_port().list(prefix)
 
@@ -1638,12 +1785,12 @@ class PluginService:
         })
 
     def host_commit_git_file(self, **values):
-        """Commit one text file to an exact Git branch head."""
+        """向指定的确切 Git 分支头提交单个文本文件。"""
         self._require_exact_permission('plugin.source.edit.commit')
         return self._call_host_capability('source_edit.commit_git', values)
 
     def host_commit_git_added_files(self, **values):
-        """Commit a bounded set of new ordinary files to one exact ref."""
+        """向一个确切引用提交一批有界的新普通文件。"""
         self._require_exact_permission('plugin.source.add.commit')
         return self._call_host_capability('source_add.commit_git', values)
 
@@ -1738,7 +1885,7 @@ class PluginService:
         max_pages: int = 32,
         max_items: int = 10_000,
     ):
-        """Read one complete S3 prefix inventory without exposing keys or credentials."""
+        """完整读取一个 S3 前缀清单，不暴露密钥或凭据。"""
         self._require_exact_permission("plugin.s3.inventory.read")
         from src.plugin_sdk.s3_inventory import S3InventoryReadRequest
 
@@ -1769,6 +1916,7 @@ class PluginService:
         max_compression_ratio: float,
         lease_id: str = "",
     ):
+        """签发外部归档导入租约（限定大小/文件数/压缩比上限）。"""
         self._require_exact_permission("plugin.external_archive.lease.issue")
         from src.apps.plugin.ports.external_archive_import import ExternalArchiveLeaseRequest
 
@@ -1798,6 +1946,7 @@ class PluginService:
         secret_ref: str = "",
         authorization_scheme: str = "",
     ):
+        """凭租约令牌导入外部归档到本插件命名空间。"""
         self._require_exact_permission("plugin.external_archive.import")
         from src.apps.plugin.ports.external_archive_import import ExternalArchiveImportRequest
 
@@ -1812,6 +1961,7 @@ class PluginService:
 
     def host_verify_external_archive_result(self, *, receipt: str, caller_plugin_id: str,
         project_id: str, lease_id: str, entries_digest: str, created_hashes_digest: str):
+        """核验外部归档导入结果回执与摘要。"""
         self._require_exact_permission('plugin.external_archive.lease.issue')
         from src.apps.plugin.ports.external_archive_import import ExternalArchiveResultVerification
         request = ExternalArchiveResultVerification(target_plugin_id=self._runtime_plugin_id(),
@@ -1820,10 +1970,12 @@ class PluginService:
         return self._call_host_capability('external_archive.result.verify', request)
 
     def host_request_node_artifact_upload(self, actor_context, node_uuid: str, local_path: str, namespace_key: str, **kwargs):
+        """请求把节点本地文件上传为插件制品。"""
         self._require_permission("plugin.artifact.upload")
         return self.ctx.artifacts.request_upload(actor_context, node_uuid, local_path, namespace_key, **kwargs)
 
     def host_get_artifact_upload_status(self, request_id: str, requesting_user_id: int):
+        """查询制品上传请求的状态。"""
         return self.ctx.artifacts.get_upload_status(request_id, requesting_user_id)
 
     def host_register_scheduler_job(self, job_id: str, schedule, task_type: str, payload: dict, single_instance: bool = True):
@@ -1849,14 +2001,17 @@ class PluginService:
         return self._get_scheduler_port().register_job(spec, replace=True)
 
     def host_unregister_scheduler_job(self, job_id: str):
+        """注销本插件的周期任务。"""
         self._require_permission("plugin.scheduler.manage")
         return self._get_scheduler_port().unregister_job(self._runtime_plugin_id(), job_id)
 
     def host_list_scheduler_jobs(self):
+        """列出本插件注册的周期任务。"""
         self._require_permission("plugin.scheduler.manage")
         return self._get_scheduler_port().list_jobs(self._runtime_plugin_id())
 
     def host_query_telemetry(self, actor_context, super_table: str, filters: tuple = (), time_range=None, aggregation=None):
+        """查询遥测超级表（按插件作用域与执行身份过滤）。"""
         self._require_permission("plugin.telemetry.read")
         return self._get_telemetry_port().query(
             plugin_id=self._runtime_plugin_id(),
@@ -1898,15 +2053,19 @@ class PluginService:
         return self.ctx.gpu_process.get_config(actor_context, node_uuid)
 
     def host_resolve_user_ids_by_permission(self, permission_code: str, exclude_user_id: int | None = None, fallback_role_key: str = ""):
+        """按权限码解析持有用户 ID 列表（可排除指定用户并按角色回退）。"""
         return self.ctx.users.ids_by_permission(permission_code, exclude_user_id, fallback_role_key)
 
     def host_get_user_permission_codes(self, user_id: int):
+        """读取用户的权限码集合。"""
         return self.ctx.users.permission_codes(user_id)
 
     def host_get_user_role_id(self, user_id: int):
+        """读取用户的角色 ID。"""
         return self.ctx.users.role_id(user_id)
 
     def host_get_user_summary(self, user_id: int):
+        """读取单个用户的最小摘要信息。"""
         return self.host_get_user_summaries((int(user_id),)).get(int(user_id), {})
 
     def host_get_user_summaries(self, user_ids):
@@ -1942,6 +2101,7 @@ class PluginService:
         }
 
     def host_get_user_account_status(self, user_id: int):
+        """读取用户账号状态（激活、邮箱等最小信息）。"""
         response = self.ctx.users.get_account_status(user_id=int(user_id))
         return {
             "user_id": response.user_id,
@@ -1967,6 +2127,7 @@ class PluginService:
         )
 
     def host_list_active_users(self):
+        """分页拉取可见用户的最小摘要（上限 5000 条安全阈值）。"""
         if isinstance(self.ctx.users, UsersClient):
             result: list[dict[str, object]] = []
             page = 1
@@ -1995,6 +2156,7 @@ class PluginService:
         architecture: str = "",
         limit: int = 100,
     ):
+        """列出就绪可用的容器镜像（可按名称与架构过滤）。"""
         self._require_permission("container.image.read")
         return self.ctx.container_images.list_ready(
             search=search,
@@ -2003,9 +2165,11 @@ class PluginService:
         )
 
     def host_list_roles(self):
+        """列出宿主角色。"""
         return self.ctx.users.roles()
 
     def host_check_user_permission(self, user_id: int, permission_code: str):
+        """检查用户是否具备指定权限。"""
         if isinstance(self.ctx.users, UsersClient):
             return self.ctx.users.check_permission(
                 user_id=int(user_id),
@@ -2014,24 +2178,31 @@ class PluginService:
         return self.ctx.users.check_permission(user_id, permission_code)
 
     def host_resolve_oauth2_user(self, provider_id: str, profile: dict, **kwargs):
+        """解析 OAuth2 登录档案对应的宿主用户。"""
         return self.ctx.oauth2.resolve_user(provider_id, profile, **kwargs)
 
     def host_record_user_login(self, user_id: int, ip_address: str = ""):
+        """记录用户登录信息。"""
         return self.ctx.oauth2.record_login(user_id, ip_address)
 
     def host_get_system_audit_user_id(self):
+        """返回后台任务使用的稳定系统审计用户 ID。"""
         return SYSTEM_AUDIT_USER_ID
 
     def issue_user_tokens(self, user_id: int, username: str):
+        """为指定用户签发访问/刷新令牌。"""
         return self.ctx.auth.issue_tokens(user_id, username)
 
     def host_user_has_two_factor(self, user_id: int):
+        """检查用户是否已绑定两步验证。"""
         return self.ctx.auth.has_two_factor(user_id)
 
     def host_get_two_factor_state(self, user_id: int, purpose: str = "operation"):
+        """读取用户两步验证状态（按用途）。"""
         return self.ctx.auth.two_factor_state(user_id, purpose)
 
     def host_verify_two_factor(self, user_id: int, code: str, purpose: str = "operation", method: str = ""):
+        """校验用户两步验证码。"""
         return self.ctx.auth.verify_two_factor(user_id, code, purpose, method)
 
     def send_notification(
@@ -2048,6 +2219,7 @@ class PluginService:
         link_url: str = "",
         link_label: str = "",
     ):
+        """发送站内通知（``host_send_notification`` 的兼容别名）。"""
         return self.host_send_notification(
             user_ids,
             title,

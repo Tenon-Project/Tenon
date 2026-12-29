@@ -1,3 +1,5 @@
+"""插件系统启动入口：进程内一次性加载全部插件并启动热重载监视器。"""
+
 import threading
 
 from src.util.logger import Log
@@ -11,11 +13,12 @@ plugin_hot_reload_monitor = PluginHotReloadMonitor(plugin_manager)
 
 
 def plugins_loaded() -> bool:
-    """Whether this process crossed the plugin startup fence."""
+    """返回当前进程是否已越过插件启动栅栏。"""
     return _plugins_loaded
 
 
 def load_plugins_once() -> None:
+    """幂等加载全部插件并启动热重载监视器（双重检查锁定）。"""
     global _plugins_loaded
 
     if _plugins_loaded:

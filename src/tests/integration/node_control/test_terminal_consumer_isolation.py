@@ -17,6 +17,7 @@ class TerminalConsumerIsolationIntegrationTests(BaseTestCase):
     """验证节点终端与 live 监控 WS 票据各自独立签发与权限隔离。"""
 
     def test_live_and_terminal_tickets_carry_distinct_kinds_and_isolated_claims(self) -> None:
+        """live 与 terminal 票据类型不同且声明隔离，越权/旧格式被拒。"""
         live_only_role = self.create_role("live-only-role", permissions=["node.view", "node.view_all"])
         live_only_user = self.create_user("live-only-user", permission_group=live_only_role)
         node = self.create_node("terminal-integration-node")

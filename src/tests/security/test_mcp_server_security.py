@@ -238,6 +238,7 @@ def _do(url: str, *, token: Optional[str], init: bool = True, list_tools: bool =
     返回 (info, tools_result, call_result)。
     """
     async def drive() -> Tuple[Any, Optional[Any], Optional[Any]]:
+        """建立 MCP 会话并执行初始化/列举/调用。"""
         async with _auth_client_token(token) as client:
             async with streamable_http_client(url, http_client=client) as streams:
                 reader, writer = streams
@@ -259,6 +260,7 @@ def _asgi_post(path: str, *, body: Dict[str, Any], headers: Optional[List[Tuple[
     payload = json.dumps(body).encode("utf-8") if method == "POST" else b""
 
     async def drive() -> Tuple[int, Dict[str, Any], Dict[str, str]]:
+        """构造 ASGI scope 并驱动 router 返回响应。"""
         default_headers: List[Tuple[bytes, bytes]] = [
             (b"host", host.encode("utf-8")),
             (b"content-type", b"application/json"),
@@ -274,6 +276,7 @@ def _asgi_post(path: str, *, body: Dict[str, Any], headers: Optional[List[Tuple[
         }
 
         async def receive() -> Any:
+            """ASGI 接收器：POST 返回请求体，其余返回断开。"""
             if method == "POST":
                 return {"type": "http.request", "body": payload, "more_body": False}
             return {"type": "http.disconnect"}
@@ -281,6 +284,7 @@ def _asgi_post(path: str, *, body: Dict[str, Any], headers: Optional[List[Tuple[
         events: List[Dict[str, Any]] = []
 
         async def send(message: Dict[str, Any]) -> None:
+            """ASGI 发送器：收集响应消息。"""
             events.append(message)
 
         await _ROUTER(scope, receive, send)
@@ -560,6 +564,7 @@ class TestTaskQuery:
         }, ttl=60)
 
         async def drive_query(token: str, task_id: str) -> int:
+            """以指定令牌查询任务结果，返回状态码。"""
             async with _auth_client_token(token) as client:
                 resp = await client.get(f"http://mcp-sec-panel.local/api/mcp/task?task_id={task_id}")
                 return resp.status_code
@@ -587,12 +592,15 @@ class TestTaskQuery:
         scope_path = "/api/mcp/task"
 
         async def drive() -> Tuple[int, Dict[str, Any]]:
+            """构造 GET scope 并驱动 router 返回响应。"""
             async def receive() -> Any:
+                """ASGI 接收器：返回空请求体。"""
                 return {"type": "http.request", "body": b"", "more_body": False}
 
             events: List[Dict[str, Any]] = []
 
             async def send(m: Dict[str, Any]) -> None:
+                """ASGI 发送器：收集响应消息。"""
                 events.append(m)
 
             scope = {
@@ -664,6 +672,7 @@ class TestThrottleAndEdges:
         payload = json.dumps(big).encode("utf-8")
 
         async def drive() -> Tuple[int, Dict[str, Any], Dict[str, str]]:
+            """构造超限 body 的 scope 并驱动 router。"""
             scope = {
                 "type": "http", "asgi": {"version": "3.0"}, "version": "12.0",
                 "method": "POST", "path": "/api/mcp", "raw_path": b"/api/mcp",
@@ -678,11 +687,13 @@ class TestThrottleAndEdges:
             }
 
             async def receive() -> Any:
+                """ASGI 接收器：返回大请求体。"""
                 return {"type": "http.request", "body": payload, "more_body": False}
 
             events: List[Dict[str, Any]] = []
 
             async def send(message: Dict[str, Any]) -> None:
+                """ASGI 发送器：收集响应消息。"""
                 events.append(message)
 
             await _ROUTER(scope, receive, send)

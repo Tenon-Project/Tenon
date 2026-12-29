@@ -263,7 +263,10 @@ def test_download_does_not_retry_client_errors():
     storage = _MemoryStorage()
 
     class _DeniedSession(_RangeSession):
+        """会话替身：一律返回 403。"""
+
         def request(self, method, url, **kwargs):
+            """记录请求头并返回 403 响应。"""
             self.calls.append(dict(kwargs.get("headers") or {}))
             return _ChunkedResponse(b"", status_code=403)
 
@@ -288,7 +291,10 @@ def test_download_isolates_failures_per_source():
     storage.objects["cas/ab/second"] = content
 
     class _PartialSession(_RangeSession):
+        """会话替身：对 missing 端点返回 404，其余走父类。"""
+
         def request(self, method, url, **kwargs):
+            """按 URL 分派：missing 返回 404，其余委托父类。"""
             if url.endswith("missing"):
                 self.calls.append(dict(kwargs.get("headers") or {}))
                 return _ChunkedResponse(b"", status_code=404)
@@ -321,7 +327,10 @@ def test_download_injects_authorization_only_for_same_origin():
     seen: list[dict[str, str]] = []
 
     class _RedirectSession:
+        """会话替身：对 origin.test 返回 302 重定向。"""
+
         def request(self, method, url, *, headers=None, **kwargs):
+            """记录请求头，按 URL 返回重定向或数据响应。"""
             seen.append(dict(headers or {}))
             if "origin.test" in url:
                 return _ChunkedResponse(

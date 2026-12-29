@@ -1,4 +1,6 @@
 # Generated manually for the node system-operation state machine.
+"""迁移：创建节点受控系统操作（重启/关机）状态机表。"""
+
 import uuid
 
 from django.db import migrations, models
@@ -6,6 +8,8 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """建 node_system_operations 表：幂等键、超时截止与活跃操作唯一约束。"""
+
     dependencies = [
         ("node_manager", "0014_expand_node_base_info_text_fields"),
         ("user_manager", "0001_initial"),

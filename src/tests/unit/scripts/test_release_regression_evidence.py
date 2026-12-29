@@ -1,3 +1,5 @@
+"""发布回归证据脚本的单元测试：门禁记录、源码归档与 LFS 载荷校验。"""
+
 from pathlib import Path
 import hashlib
 import io
@@ -11,11 +13,13 @@ from scripts.release_regression_evidence import archive_source, capture, record,
 
 
 def _git(path, *args):
+    """在指定路径执行 git 命令并返回标准输出。"""
     return subprocess.run(["git", "-C", str(path), *args], check=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
 
 def _repo(path, value):
+    """初始化一个含单次提交的临时 git 仓库。"""
     path.mkdir()
     _git(path, "init", "-q")
     _git(path, "config", "user.email", "fixture@example.invalid")
@@ -26,6 +30,7 @@ def _repo(path, value):
 
 
 def test_candidate_must_have_complete_reports_and_same_root_or_submodule(tmp_path):
+    """候选须有完整门禁报告，且根与子模块版本一致方可通过。"""
     root, child = tmp_path/"root", tmp_path/"source-child"
     _repo(root, "root")
     _repo(child, "nested")
@@ -61,6 +66,7 @@ def test_candidate_must_have_complete_reports_and_same_root_or_submodule(tmp_pat
 
 
 def test_evidence_rejects_missing_file_unknown_gate_and_overwrite(tmp_path):
+    """证据文件缺失、未知门禁与重复覆盖均被拒绝。"""
     root=tmp_path/"root"
     _repo(root,"root")
     evidence=tmp_path/"release-evidence.json"
@@ -74,6 +80,7 @@ def test_evidence_rejects_missing_file_unknown_gate_and_overwrite(tmp_path):
 
 
 def test_archive_is_pinned_git_source_not_working_tree(tmp_path):
+    """归档取自锁定的 git 源而非工作区，未跟踪文件不入包。"""
     root, child = tmp_path/"root", tmp_path/"source-child"
     _repo(root, "root")
     _repo(child, "nested")
@@ -102,6 +109,7 @@ def test_archive_is_pinned_git_source_not_working_tree(tmp_path):
 
 
 def test_archive_rejects_ignored_tracked_nested_build_and_fixture_files(tmp_path):
+    """归档拒绝被 export-ignore 的构建产物与 fixture 输入。"""
     root = tmp_path / "root"
     _repo(root, "root")
     for filename in ("module/dist/built.js", "fixtures/data/vectors.json"):
@@ -121,6 +129,7 @@ def test_archive_rejects_ignored_tracked_nested_build_and_fixture_files(tmp_path
 
 
 def test_workspace_extension_compiled_assets_are_required_in_release_archive():
+    """工作区扩展的编译产物必须存在于发布归档中。"""
     prefix = "src/plugins/training/training-workspace/"
     entries = {prefix + "plugin.yaml"} | {
         prefix + "extension/dist/" + name for name in
@@ -134,6 +143,7 @@ def test_workspace_extension_compiled_assets_are_required_in_release_archive():
 
 
 def test_lfs_payload_must_match_pinned_pointer(tmp_path):
+    """LFS 载荷大小与摘要必须与锁定指针一致。"""
     payload = b"synthetic dependency fixture" * 80
     digest = hashlib.sha256(payload).hexdigest()
     pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{digest}\nsize {len(payload)}\n".encode()

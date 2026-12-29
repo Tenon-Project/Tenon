@@ -171,10 +171,13 @@ def test_sdk_issues_invocation_delegation_inside_plugin_sandbox() -> None:
     captured: list[tuple[str, object]] = []
 
     class Gateway:
+        """网关替身：声明委托权限并记录调用。"""
+
         permissions = {"plugin.invocation.delegate"}
         plugin_dir = ""
 
         def call(self, operation, request):
+            """记录操作与请求并原样返回。"""
             captured.append((operation, request))
             return request
 

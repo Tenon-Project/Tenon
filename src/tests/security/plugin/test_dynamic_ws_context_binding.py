@@ -17,6 +17,7 @@ class _BoundPlugin:
     plugin_id = "sample-plugin"
 
     def __init__(self, context):
+        """保存注入的插件上下文。"""
         self._context = context
 
     def _bound_sdk_context(self):

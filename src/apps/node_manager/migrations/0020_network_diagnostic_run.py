@@ -1,9 +1,13 @@
+"""迁移：创建网络诊断运行表（NetworkDiagnosticRun）。"""
+
 import django.db.models.deletion
 import uuid
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """建 node_network_diagnostic_runs 表：诊断类型、目标、幂等约束与索引。"""
+
     dependencies = [("node_manager", "0019_maintenance_protection_rule"), ("user_manager", "0001_initial")]
     operations = [migrations.CreateModel(name="NetworkDiagnosticRun", fields=[
         ("run_id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),

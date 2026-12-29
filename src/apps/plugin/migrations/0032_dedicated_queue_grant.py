@@ -1,7 +1,11 @@
+"""迁移：创建插件专属队列授权表（worker/scheduler 队列使用许可）。"""
+
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """建 plugin_dedicated_queue_grant：按插件/类型/任务类型的精确唯一授权。"""
+
     dependencies = [("plugin", "0031_stream_authorization_contract")]
     operations = [
         migrations.CreateModel(

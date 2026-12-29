@@ -63,7 +63,9 @@ def _make_async_db_wrapper(verify_result=None, verify_exception=None,
     """构造 database_sync_to_async 替身。"""
 
     def wrapper(fn):
+        """把同步函数包装为异步替身。"""
         async def async_call(*args, **kwargs):
+            """按函数名分派到对应替身结果。"""
             fn_name = getattr(fn, "__name__", "")
             if fn_name == "verify_token":
                 if verify_exception is not None:
@@ -170,6 +172,7 @@ class TestValidTokenAccepts:
         sent_messages = []
 
         async def fake_send(msg):
+            """发送哨兵：记录发送的消息。"""
             sent_messages.append(msg)
 
         with patch("src.middleware.JWTWebSocketMiddleware.database_sync_to_async",
@@ -199,6 +202,7 @@ class TestValidTokenAccepts:
         inner = AsyncMock()
 
         async def fake_send(msg):
+            """发送哨兵：空实现。"""
             pass
 
         with patch("src.middleware.JWTWebSocketMiddleware.database_sync_to_async",
@@ -227,7 +231,9 @@ class TestValidTokenAccepts:
         captured_tokens = []
 
         def make_wrapper(fn):
+            """构造数据库同步替身包装器。"""
             async def async_call(*args, **kwargs):
+                """按函数名分派到对应替身结果。"""
                 fn_name = getattr(fn, "__name__", "")
                 if fn_name == "verify_token":
                     captured_tokens.append(args[0] if args else kwargs.get("token"))
@@ -238,6 +244,7 @@ class TestValidTokenAccepts:
             return async_call
 
         async def fake_send(msg):
+            """发送哨兵：空实现。"""
             pass
 
         with patch("src.middleware.JWTWebSocketMiddleware.database_sync_to_async",
@@ -275,6 +282,7 @@ class TestValidTokenAccepts:
         sent = []
 
         async def fake_send(msg):
+            """发送哨兵：记录发送的消息。"""
             sent.append(msg)
 
         with patch("src.middleware.JWTWebSocketMiddleware.database_sync_to_async",
@@ -308,6 +316,7 @@ class TestValidTokenAccepts:
         sent_messages = []
 
         async def fake_send(msg):
+            """发送哨兵：记录发送的消息。"""
             sent_messages.append(msg)
 
         with patch("src.middleware.JWTWebSocketMiddleware.database_sync_to_async",
@@ -331,6 +340,7 @@ class TestNoTokenRejects:
         sent_messages = []
 
         async def fake_send(msg):
+            """发送哨兵：记录发送的消息。"""
             sent_messages.append(msg)
 
         middleware = JWTAuthMiddleware(inner)
@@ -353,6 +363,7 @@ class TestInvalidTokenRejects:
         sent_messages = []
 
         async def fake_send(msg):
+            """发送哨兵：记录发送的消息。"""
             sent_messages.append(msg)
 
         with patch("src.middleware.JWTWebSocketMiddleware.database_sync_to_async",
@@ -411,6 +422,7 @@ class TestMalformedInput:
         sent_messages = []
 
         async def fake_send(msg):
+            """发送哨兵：记录发送的消息。"""
             sent_messages.append(msg)
 
         middleware = JWTAuthMiddleware(inner)
@@ -431,6 +443,7 @@ class TestMalformedInput:
         sent_messages = []
 
         async def fake_send(msg):
+            """发送哨兵：记录发送的消息。"""
             sent_messages.append(msg)
 
         middleware = JWTAuthMiddleware(inner)
@@ -450,6 +463,7 @@ class TestMalformedInput:
         sent_messages = []
 
         async def fake_send(msg):
+            """发送哨兵：记录发送的消息。"""
             sent_messages.append(msg)
 
         middleware = JWTAuthMiddleware(inner)
@@ -471,6 +485,7 @@ class TestDisabledUserRejects:
         sent_messages = []
 
         async def fake_send(msg):
+            """发送哨兵：记录发送的消息。"""
             sent_messages.append(msg)
 
         with patch("src.middleware.JWTWebSocketMiddleware.database_sync_to_async",
@@ -499,7 +514,9 @@ class TestNodeConnectionSkipsDisableCheck:
         disabled_check_calls = []
 
         def make_wrapper(fn):
+            """构造数据库同步替身包装器。"""
             async def async_call(*args, **kwargs):
+                """按函数名分派到对应替身结果。"""
                 fn_name = getattr(fn, "__name__", "")
                 if fn_name == "verify_token":
                     return payload
@@ -511,6 +528,7 @@ class TestNodeConnectionSkipsDisableCheck:
             return async_call
 
         async def fake_send(msg):
+            """发送哨兵：空实现。"""
             pass
 
         with patch("src.middleware.JWTWebSocketMiddleware.database_sync_to_async",
@@ -541,6 +559,7 @@ class TestScopeInjection:
         principal = MagicMock()
 
         async def fake_send(msg):
+            """发送哨兵：空实现。"""
             pass
 
         with patch("src.middleware.JWTWebSocketMiddleware.database_sync_to_async",

@@ -181,6 +181,7 @@ class ArtifactUploadPort(Protocol):
         actor_context: ActorContext,
         request: ArtifactUploadRequest,
     ) -> ArtifactUploadHandle:
+        """受理节点制品上传请求：IDOR 校验、铸造预签名 URL 并派发节点动作。"""
         ...
 
     def get_status(
@@ -189,6 +190,7 @@ class ArtifactUploadPort(Protocol):
         requesting_user_id: int,
         request_id: str,
     ) -> Optional[ArtifactUploadResult]:
+        """查询上传请求状态，并做跨用户 IDOR 校验。"""
         ...
 
 

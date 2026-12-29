@@ -34,6 +34,7 @@ class _FakeProcess:
     """记录终止状态的受控进程替身。"""
 
     def __init__(self) -> None:
+        """初始化固定 pid 与退出码。"""
         self.pid = 5678
         self.return_code: int | None = None
 
@@ -73,6 +74,7 @@ class _FakeHttpClient:
     """记录代理目标的本地 HTTP 客户端。"""
 
     def __init__(self) -> None:
+        """初始化空调用记录列表。"""
         self.calls: list[str] = []
 
     def request(self, method: str, url: str, **kwargs: object) -> _FakeHttpResponse:
@@ -539,8 +541,11 @@ def test_stop_dispatches_cross_process_task_and_clears_registration() -> None:
     enqueued: list[dict[str, object]] = []
 
     class _TaskQueueStub:
+        """任务队列替身：记录入队参数。"""
+
         @staticmethod
         def enqueue(queue: str, task_type: str, payload: dict, *, idempotency_key: str | None = None, **kwargs: object) -> str:
+            """记录入队参数并返回固定任务 id。"""
             enqueued.append({'queue': queue, 'task_type': task_type, 'payload': payload, 'idempotency_key': idempotency_key})
             return 'task-1'
 

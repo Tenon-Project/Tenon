@@ -129,7 +129,9 @@ class PerProcessGpuSample:
 class PerProcessGpuPort(Protocol):
     """按进程 GPU 采样的启用、停用与节点配置能力端口。"""
 
-    def enable(self, actor_context: ActorContext, spec: PerProcessGpuEnableSpec) -> None: ...
+    def enable(self, actor_context: ActorContext, spec: PerProcessGpuEnableSpec) -> None:
+        """按规格在目标节点启用按进程 GPU 采样。"""
+        ...
     def disable(
         self,
         actor_context: ActorContext,
@@ -137,9 +139,15 @@ class PerProcessGpuPort(Protocol):
         *,
         owner_plugin_id: str = "",
         allow_anonymous: bool = False,
-    ) -> None: ...
-    def configure(self, actor_context: ActorContext, node_uuid: str, config: PerProcessGpuConfig) -> None: ...
-    def get_node_config(self, actor_context: ActorContext, node_uuid: str) -> PerProcessGpuConfig | None: ...
+    ) -> None:
+        """停用目标节点的按进程 GPU 采样（可按属主插件校验）。"""
+        ...
+    def configure(self, actor_context: ActorContext, node_uuid: str, config: PerProcessGpuConfig) -> None:
+        """改写目标节点的按进程 GPU 采样期望配置。"""
+        ...
+    def get_node_config(self, actor_context: ActorContext, node_uuid: str) -> PerProcessGpuConfig | None:
+        """读取目标节点当前的按进程 GPU 采样配置，未配置时返回 None。"""
+        ...
 
 
 __all__ = [

@@ -78,10 +78,12 @@ class PluginRuntimeEventPortAdapter:
         """
         @wraps(handler)
         def wrapped(event: RuntimeEvent):
+            """校验事件类型后经沙箱（如启用）调用原始处理函数。"""
             if not isinstance(event, RuntimeEvent):
                 raise TypeError("event must be RuntimeEvent")
 
             def invoke(payload):
+                """在插件与 SDK 上下文绑定下调用原始处理函数。"""
                 return self._invoke(handler, payload)
 
             payload = event.to_dict()

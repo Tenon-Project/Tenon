@@ -1,7 +1,10 @@
+"""迁移：文件分发任务 v2 增加派发租约/代次字段与恢复扫描索引。"""
+
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """补 dispatch_claim_token/claimed_at/enqueued_at/generation 及滞留扫描索引。"""
 
     dependencies = [
         ("file_send", "0005_alter_distributiontaskv2_creator_and_more"),

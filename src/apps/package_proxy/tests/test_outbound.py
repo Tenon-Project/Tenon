@@ -31,6 +31,7 @@ def test_unconfigured_dns_addresses_rejected(monkeypatch, address):
 def test_exact_configured_private_origin_only(monkeypatch):
     """仅精确匹配的私网源组 origin 放行，其余拒绝。"""
     def resolve(url, **kwargs):
+        """解析替身：按 origin 拆分并返回固定内网地址。"""
         scheme, host, port = outbound.origin(url)
         return ResolvedOutboundUrl(host, "192.168.1.20", port, url, scheme)
 
