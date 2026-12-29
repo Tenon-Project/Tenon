@@ -118,6 +118,7 @@ def resolve_embedded_worker_queues() -> tuple[str, ...]:
 
 
 def _embedded_consumers() -> tuple[tuple[str, ...], int]:
+    """解析嵌入式 Worker 消费的队列与并发上限（plugin-scheduler 自动补齐依赖队列）。"""
     queues = resolve_embedded_worker_queues()
     default = max(len(queues), 2)
     limit = max(1, int(os.getenv("TENON_EMBEDDED_WORKER_MAX_CONCURRENT") or default))

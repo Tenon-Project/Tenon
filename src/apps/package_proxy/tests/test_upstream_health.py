@@ -54,6 +54,7 @@ class FetchProjectPageTests(TestCase):
     def setUp(self):
         """注入受控 DNS 解析，隔离真实网络。"""
         def resolve(url, **kwargs):
+            """受控 DNS 解析：私网域名固定返回私网地址，其余返回公网地址。"""
             scheme, host, port = outbound.origin(url)
             address = "192.168.1.10" if host == "private.example" else "8.8.8.8"
             return ResolvedOutboundUrl(host, address, port, url, scheme)
@@ -67,6 +68,7 @@ class FetchProjectPageTests(TestCase):
         mirror = _mirror(group)
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """校验请求路径并返回 demo-pkg 向量正文。"""
             assert request.url.path.endswith("/demo-pkg/")
             return httpx.Response(200, text=_demo_body(), headers={"Content-Type": "text/html"})
 
@@ -81,6 +83,7 @@ class FetchProjectPageTests(TestCase):
         group.save()
 
         def handler_alt(request: httpx.Request) -> httpx.Response:
+            """返回 demo-alt 跨域 JSON 向量，验证文件域白名单。"""
             return httpx.Response(
                 200, text=vectors.to_json_body(demo_alt),
                 headers={"Content-Type": "application/vnd.pypi.simple.v1+json"},
@@ -97,6 +100,7 @@ class FetchProjectPageTests(TestCase):
         mirror = _mirror(group)
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """固定返回 404 模拟缺包。"""
             return httpx.Response(404, text="not found")
 
         with _transport_client(handler) as client:
@@ -112,6 +116,7 @@ class FetchProjectPageTests(TestCase):
         mirror = _mirror(group)
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """固定返回 429 并携带 Retry-After 头。"""
             return httpx.Response(429, headers={"Retry-After": "30"})
 
         with _transport_client(handler) as client:
@@ -130,6 +135,7 @@ class FetchProjectPageTests(TestCase):
         )
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """登记镜像 302 重定向，目标页含公网文件链接。"""
             if request.url.host == "mirror-b.example":
                 return httpx.Response(302, headers={"Location": "https://index.example/demo-pkg/"})
             return httpx.Response(200, text='<a href="https://files.pythonhosted.org/packages/pkg.whl">pkg.whl</a>',
@@ -145,6 +151,7 @@ class FetchProjectPageTests(TestCase):
         mirror = _mirror(group)
         seen = []
         def redirect(request):
+            """重定向到私网地址，验证私网重定向被拒。"""
             seen.append(request.url.host)
             return httpx.Response(302, headers={"Location": "https://private.example/simple/demo/"})
         with _transport_client(redirect) as client:
@@ -152,6 +159,7 @@ class FetchProjectPageTests(TestCase):
                 fetch_project_page(mirror, "demo", client=client)
         self.assertEqual(seen, ["mirror.example"])
         def mixed(request):
+            """返回混合私网/非安全/公网文件链接，仅公网安全候选保留。"""
             return httpx.Response(200, text=(
                 '<a href="https://private.example/private.whl">private.whl</a>'
                 '<a href="http://files.example/insecure.whl">insecure.whl</a>'
@@ -165,6 +173,7 @@ class FetchProjectPageTests(TestCase):
         """显式配置的私网镜像同源允许。"""
         mirror = _mirror(_group(), "https://private.example/simple")
         def handler(request):
+            """返回私网同源相对链接页面。"""
             return httpx.Response(200, text='<a href="/packages/pkg.whl">pkg.whl</a>',
                                   headers={"Content-Type": "text/html"})
         with _transport_client(handler) as client:
@@ -177,6 +186,7 @@ class FetchProjectPageTests(TestCase):
         mirror = _mirror(group)
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """返回超过响应体上限的内容。"""
             return httpx.Response(200, content=b"x" * (upstream.MAX_INDEX_BODY_BYTES + 1))
 
         with _transport_client(handler) as client:
@@ -189,6 +199,7 @@ class FetchProjectPageTests(TestCase):
         mirror = _mirror(group)
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """返回 502 错误页 HTML。"""
             return httpx.Response(
                 200, text="<html><body><h1>502 Bad Gateway</h1></body></html>",
                 headers={"Content-Type": "text/html"},
@@ -210,6 +221,7 @@ class HealthProbeTests(TestCase):
         mirror = _mirror(group)
 
         def handler(request: httpx.Request) -> httpx.Response:
+            """返回健康探测用的正常项目页。"""
             return httpx.Response(200, text=_demo_body(), headers={"Content-Type": "text/html"})
 
         # probe 内部自建客户端：通过 httpx.MockTransport 无法注入 fetch_project_page

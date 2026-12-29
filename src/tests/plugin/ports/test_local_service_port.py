@@ -15,6 +15,7 @@ class _FakeProcess:
     """记录终止状态的受控进程替身。"""
 
     def __init__(self) -> None:
+        """初始化伪 PID 与空退出码。"""
         self.pid = 4321
         self.return_code: int | None = None
 
@@ -62,6 +63,7 @@ class _OversizedStreamingResponse:
     headers = {'Content-Type': 'application/octet-stream'}
 
     def __init__(self) -> None:
+        """初始化连接未关闭标志。"""
         self.closed = False
 
     @property
@@ -83,6 +85,7 @@ class _FakeHttpClient:
     """记录代理请求的本地 HTTP 客户端。"""
 
     def __init__(self) -> None:
+        """初始化请求调用记录列表。"""
         self.calls: list[dict[str, object]] = []
 
     def request(self, method: str, url: str, **kwargs: object) -> _FakeHttpResponse:
@@ -95,6 +98,7 @@ class _OversizedHttpClient:
     """返回超限流式响应的 HTTP 客户端。"""
 
     def __init__(self) -> None:
+        """预置超限流式响应实例。"""
         self.response = _OversizedStreamingResponse()
 
     def request(self, method: str, url: str, **kwargs: object) -> _OversizedStreamingResponse:

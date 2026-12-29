@@ -228,16 +228,21 @@ def _plugin_with_sso(monkeypatch):
     import backend
 
     class Service:
+        """假 SSO 服务：校验调用参数并返回预设票据与断言结果。"""
+
         def issue_ticket(self, **kwargs):
+            """校验用户参数后返回签名票据。"""
             assert kwargs["user_id"] == 42
             assert kwargs["gitea_username"] == "sm-u-42"
             return "signed-ticket"
 
         def exchange_ticket(self, ticket):
+            """校验票据后返回断言与跳转路径。"""
             assert ticket == "signed-ticket"
             return {"assertion": "a" * 40, "next_path": "/org/demo", "expires_in": 7200}
 
         def resolve_assertion(self, assertion):
+            """校验断言后返回用户身份信息。"""
             assert assertion == "a" * 40
             return {
                 "user_id": 42,
@@ -246,6 +251,7 @@ def _plugin_with_sso(monkeypatch):
             }
 
         def revoke_assertion_sessions(self, assertion):
+            """校验断言后返回撤销的会话数。"""
             assert assertion == "a" * 40
             return 1
 

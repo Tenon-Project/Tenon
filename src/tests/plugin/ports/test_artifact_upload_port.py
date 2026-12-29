@@ -167,6 +167,7 @@ def test_request_upload_emits_audit_event(adapter, actor):
     captured: dict = {}
 
     def _capture(**kwargs):
+        """捕获审计事件的关键参数供断言。"""
         captured["user"] = kwargs["actor"]
         captured["action"] = kwargs["action_id"]
         captured["content"] = kwargs["content"]

@@ -25,6 +25,7 @@ class PluginWorkerPortAdapter:
     """将插件 Worker handler 安全绑定到宿主任务队列。"""
 
     def __init__(self, plugin, context):
+        """记录插件实例与上下文，初始化 handler 与终态失败 handler 注册表。"""
         self._plugin = plugin
         self._context = context
         self._registered_handlers: dict[str, Callable] = {}
@@ -32,13 +33,16 @@ class PluginWorkerPortAdapter:
 
     @property
     def plugin_id(self) -> str:
+        """返回插件标识（优先取插件实例，回退上下文声明）。"""
         return str(self._plugin.plugin_id or self._context.plugin_id).strip()
 
     def _require_permission(self, permission: str) -> None:
+        """校验插件声明了指定权限，缺失时抛 PermissionError。"""
         if not self._context.has_permission(permission):
             raise PermissionError(f"插件 {self.plugin_id} 缺少权限: {permission}")
 
     def _validate_task_name(self, task_type: str) -> str:
+        """校验任务名非空且位于插件自身命名空间内，返回规范化任务名。"""
         task_name = str(task_type or "").strip()
         if not task_name:
             raise ValueError("task_type 不能为空")
@@ -53,9 +57,24 @@ class PluginWorkerPortAdapter:
         return task_name
 
     def _sdk_context(self):
+        """返回插件绑定的 SDK 调用上下文。"""
         return self._plugin._bound_sdk_context()
 
     def _invoke_handler(self, handler: Callable, *args, **kwargs):
+        """在调用上下文与 SDK 绑定中执行 handler，异常转为未确认执行错误并捕获转储。
+
+        Args:
+            handler: 待执行的 Worker handler。
+            *args: 任务负载位置参数。
+            **kwargs: 任务负载关键字参数。
+
+        Returns:
+            handler 的返回值。
+
+        Raises:
+            PluginError: handler 抛出的插件受控错误原样透传。
+            PluginExecutionUnconfirmed: 其他异常转为结果待核对错误。
+        """
         from src.apps.plugin.core.invocation import (
             InvocationContextManager,
             create_invocation_context,
@@ -91,9 +110,14 @@ class PluginWorkerPortAdapter:
                     ) from None
 
     def _wrap_handler(self, handler: Callable, *, timeout_seconds: int | None = None) -> Callable:
+        """把 handler 包装为经沙箱受限执行（或沙箱关闭时直接执行）的队列处理器。"""
+
         @wraps(handler)
         def wrapped(*args, **kwargs):
+            """包装体：按沙箱开关选择直接调用或沙箱执行，未确认结果转为专用错误。"""
+
             def invoke(*invoke_args, **invoke_kwargs):
+                """以本适配器的调用上下文执行原始 handler。"""
                 return self._invoke_handler(
                     handler,
                     *invoke_args,
@@ -130,6 +154,7 @@ class PluginWorkerPortAdapter:
         idempotency_key: str | None = None,
         delay_seconds: int = 0,
     ):
+        """校验权限与专用队列访问后，把任务投递到宿主任务队列。"""
         self._require_permission("worker.enqueue")
         require_reserved_worker_queue_access(self.plugin_id, queue, task_type)
         with trusted_internal_imports():
@@ -145,6 +170,7 @@ class PluginWorkerPortAdapter:
             )
 
     def register_handler(self, task_type: str, handler: Callable, timeout_seconds: int | None = None, *, lane: str = ""):
+        """注册 Worker handler：校验权限、命名空间、类型与数量上限后包装入宿主注册表。"""
         self._require_permission("worker.handler")
         task_name = self._validate_task_name(task_type)
         from src.apps.plugin.core.dedicated_queue import SHARED_PLUGIN_LANES
@@ -196,6 +222,7 @@ class PluginWorkerPortAdapter:
         return handler
 
     def unregister_handler(self, task_type: str) -> bool:
+        """注销本插件注册的 Worker handler 与终态失败 handler，返回是否移除成功。"""
         task_name = str(task_type or "").strip()
         wrapped = self._registered_handlers.pop(task_name, None)
         self._registered_terminal_failure_handlers.pop(task_name, None)
@@ -211,6 +238,7 @@ class PluginWorkerPortAdapter:
         task_type: str,
         handler: Callable,
     ):
+        """为已注册的 Worker handler 登记终态失败处理器（须先注册主 handler）。"""
         self._require_permission("worker.handler")
         task_name = self._validate_task_name(task_type)
         if task_name not in self._registered_handlers:
@@ -234,6 +262,7 @@ class PluginWorkerPortAdapter:
         return handler
 
     def list_handlers(self) -> list[str]:
+        """返回本插件已注册的 Worker 任务名（排序）。"""
         return sorted(self._registered_handlers)
 
 

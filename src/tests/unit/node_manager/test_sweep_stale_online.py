@@ -253,6 +253,7 @@ class SweepSelfHealOnlineTests(TestCase):
         def _route_check_with_race(node_uuid: str) -> object:
             # 模拟另一实例在快照与条件更新之间完成自愈：
             # 本次 sweep 的 filter(online=False).update 将返回 0 行
+            """模拟另一实例在快照与条件更新之间完成在线自愈。"""
             if node_uuid == str(node.uuid):
                 Node_BaseInfo.objects.filter(pk=node.node_baseinfo.pk).update(online=True)
             return {"gateway_id": "gw-race"}

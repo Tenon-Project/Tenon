@@ -45,6 +45,7 @@ _PLUGIN_STREAM_PREFIX = "plugin/"
 
 
 def _full_stream_id(plugin_id: str, local: str) -> str:
+    """拼接插件标识与本地流名，生成完整流 ID。"""
     return f"{_PLUGIN_STREAM_PREFIX}{plugin_id}/{local}"
 
 
@@ -56,6 +57,11 @@ class PluginStreamConsumer(AsyncWebsocketConsumer):
     _group_name: str = ""
 
     async def connect(self) -> None:
+        """WebSocket 连接处理：校验票据、路径绑定与流注册后加入 channels group。
+
+        关闭码约定：4001 未认证或非 ws_ticket 会话；4003 节点连接或用途不符；
+        4400 路径参数缺失；4403 票据或流策略不匹配；4404 流未注册。
+        """
         self._plugin_id = ""
         self._stream_id = ""
         self._group_name = ""
@@ -122,6 +128,7 @@ class PluginStreamConsumer(AsyncWebsocketConsumer):
         )
 
     async def disconnect(self, close_code: int) -> None:
+        """离开 channels group，释放流订阅资源。"""
         group_name = self._group_name
         if group_name:
             try:
@@ -130,6 +137,7 @@ class PluginStreamConsumer(AsyncWebsocketConsumer):
                 Log.warning(f"[PluginStream] group_discard failed: {exc}")
 
     async def receive(self, text_data=None, bytes_data=None):
+        """单向流：忽略客户端发来的任何内容。"""
         # 单向流：忽略客户端发来的任何内容。
         return None
 
@@ -144,7 +152,7 @@ class PluginStreamConsumer(AsyncWebsocketConsumer):
 
 
 def _guard_stream_response(response, *, authorize):
-    """Authorize each emitted batch; idle keepalive also rechecks access."""
+    """对每个输出批次重新核验访问权限；空闲心跳同样重新检查。"""
     if not response.streaming:
         return HttpResponseForbidden("protected stream requires a locally guarded stream")
     authorized = authorize
@@ -152,6 +160,7 @@ def _guard_stream_response(response, *, authorize):
     original = response._iterator
     if response.is_async:
         async def guarded():
+            """异步批次守卫：逐块重新核验权限，失权或流结束时关闭上游迭代器。"""
             try:
                 async for chunk in upstream:
                     if not await sync_to_async(authorized, thread_sensitive=True)():
@@ -167,6 +176,7 @@ def _guard_stream_response(response, *, authorize):
         response.streaming_content = guarded()
     else:
         def guarded():
+            """同步批次守卫：逐块重新核验权限，失权或流结束时关闭上游迭代器。"""
             try:
                 for chunk in upstream:
                     if not authorized():
@@ -195,6 +205,16 @@ class PluginStreamSSEView(View):
         plugin_id: str,
         stream_id_local: str,
     ) -> HttpResponse:
+        """SSE 请求处理：消费一次性票据、校验流与策略绑定后代理到 django-eventstream。
+
+        Args:
+            request: HTTP 请求。
+            plugin_id: 路径中的插件标识。
+            stream_id_local: 路径中的本地流名。
+
+        Returns:
+            SSE 流式响应；票据、策略或注册校验失败时返回 403/404 错误响应。
+        """
         plugin_id = (plugin_id or "").strip()
         stream_id_local = (stream_id_local or "").strip()
         if not plugin_id or not stream_id_local:
@@ -239,6 +259,7 @@ class PluginStreamSSEView(View):
             return HttpResponseForbidden("stream policy changed")
 
         def declared_authorized():
+            """重新核验声明策略流的订阅权限（含工作区绑定校验）。"""
             return declared_policy is not None and authorize_declared_stream(
                 declared_policy, stream_id_local, payload.get("user_id"),
                 has_binding="workspace_binding" in payload, binding=payload.get("workspace_binding"),

@@ -526,6 +526,7 @@ def _build_constraints(plugin_id: str, model_definition: dict[str, Any]) -> list
     seen_names = set()
 
     def add_unique_constraint(fields: Any, name: str, condition=None):
+        """按去重规则把唯一约束追加到约束列表（同名约束只保留首个）。"""
         name = prefixed_name(_validate_identifier(name, '约束名'))
         if name in seen_names:
             return
@@ -1109,6 +1110,7 @@ def _scoped_foreign_key_check(table_name: str):
     original_check = connection.check_constraints
 
     def _scoped_check(table_names=None):
+        """单表外键校验替代实现：表尚不存在时跳过，否则委托原校验逻辑。"""
         # 首次建表时该表还不存在，``PRAGMA foreign_key_check(<table>)`` 会抛
         # ``no such table``；这种场景没有可校验的外键，直接跳过。
         if not _table_exists(table_name):
@@ -1123,6 +1125,7 @@ def _scoped_foreign_key_check(table_name: str):
 
 
 def _declared_column_rename(field) -> str:
+    """读取字段声明的 renamed_from 历史列名；未声明时返回空串。"""
     try:
         return field.renamed_from
     except AttributeError:

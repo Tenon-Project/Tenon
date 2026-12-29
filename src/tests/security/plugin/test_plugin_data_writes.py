@@ -78,6 +78,7 @@ class _Field:
     """假模型字段，提供仓储所需的字段协议方法。"""
 
     def __init__(self, name, *, unique=False):
+        """记录字段名与唯一性标志。"""
         self.name = name
         self.unique = unique
 
@@ -109,6 +110,7 @@ class _Meta:
     constraints = ()
 
     def __init__(self):
+        """初始化字段字典（含唯一幂等键字段）。"""
         self.fields = {
             "project_id": _Field("project_id"), "status": _Field("status"),
             "version": _Field("version"), "idempotency_key": _Field("idempotency_key", unique=True),
@@ -123,6 +125,7 @@ class _QuerySet:
     """内存假查询集，支持过滤、取首行与行锁计数。"""
 
     def __init__(self, rows, manager):
+        """绑定行集合与所属管理器。"""
         self.rows = rows
         self.manager = manager
 
@@ -151,6 +154,7 @@ class _Manager:
     """假模型管理器，维护内存行集合。"""
 
     def __init__(self):
+        """初始化内存行集合与行锁计数。"""
         self.rows = []
         self.select_for_update_calls = 0
 
@@ -308,6 +312,7 @@ def test_transient_database_lock_is_mapped_to_stable_conflict():
     from unittest.mock import patch
 
     def fail_locked(_self, _grant, _request):
+        """模拟含表名的数据库锁错误。"""
         raise OperationalError("database table is locked: secret_table")
 
     with patch.object(PluginDataRepository, "_get", fail_locked):
@@ -321,6 +326,7 @@ def test_non_transient_database_error_is_mapped_to_stable_unavailable():
     from unittest.mock import patch
 
     def fail_storage(_self, _grant, _request):
+        """模拟含文件路径的磁盘 I/O 错误。"""
         raise OperationalError("disk I/O error: /private/database.sqlite3")
 
     with patch.object(PluginDataRepository, "_get", fail_storage):

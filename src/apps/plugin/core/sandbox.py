@@ -1,3 +1,12 @@
+"""插件沙箱模块：导入守卫、运行期守卫、静态 AST 扫描与受限执行。
+
+为插件代码提供以下安全边界：
+
+- 导入守卫：按插件权限拦截未授权模块导入（_PluginImportFinder）；
+- 运行期守卫：对危险 builtins / os / asyncio 调用打补丁并在插件执行上下文中校验；
+- 静态扫描：ASTValidator 在插件加载期检测禁止导入、危险属性与反射调用；
+- 受限执行：PluginSandbox 提供超时、并发槽位背压与错误归一化。
+"""
 import ast
 import asyncio
 import inspect
@@ -30,6 +39,7 @@ from src.util.logger import Log
 
 
 def _close_worker_connections():
+    """关闭工作线程中的过期数据库连接，避免跨线程复用连接。"""
     close_old_connections()
 
 try:
@@ -134,10 +144,12 @@ ORIGINAL_GETATTR = builtins.getattr
 
 
 def _matches_module(name: str, blocked_name: str) -> bool:
+    """判断模块名是否等于被禁模块名或是其子模块。"""
     return name == blocked_name or name.startswith(f'{blocked_name}.')
 
 
 def _is_module_blocked(fullname: str, blocked_modules: Set[str]) -> bool:
+    """判断模块名是否命中任一被禁模块。"""
     return any(_matches_module(fullname, blocked) for blocked in blocked_modules)
 
 
@@ -145,6 +157,7 @@ _CRITICAL_BLOCKED = None
 
 
 def _get_critical_blocked():
+    """惰性加载并缓存关键被禁模块集合。"""
     global _CRITICAL_BLOCKED
     if _CRITICAL_BLOCKED is None:
         from src.apps.plugin.permissions import get_critical_blocked_modules
@@ -153,10 +166,26 @@ def _get_critical_blocked():
 
 
 class _PluginImportFinder:
+    """sys.meta_path 导入 finder：按当前插件上下文与权限拦截未授权导入。"""
+
     def __init__(self):
+        """初始化 finder 并缓存基础被禁模块集合。"""
         self._base_blocked = set(BLOCKED_MODULES_BASE)
 
     def find_spec(self, fullname, path, target=None):
+        """导入守卫入口：校验当前插件上下文是否允许导入目标模块。
+
+        Args:
+            fullname: 被导入模块的完整名称。
+            path: 包导入的搜索路径。
+            target: 导入机制传入的目标模块提示。
+
+        Returns:
+            始终返回 None 以交由默认导入机制处理；需要拦截时抛异常。
+
+        Raises:
+            ImportError: 插件无权导入目标模块时。
+        """
         ctx = _plugin_context.get()
         if ctx is None:
             return None
@@ -186,12 +215,15 @@ class _PluginImportFinder:
         return None
 
     def _matches_prefix(self, name: str, prefix: str) -> bool:
+        """判断模块名是否等于给定前缀或是其子模块。"""
         return name == prefix or name.startswith(f'{prefix}.')
 
     def _is_sensitive_internal_import(self, name: str) -> bool:
+        """判断模块名是否属于不对插件开放的敏感内部路径。"""
         return any(self._matches_prefix(name, item) for item in SENSITIVE_INTERNAL_PATHS)
 
     def _is_public_internal_import(self, name: str, permissions: List[str]) -> bool:
+        """判断内部宿主模块是否允许插件导入（公开白名单 + 权限校验）。"""
         for prefix, required_permissions in SAFE_BUSINESS_IMPORTS.items():
             if self._matches_prefix(name, prefix):
                 return _has_any_permission(permissions, required_permissions)
@@ -216,10 +248,12 @@ class _PluginImportFinder:
         return False
 
     def _get_current_plugin_id(self) -> str:
+        """返回当前上下文的插件 ID；无上下文时返回 unknown。"""
         ctx = _plugin_context.get()
         return ctx.get('plugin_id', 'unknown') if ctx else 'unknown'
 
     def _is_safe_internal_import(self, name: str, permissions: List[str]) -> bool:
+        """判断内部导入是否被受信导入标记或公开白名单放行。"""
         if _trusted_internal_import.get():
             return True
         return self._is_public_internal_import(name, permissions)
@@ -290,6 +324,7 @@ def _execution_import_guard():
 
 def enter_plugin_context(plugin_id: str, permissions: Optional[List[str]] = None,
                          plugin_dir: str = None, sandbox_disabled: bool = False):
+    """设置当前插件执行上下文（ID、权限、目录、沙箱开关），返回用于恢复的令牌。"""
     return _plugin_context.set({
         'plugin_id': plugin_id,
         'permissions': permissions or [],
@@ -299,6 +334,7 @@ def enter_plugin_context(plugin_id: str, permissions: Optional[List[str]] = None
 
 
 def exit_plugin_context(token=None):
+    """退出插件上下文：有令牌时按令牌恢复，否则直接清空。"""
     if token is not None:
         _plugin_context.reset(token)
     else:
@@ -314,6 +350,7 @@ def current_plugin_id() -> str:
 
 
 def _active_runtime_context() -> Optional[Dict[str, Any]]:
+    """返回当前生效的运行时守卫上下文；守卫未激活或沙箱关闭时返回 None。"""
     if not _runtime_guard_active.get():
         return None
     ctx = _plugin_context.get()
@@ -344,7 +381,21 @@ def _is_authorized_dependency_import(ctx, caller_globals=None) -> bool:
 
 
 def _blocked_runtime_call_factory(original_func, name: str):
+    """构造危险函数调用的拦截包装器（插件上下文内拒绝，宿主路径放行）。"""
+
     def _inner(*args, **kwargs):
+        """包装体：守卫未激活或调用方可信时透传，插件帧调用则抛 PermissionError。
+
+        Args:
+            *args: 原调用的位置参数。
+            **kwargs: 原调用的关键字参数。
+
+        Returns:
+            原函数的返回值。
+
+        Raises:
+            PermissionError: 插件帧调用危险函数时。
+        """
         if not _runtime_guard_active.get():
             if name == 'eval' and len(args) == 1 and not kwargs:
                 try:
@@ -369,6 +420,19 @@ def _blocked_runtime_call_factory(original_func, name: str):
 
 
 def _guarded_getattr(obj, name, *default):
+    """守卫版 getattr：拦截插件帧对危险属性的访问，保留默认值语义。
+
+    Args:
+        obj: 目标对象。
+        name: 被访问的属性名。
+        *default: 属性不存在时的默认值。
+
+    Returns:
+        属性值或默认值。
+
+    Raises:
+        PermissionError: 插件帧访问危险属性名时。
+    """
     if not _runtime_guard_active.get():
         return ORIGINAL_GETATTR(obj, name, *default)
     try:
@@ -394,6 +458,7 @@ def _guarded_getattr(obj, name, *default):
 
 
 def _guarded_globals():
+    """守卫版 globals：禁止插件帧获取调用方全局命名空间以防沙箱逃逸。"""
     try:
         caller_globals = sys._getframe(1).f_globals
     except ValueError:
@@ -415,6 +480,7 @@ def _guarded_globals():
 
 
 def _called_from_plugin_frame(caller_globals=None) -> bool:
+    """判断调用方帧是否属于当前插件代码（插件模块名或绑定的 callable globals）。"""
     ctx = _plugin_context.get()
     if ctx is None:
         return False
@@ -429,6 +495,7 @@ def _called_from_plugin_frame(caller_globals=None) -> bool:
 
 
 def guarded_exec(byte_code, globals_dict):
+    """使用原始 exec 执行字节码（供沙箱内部受信路径使用）。"""
     return ORIGINAL_EXEC(byte_code, globals_dict)
 
 
@@ -436,6 +503,7 @@ _INTERNAL_HOST_ROOTS = frozenset({'apps', 'middleware', 'consumers', 'util', 'dj
 
 
 def _is_internal_host_module(fullname: str) -> bool:
+    """判断模块名是否属于宿主内部模块树（apps/middleware/consumers/util/django/Tenon）。"""
     parts = fullname.split('.')
     if parts[0] in _INTERNAL_HOST_ROOTS:
         return True
@@ -443,6 +511,7 @@ def _is_internal_host_module(fullname: str) -> bool:
 
 
 def _assert_module_import_allowed(fullname: str, plugin_id: str, permissions: List[str]):
+    """校验插件是否允许导入给定模块，不允许时抛 ImportError。"""
     blocked = get_blocked_modules_for_permissions(permissions)
     if _is_module_blocked(fullname, blocked):
         raise ImportError(f"插件无权导入模块: {fullname}")
@@ -454,6 +523,7 @@ def _assert_module_import_allowed(fullname: str, plugin_id: str, permissions: Li
 
 @contextlib.contextmanager
 def trusted_internal_imports():
+    """上下文管理器：在作用域内标记内部导入受信，绕过插件导入限制。"""
     token = _trusted_internal_import.set(True)
     try:
         yield
@@ -478,6 +548,7 @@ def host_runtime_context():
 
 
 def _is_plugin_import_caller(globals_dict, plugin_id: str) -> bool:
+    """判断调用方 globals 是否属于插件自身代码帧；非字典 globals 保守视为插件帧。"""
     if not isinstance(globals_dict, dict):
         return True
     module_name = globals_dict.get('__name__', '')
@@ -489,6 +560,21 @@ def _is_plugin_import_caller(globals_dict, plugin_id: str) -> bool:
 
 
 def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    """守卫版 __import__：对插件导入执行权限与白名单检查，并标记第三方依赖导入栈。
+
+    Args:
+        name: 被导入的模块名。
+        globals: 调用方全局命名空间。
+        locals: 调用方局部命名空间。
+        fromlist: from 导入的符号列表。
+        level: 相对导入级别。
+
+    Returns:
+        导入的模块对象。
+
+    Raises:
+        ImportError: 插件无权导入该模块或符号时。
+    """
     if not _runtime_guard_active.get():
         return ORIGINAL_IMPORT(name, globals, locals, fromlist, level)
     ctx = _plugin_context.get()
@@ -523,6 +609,7 @@ def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
 
 
 def _is_path_inside(base_path: str, candidate_path: str) -> bool:
+    """判断候选路径解析符号链接后是否位于基础目录内。"""
     token = _policy_path_resolution.set(True)
     try:
         base_real = os.path.realpath(base_path)
@@ -536,22 +623,27 @@ def _is_path_inside(base_path: str, candidate_path: str) -> bool:
 
 
 def _mode_needs_write(mode: str) -> bool:
+    """判断打开模式是否包含写语义。"""
     return any(flag in mode for flag in ('w', 'a', 'x', '+'))
 
 
 def _mode_needs_read(mode: str) -> bool:
+    """判断打开模式是否包含读语义。"""
     return 'r' in mode or '+' in mode or not _mode_needs_write(mode)
 
 
 def _has_permission(permissions: List[str], permission: str) -> bool:
+    """判断权限列表是否包含给定权限（支持通配匹配）。"""
     return permission_matches(permissions, permission)
 
 
 def _has_any_permission(permissions: List[str], required_permissions) -> bool:
+    """判断权限列表是否满足任一所需权限。"""
     return any(_has_permission(permissions, permission) for permission in required_permissions)
 
 
 def _has_path_permission(permissions: List[str], file_path: str) -> bool:
+    """判断 file.path 或 file.path:<目录> 声明是否授权访问目标文件。"""
     if _has_permission(permissions, 'file.path'):
         return True
     for permission in permissions:
@@ -630,6 +722,7 @@ def _resolve_file_access_path(path, *, dir_fd=None) -> str:
 
 
 def _runtime_data_dir(plugin_id: str) -> str:
+    """返回插件数据目录路径（在受控作用域内解析符号链接）。"""
     token = _policy_path_resolution.set(True)
     try:
         return str(check_data_dir(plugin_id))
@@ -639,6 +732,22 @@ def _runtime_data_dir(plugin_id: str) -> str:
 
 def _assert_file_access(plugin_id: str, permissions: List[str], plugin_dir: str,
                         file_path: str, *, read: bool = False, write: bool = False):
+    """校验插件对目标文件路径的读/写访问权限。
+
+    执行边界：插件源码目录只读、禁止访问其他插件数据目录、数据目录外访问
+    需要显式 file.path 权限声明；受信导入的 Python 库资源只读放行。
+
+    Args:
+        plugin_id: 插件标识。
+        permissions: 插件已声明的权限列表。
+        plugin_dir: 插件源码目录。
+        file_path: 目标文件路径。
+        read: 是否需要读访问。
+        write: 是否需要写访问。
+
+    Raises:
+        PermissionError: 路径访问不被允许时。
+    """
     inside_data_dir = False
     inside_plugin_dir = False
     data_dir = _runtime_data_dir(plugin_id) if plugin_dir else None
@@ -675,7 +784,10 @@ def _assert_file_access(plugin_id: str, permissions: List[str], plugin_dir: str,
 
 
 def _guarded_open_factory(original_open):
+    """构造打开文件前执行文件访问授权的 open 包装器。"""
+
     def _guarded_open(file, mode='r', *args, **kwargs):
+        """open 包装体：按打开模式校验读写权限后调用原始实现。"""
         ctx = _active_runtime_context()
         if ctx is None:
             return original_open(file, mode, *args, **kwargs)
@@ -699,7 +811,10 @@ def _guarded_open_factory(original_open):
 
 
 def _guarded_os_open_factory(original_open):
+    """构造 os.open 的文件访问授权包装器。"""
+
     def _guarded_os_open(path, flags, mode=0o777, *args, **kwargs):
+        """os.open 包装体：按 flags 解析读写语义并校验文件访问权限。"""
         ctx = _active_runtime_context()
         if ctx is None:
             return original_open(path, flags, mode, *args, **kwargs)
@@ -721,7 +836,10 @@ def _guarded_os_open_factory(original_open):
 
 
 def _guarded_path_mutation_factory(original_func, operation: str):
+    """构造路径变更操作（mkdir/remove/chmod 等）的写权限校验包装器。"""
+
     def _guarded_path_mutation(path, *args, **kwargs):
+        """路径变更包装体：校验写权限；持有 file.read 时允许重建数据目录根。"""
         ctx = _active_runtime_context()
         if ctx is None:
             return original_func(path, *args, **kwargs)
@@ -750,7 +868,10 @@ def _guarded_path_mutation_factory(original_func, operation: str):
 
 
 def _guarded_path_read_factory(original_func, operation: str):
+    """构造路径 stat 类读取操作（stat/lstat/readlink）的读权限校验包装器。"""
+
     def _guarded_path_read(path, *args, **kwargs):
+        """路径读取包装体：校验读权限；数据目录内 stat 按写权限放宽。"""
         ctx = _active_runtime_context()
         if ctx is None or _policy_path_resolution.get():
             return original_func(path, *args, **kwargs)
@@ -782,7 +903,10 @@ def _guarded_path_read_factory(original_func, operation: str):
 
 
 def _guarded_listdir_factory(original_func):
+    """构造目录列举的读权限校验包装器。"""
+
     def _guarded_listdir(path=None, *args, **kwargs):
+        """os.listdir 包装体：列举前校验目标目录读权限。"""
         ctx = _active_runtime_context()
         if ctx is None:
             return original_func(path, *args, **kwargs)
@@ -801,7 +925,10 @@ def _guarded_listdir_factory(original_func):
 
 
 def _guarded_scandir_factory(original_func):
+    """构造 os.scandir 的读权限校验包装器。"""
+
     def _guarded_scandir(path=None, *args, **kwargs):
+        """os.scandir 包装体：扫描前校验目标目录读权限。"""
         ctx = _active_runtime_context()
         if ctx is None:
             return original_func(path, *args, **kwargs)
@@ -821,7 +948,10 @@ def _guarded_scandir_factory(original_func):
 
 
 def _guarded_asyncio_background_factory(original_func, operation: str):
+    """构造后台异步任务创建（create_task 等）的 runtime.async 权限校验包装器。"""
+
     def _guarded_asyncio_background(*args, **kwargs):
+        """后台异步任务包装体：缺少 runtime.async 权限时抛 PermissionError。"""
         ctx = _active_runtime_context()
         if ctx is not None:
             permissions = ctx.get('permissions', [])
@@ -834,7 +964,10 @@ def _guarded_asyncio_background_factory(original_func, operation: str):
 
 
 def _guarded_two_path_mutation_factory(original_func, operation: str):
+    """构造双路径变更操作（rename/replace）的双端写权限校验包装器。"""
+
     def _guarded_two_path_mutation(src, dst, *args, **kwargs):
+        """双路径操作包装体：对源与目标路径分别校验写权限后执行。"""
         ctx = _active_runtime_context()
         if ctx is None:
             return original_func(src, dst, *args, **kwargs)
@@ -851,7 +984,10 @@ def _guarded_two_path_mutation_factory(original_func, operation: str):
 
 
 def _guarded_thread_start_factory(original_start):
+    """构造线程启动包装器：新线程内继承调用方上下文，保证插件守卫随线程生效。"""
+
     def _guarded_thread_start(self, *args, **kwargs):
+        """Thread.start 包装体：插件上下文内启动时，用上下文副本包装目标函数。"""
         if _active_runtime_context() is not None:
             ctx = copy_context()
             try:
@@ -860,6 +996,7 @@ def _guarded_thread_start_factory(original_start):
                 original_target = None
             if original_target is not None:
                 def _target_with_context(*target_args, **target_kwargs):
+                    """在复制的上下文中执行原始目标函数。"""
                     return ctx.run(original_target, *target_args, **target_kwargs)
 
                 self._target = _target_with_context
@@ -872,13 +1009,16 @@ class _RuntimeGuardEnvironment(MutableMapping):
     """进程级环境代理；仅在插件执行上下文中隐藏并拒绝修改宿主环境。"""
 
     def __init__(self, delegate):
+        """持有被代理的真实环境映射。"""
         self._delegate = delegate
 
     @staticmethod
     def _blocked() -> bool:
+        """判断当前执行上下文是否处于插件内（环境需隐藏并拒绝修改）。"""
         return _active_runtime_context() is not None
 
     def __getitem__(self, key):
+        """读取环境变量；插件上下文内抛出 KeyError（环境对插件隐藏）。"""
         if self._blocked():
             raise KeyError(key)
         return self._delegate[key]
@@ -902,6 +1042,7 @@ class _RuntimeGuardEnvironment(MutableMapping):
         return _is_authorized_dependency_import(ctx, caller_globals)
 
     def __setitem__(self, key, value):
+        """写入环境变量；插件帧拒绝，仅授权第三方依赖栈放行。"""
         if self._blocked():
             try:
                 caller_globals = sys._getframe(1).f_globals
@@ -915,6 +1056,7 @@ class _RuntimeGuardEnvironment(MutableMapping):
         self._delegate[key] = value
 
     def __delitem__(self, key):
+        """删除环境变量；插件帧拒绝，仅授权第三方依赖栈放行。"""
         if self._blocked():
             try:
                 caller_globals = sys._getframe(1).f_globals
@@ -928,22 +1070,25 @@ class _RuntimeGuardEnvironment(MutableMapping):
         del self._delegate[key]
 
     def __iter__(self):
+        """迭代环境变量键；插件上下文内返回空迭代器。"""
         if self._blocked():
             return iter(())
         return iter(self._delegate)
 
     def __len__(self):
+        """返回环境变量数量；插件上下文内返回 0。"""
         if self._blocked():
             return 0
         return len(self._delegate)
 
     def __repr__(self):
+        """返回环境映射表示；插件上下文内返回空映射表示。"""
         if self._blocked():
             return '{}'
         return repr(self._delegate)
 
     def copy(self):
-        """Match os._Environ.copy while preserving runtime redaction."""
+        """匹配 os._Environ.copy 语义，同时保留运行期环境隐藏。"""
         if self._blocked():
             return {}
         return self._delegate.copy()
@@ -1016,6 +1161,7 @@ def _install_runtime_guard_patches() -> None:
 
 @contextlib.contextmanager
 def runtime_guard():
+    """上下文管理器：安装进程级运行期守卫补丁并在作用域内激活守卫检查。"""
     _install_runtime_guard_patches()
     token = _runtime_guard_active.set(True)
     try:
@@ -1051,6 +1197,7 @@ BLOCKED_ATTRIBUTE_NAMES = {
 
 
 def plugin_guarded_attribute(obj, name):
+    """RestrictedPython 属性访问守卫：拒绝危险与私有属性名，仅接受映射载荷。"""
     if name in BLOCKED_ATTRIBUTE_NAMES:
         raise AttributeError(
             f'"_attribute_" not allowed to access dangerous name "{name}"'
@@ -1065,6 +1212,17 @@ def plugin_guarded_attribute(obj, name):
 
 
 def build_restricted_globals(plugin_id: str) -> Dict:
+    """构建 RestrictedPython 执行用全局字典。
+
+    移除 exec/eval/compile/__import__/breakpoint 等危险内建，注入属性访问、
+    下标、迭代与打印收集守卫，并写入插件模块名。
+
+    Args:
+        plugin_id: 插件标识，用于生成执行模块名。
+
+    Returns:
+        插件代码编译执行时使用的全局字典。
+    """
     globals_dict = safe_globals.copy()
 
     globals_dict['__builtins__'] = {
@@ -1086,6 +1244,8 @@ def build_restricted_globals(plugin_id: str) -> Dict:
 
 
 class ASTValidator:
+    """插件源码静态 AST 扫描器：检测禁止导入、危险属性与受限反射调用。"""
+
     BLOCKED_ATTRIBUTE_NAMES = BLOCKED_ATTRIBUTE_NAMES
     BLOCKED_REFLECTION_FUNCTIONS = {
         'setattr', 'delattr',
@@ -1095,6 +1255,17 @@ class ASTValidator:
     @staticmethod
     def validate(source_code: str, filepath: str = '', blocked_modules: Optional[Set[str]] = None,
                  *, sink_strings: Optional[List[str]] = None) -> List[str]:
+        """静态扫描插件源码并返回违规告警列表。
+
+        Args:
+            source_code: 插件源码文本。
+            filepath: 文件路径，用于告警定位。
+            blocked_modules: 被禁模块集合；缺省为基础与网络被禁集合。
+            sink_strings: 可选输出参数，收集进入 exec/eval/compile 等动态执行汇点的字符串。
+
+        Returns:
+            告警字符串列表；空列表表示扫描通过。
+        """
         if blocked_modules is None:
             blocked_modules = BLOCKED_MODULES_BASE | BLOCKED_MODULES_NETWORK
         warnings = []
@@ -1231,6 +1402,17 @@ def _collect_dynamic_execution_strings(source_code: str) -> List[str]:
 
 
 def _dynamic_strings_from_nodes(nodes) -> List[str]:
+    """从 AST 节点中提取进入 exec/eval/compile 等动态执行汇点的字符串。
+
+    覆盖两类形态：直接作为汇点实参的常量（含全常量 f-string 与常量拼接），
+    以及经常量赋值绑定后传入汇点的变量实参。
+
+    Args:
+        nodes: AST 节点可迭代对象。
+
+    Returns:
+        可静态确定的动态执行字符串列表。
+    """
     sink_strings: List[str] = []
     sink_names: Set[str] = set()
     bound_strings: Dict[str, str] = {}
@@ -1271,6 +1453,7 @@ def _dynamic_strings_from_nodes(nodes) -> List[str]:
 
 
 def _callable_diagnostic_name(func):
+    """提取可调用对象的名称用于诊断；无法提取时返回空串。"""
     try:
         return func.__name__
     except AttributeError:
@@ -1278,6 +1461,15 @@ def _callable_diagnostic_name(func):
 
 
 class PluginSandbox:
+    """插件沙箱执行器：单例，提供受限执行、超时、并发背压与错误归一化。
+
+    职责：
+
+    - 插件代码静态扫描与受限编译（validate_plugin_code / compile_restricted_code）；
+    - 同步与异步执行入口，执行期间启用导入守卫与运行期守卫（execute_safe / execute_safe_async）；
+    - 有界并发槽位与排队超时背压，容量耗尽转化为可重试错误。
+    """
+
     _scan_lock = threading.Lock()
     _clean_scans = OrderedDict()
     _scan_capacity = 4096
@@ -1287,6 +1479,7 @@ class PluginSandbox:
     _SYNC_EXECUTOR_MAX_WORKERS = PLUGIN_SYNC_WORKERS
 
     def __new__(cls):
+        """创建或返回沙箱单例，初始化同步执行器与并发槽位。"""
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
@@ -1361,12 +1554,25 @@ class PluginSandbox:
             instance._ensure_sync_executor()
 
     def activate(self):
+        """激活沙箱：安装插件导入守卫。"""
         install_import_guard()
 
     def deactivate(self):
+        """停用沙箱：移除插件导入守卫。"""
         uninstall_import_guard()
 
     def validate_plugin_code(self, plugin_dir: str, permissions: Optional[List[str]] = None) -> List[str]:
+        """静态扫描插件 backend 目录的全部 Python 文件并返回违规列表。
+
+        以文件路径、内容摘要与被禁模块集合为键缓存干净扫描结果，避免重复扫描。
+
+        Args:
+            plugin_dir: 插件安装目录。
+            permissions: 插件已声明权限列表，用于计算被禁模块集合。
+
+        Returns:
+            告警字符串列表；空列表表示扫描通过。
+        """
         warnings = []
         backend_dir = os.path.join(plugin_dir, 'backend')
         if not os.path.isdir(backend_dir):
@@ -1375,6 +1581,7 @@ class PluginSandbox:
         blocked = get_blocked_modules_for_permissions(permissions or [])
 
         def report_walk_error(error: OSError) -> None:
+            """把目录遍历失败记录为告警。"""
             warnings.append(f"{error.filename}: 无法扫描插件目录: {error.strerror}")
 
         for root, dirs, files in os.walk(backend_dir, onerror=report_walk_error):
@@ -1435,6 +1642,7 @@ class PluginSandbox:
         return warnings
 
     def compile_restricted_code(self, source_code: str, filename: str = '<plugin>'):
+        """使用 RestrictedPython 编译插件源码；不可用或编译失败时回退标准编译。"""
         if RESTRICTED_PYTHON_AVAILABLE:
             try:
                 byte_code = compile_restricted(source_code, filename, 'exec')
@@ -1447,10 +1655,12 @@ class PluginSandbox:
     def execute_safe(self, plugin_id: str, func: Callable, *args, permissions: Optional[List[str]] = None,
                      plugin_dir: str = None, sandbox_disabled: bool = False, timeout: int | None = None,
                      **kwargs) -> Any:
+        """在沙箱保护下同步执行插件函数并返回结果。"""
         return self._execute_safe_impl(plugin_id, func, args, kwargs, permissions, plugin_dir,
                                        sandbox_disabled, timeout, None)
 
     def _execute_dedicated_route(self, plugin_id, execution_grant, func, args, kwargs, permissions, plugin_dir):
+        """经专用路由（如日志导出）执行插件函数：校验执行许可并使用独立并发槽位与超时。"""
         with trusted_internal_imports():
             from src.apps.plugin.core.route_execution_policy import require_current_route_execution_grant
         require_current_route_execution_grant(plugin_id, execution_grant)
@@ -1459,6 +1669,25 @@ class PluginSandbox:
 
     def _execute_safe_impl(self, plugin_id, func, args, kwargs, permissions, plugin_dir,
                            sandbox_disabled, timeout, route_slots):
+        """提交插件函数到同步执行器并按超时等待结果，超时与异常归一化为插件执行错误。
+
+        Args:
+            plugin_id: 插件标识。
+            func: 待执行的插件函数。
+            args: 位置参数。
+            kwargs: 关键字参数。
+            permissions: 插件已声明权限列表。
+            plugin_dir: 插件源码目录。
+            sandbox_disabled: 是否关闭沙箱。
+            timeout: 执行超时秒数；None 表示按插件级或默认值解析。
+            route_slots: 专用路由并发槽位（可选）。
+
+        Returns:
+            插件函数的返回值。
+
+        Raises:
+            PluginExecutionError: 执行超时或出错时。
+        """
         timeout = self._resolve_timeout(plugin_id, timeout)
         future = self._submit_sync(plugin_id, func, args, kwargs, permissions, plugin_dir,
                                    sandbox_disabled, route_slots, PLUGIN_SYNC_QUEUE_TIMEOUT_SECONDS)
@@ -1508,10 +1737,32 @@ class PluginSandbox:
 
     def _submit_sync(self, plugin_id, func, args, kwargs, permissions, plugin_dir,
                      sandbox_disabled, route_slots, queue_timeout):
+        """提交插件函数到同步执行器，带并发槽位与排队超时背压。
+
+        Args:
+            plugin_id: 插件标识。
+            func: 待执行的插件函数。
+            args: 位置参数。
+            kwargs: 关键字参数。
+            permissions: 插件已声明权限列表。
+            plugin_dir: 插件源码目录。
+            sandbox_disabled: 是否关闭沙箱。
+            route_slots: 专用路由并发槽位（可选）。
+            queue_timeout: 排队等待槽位的最大秒数。
+
+        Returns:
+            已提交任务的 Future。
+
+        Raises:
+            PluginExecutionError: 并发槽位或专用路由槽位耗尽时。
+        """
         caller_context = copy_context()
 
         def run_with_context():
+            """在调用方上下文副本中执行插件调用，前后关闭过期数据库连接。"""
+
             def invoke():
+                """进入插件上下文并在导入守卫与运行期守卫双重保护下执行目标函数，异常归一化。"""
                 token = enter_plugin_context(plugin_id, permissions, plugin_dir, sandbox_disabled)
                 context = _plugin_context.get()
                 try:
@@ -1603,6 +1854,7 @@ class PluginSandbox:
             raise
 
         def release_slots(_future):
+            """任务完成后释放并发槽位与专用路由槽位。"""
             slots.release()
             if route_slots is not None:
                 route_slots.release()
@@ -1612,6 +1864,25 @@ class PluginSandbox:
 
     async def execute_safe_async(self, plugin_id: str, func: Callable, *args, permissions: Optional[List[str]] = None,
                                  plugin_dir: str = None, sandbox_disabled: bool = False, **kwargs) -> Any:
+        """异步执行插件函数：协程函数直接 await，普通函数委托同步执行器。
+
+        应用插件级超时，并把超时、导入被阻止与执行错误归一化为 PluginExecutionError。
+
+        Args:
+            plugin_id: 插件标识。
+            func: 待执行的插件函数。
+            *args: 位置参数。
+            permissions: 插件已声明权限列表。
+            plugin_dir: 插件源码目录。
+            sandbox_disabled: 是否关闭沙箱。
+            **kwargs: 关键字参数。
+
+        Returns:
+            插件函数的返回值。
+
+        Raises:
+            PluginExecutionError: 执行超时、导入被阻止或执行出错时。
+        """
         token = enter_plugin_context(plugin_id, permissions, plugin_dir, sandbox_disabled)
         context = _plugin_context.get()
         try:
@@ -1626,6 +1897,7 @@ class PluginSandbox:
             timeout = self._execution_timeouts.get(plugin_id, self._default_timeout)
 
             async def invoke():
+                """异步调用体：协程函数直接 await，普通函数委托同步执行器并包装可等待结果。"""
                 if asyncio.iscoroutinefunction(func):
                     return await func(*args, **kwargs)
                 future = self._submit_sync(plugin_id, func, args, kwargs, permissions, plugin_dir,
@@ -1683,6 +1955,7 @@ class PluginSandbox:
             exit_plugin_context(token)
 
     def set_timeout(self, plugin_id: str, seconds: int):
+        """设置插件级执行超时秒数。"""
         self._execution_timeouts[plugin_id] = seconds
 
     def reset_timeout(self, plugin_id: str):
@@ -1700,7 +1973,7 @@ class PluginSandbox:
 
 
 def _safe_execution_failure(error: Exception) -> tuple[str, str, bool]:
-    """Suppress exception values and traceback formatting only in the raw-output lane."""
+    """仅在原始输出通道内抑制异常值与 traceback 格式化。"""
     from src.apps.plugin.core.crash_dump import SENSITIVE_OUTPUT_ERROR, in_sensitive_output_diagnostics, sensitive_output_error_identity
 
     if in_sensitive_output_diagnostics() or sensitive_output_error_identity(error) is not None:
@@ -1709,6 +1982,8 @@ def _safe_execution_failure(error: Exception) -> tuple[str, str, bool]:
 
 
 class PluginExecutionError(Exception):
+    """插件执行错误：携带插件标识、错误类型、重试元数据与转储标识。"""
+
     def __init__(
         self,
         plugin_id: str,
@@ -1720,6 +1995,17 @@ class PluginExecutionError(Exception):
         dump_id: str = '',
         outcome_unconfirmed: bool = False,
     ):
+        """初始化执行错误。
+
+        Args:
+            plugin_id: 发生错误的插件标识。
+            message: 错误信息。
+            error_type: 错误类型名；缺省为类名。
+            retryable: 是否可重试。
+            retry_after: 建议重试等待秒数。
+            dump_id: 崩溃转储标识。
+            outcome_unconfirmed: 外部副作用结果是否未确认。
+        """
         self.outcome_unconfirmed = outcome_unconfirmed
         self.plugin_id = plugin_id
         self.message = message
@@ -1730,6 +2016,7 @@ class PluginExecutionError(Exception):
         super().__init__(f"插件 {plugin_id} 执行错误: {message}")
 
     def to_dict(self):
+        """序列化为响应字典；存在转储标识时一并携带。"""
         data = {
             'plugin_id': self.plugin_id,
             'error_type': self.error_type,
@@ -1747,12 +2034,14 @@ class PluginExecutionUnconfirmed(PluginExecutionError):
 
 
 def _plugin_outcome_unconfirmed(error: Exception) -> bool:
+    """判断错误是否非插件受控的 PluginError 体系（执行结果未确认）。"""
     from src.plugin_sdk.errors import PluginError
 
     return not isinstance(error, PluginError)
 
 
 def _plugin_retry_metadata(error: Exception) -> tuple[bool, int | None]:
+    """从 PluginError 提取可重试与重试等待元数据；其他异常返回不可重试。"""
     from src.plugin_sdk.errors import PluginError
 
     if not isinstance(error, PluginError):

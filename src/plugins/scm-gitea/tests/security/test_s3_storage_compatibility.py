@@ -1,3 +1,4 @@
+"""scm-gitea S3 存储兼容性测试：清单规范化、RustFS 初始化策略与凭证注入安全。"""
 from src.tests.plugin_modules import plugin_paths_for
 import importlib.util
 import io
@@ -11,6 +12,7 @@ DEPLOY_ROOT = PLUGIN_ROOT / "deploy" / "gitea"
 
 
 def test_inventory_normalizer_converts_rustfs_response_to_inventory_lines(monkeypatch):
+    """RustFS list 响应被规范化为清单行，字段映射正确。"""
     spec = importlib.util.spec_from_file_location(
         "rustfs_inventory",
         DEPLOY_ROOT / "rustfs_inventory.py",
@@ -49,6 +51,7 @@ def test_inventory_normalizer_converts_rustfs_response_to_inventory_lines(monkey
 
 
 def test_rustfs_initializers_use_rc_and_verify_cleanup_policy():
+    """初始化脚本使用 rc 命令与生命周期策略，镜像按摘要锁定且不含 minio/mc。"""
     init_script = (DEPLOY_ROOT / "init-minio.sh").read_text(encoding="utf-8")
     dockerfile = (DEPLOY_ROOT / "backup.Dockerfile").read_text(encoding="utf-8")
 
@@ -60,6 +63,7 @@ def test_rustfs_initializers_use_rc_and_verify_cleanup_policy():
 
 
 def test_user_credentials_are_not_parsed_as_cli_options():
+    """用户凭证经 -- 分隔符传入，不会被解析为 CLI 选项。"""
     init_script = (DEPLOY_ROOT / "init-minio.sh").read_text(encoding="utf-8")
     assert init_script.count("rc admin user add -- tenon") == 5
     assert init_script.count("rc admin user info -- tenon") == 5

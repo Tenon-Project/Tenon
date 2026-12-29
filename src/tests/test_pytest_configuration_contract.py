@@ -109,6 +109,7 @@ def test_ci_runs_more_than_a_single_test_file() -> None:
 
 
 def test_release_gate_runs_full_frontend_regression_before_packaging() -> None:
+    """发布门禁必须在源码打包前执行完整前端回归，且不得标记 continue-on-error。"""
     workflow = (WORKFLOWS_DIR / 'release.yml').read_text(encoding='utf-8')
     gate = workflow.index('Run frontend regression suite')
     package = workflow.index('Archive source code')

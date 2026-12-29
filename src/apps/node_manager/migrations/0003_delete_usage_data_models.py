@@ -1,7 +1,9 @@
+"""删除已废弃的用量数据模型（Node_UsageData、CpuCoreUsage、Loadavg、NetworkUsage）。"""
 from django.db import migrations
 
 
 class Migration(migrations.Migration):
+    """用量数据模型删除迁移。"""
 
     dependencies = [
         ('node_manager', '0002_initial'),

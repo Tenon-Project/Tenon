@@ -324,6 +324,7 @@ class _EventsApi:
     def _build_handler(self, event_name: str, handler, *, close_callback=None):
         """包装用户处理器：先规范化事件，再按需调用关闭回调。"""
         async def wrapped(event, *args, **kwargs):
+            """规范化事件后调用用户处理器，支持同步或可等待返回值。"""
             normalized = self._normalize_event(event, default_name=event_name)
             if close_callback is not None:
                 close_callback()
@@ -353,6 +354,7 @@ class _EventsApi:
         subscription_ref: dict[str, EventSubscription | None] = {"subscription": None}
 
         async def once_handler(event, *args, **kwargs):
+            """一次性订阅处理器：先关闭订阅，再规范化事件并调用用户处理器。"""
             subscription = subscription_ref.get("subscription")
             if subscription is not None:
                 subscription.close()
@@ -586,10 +588,10 @@ class _ObjectStorageApi:
         return self._gateway.call("object_storage.write", key, self._coerce_bytes(data), content_type=content_type)
 
     def write_verified_many(self, entries):
-        """Write up to 64 ordinary SHA256 CAS entries under cas/<prefix>/<digest>.
+        """在 cas/<prefix>/<digest> 下批量写入至多 64 条普通 SHA256 CAS 条目。
 
-        Each tuple contains (key, bytes, sha256). Existing objects must match
-        exactly. The total payload is limited to 8 MiB.
+        每个元组包含 (key, bytes, sha256)；已存在的对象必须完全一致。
+        总载荷上限 8 MiB。
         """
         return self._gateway.call("object_storage.write_verified_many", tuple(entries))
 

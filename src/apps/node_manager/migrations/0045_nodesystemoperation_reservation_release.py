@@ -1,7 +1,10 @@
+"""为节点系统操作增加插件工作负载保留释放状态字段。"""
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """节点系统操作保留释放迁移。"""
+
     dependencies = [("node_manager", "0044_nodesystemoperation_dispatch_ready")]
 
     operations = [

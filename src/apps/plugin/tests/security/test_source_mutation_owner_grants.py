@@ -50,6 +50,7 @@ def test_owner_grant_is_exact_and_database_failure_is_closed(monkeypatch):
         require_source_mutation_owner(owner + ":suffix", "edit_text")
 
     def unavailable(**_):
+        """模拟授权表查询时数据库不可用。"""
         raise OperationalError("database not available")
 
     monkeypatch.setattr(PluginSourceMutationGrant.objects, "filter", unavailable)

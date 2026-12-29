@@ -1,4 +1,4 @@
-"""Real Django SSE route + PG permission and Redis event delivery for global workspace telemetry."""
+"""全局工作区遥测实时流 ACL 测试：真实 Django SSE 路由、PG 权限校验、Redis 事件投递与跨进程票据消费。"""
 import asyncio
 import uuid
 from urllib.parse import urlsplit
@@ -21,20 +21,22 @@ STREAM = "plugin/training-workspace/admin/workspaces/telemetry"
 
 
 def _user():
+    """创建带随机后缀的测试用户。"""
     suffix = uuid.uuid4().hex[:16]
     return User.objects.create(userName="workspace-"+suffix, password="fixture", passwordSalt=suffix, disable=False)
 
 
 def _path(ticket):
+    """提取票据 URL 的路径与查询串，作为可直接请求的路径。"""
     p = urlsplit(ticket.url)
     return p.path+"?"+p.query
 
 
 def _install_workspace_policy(monkeypatch, *, persist=True):
-    """Use the actual plugin manifest and the same compiled policy/DB guard as startup.
+    """加载真实插件清单，并使用与启动期相同的编译策略与数据库守卫。
 
-    This fixture isolates the stream from other training services. The separate
-    generic probe below executes actual startup in multiple Django processes.
+    该 fixture 把本流与其它 training 服务隔离；下方独立的通用探针在
+    多个 Django 进程中执行真实启动流程。
     """
     from pathlib import Path
     from types import SimpleNamespace
@@ -64,6 +66,7 @@ def _install_workspace_policy(monkeypatch, *, persist=True):
 
 @pytest.mark.parametrize("revoke", ["role", "disable"])
 def test_global_workspace_stream_uses_real_principal_and_live_revocation(revoke, monkeypatch):
+    """全局工作区流使用真实主体与实时权限撤销：伪造超管、错路径、撤权与禁用账号均即时切断流。"""
     _install_workspace_policy(monkeypatch)
     # Each sync test creates its own ASGI loop; do not reuse the dependency's
     # process-global Redis async connection from the closed prior test loop.
@@ -84,6 +87,7 @@ def test_global_workspace_stream_uses_real_principal_and_live_revocation(revoke,
         transport="sse", shared=True))
     client = Client()
     def ticket(user):
+        """为指定用户签发订阅票据。"""
         # Even a host-issued ticket with forged is_superuser cannot bypass the live check.
         return adapter.issue_subscription_ticket(
             "training-workspace", STREAM, ActorContext(user_id=user.id, is_superuser=True))
@@ -99,14 +103,17 @@ def test_global_workspace_stream_uses_real_principal_and_live_revocation(revoke,
         assert client.get(fresh).status_code == 403
         iterator = response.streaming_content
         async def read_event():
+            """读取响应流中首个非心跳数据帧。"""
             while True:
                 chunk = await anext(iterator)
                 if chunk.strip() and not chunk.startswith(b":"):
                     return chunk
         def push():
+            """向流推送一条工作区遥测更新事件。"""
             adapter.push_event("training-workspace", STREAM,
                 StreamEvent(1, "workspace.telemetry.updated", {}, 1))
         async def consume():
+            """消费流：收首帧、等待订阅确认、收推送事件，并验证撤权后立即断流。"""
             first = await asyncio.wait_for(anext(iterator), timeout=10)
             assert b"stream-open" in first
             receiving = asyncio.create_task(read_event())
@@ -122,6 +129,7 @@ def test_global_workspace_stream_uses_real_principal_and_live_revocation(revoke,
             assert b"workspace.telemetry.updated" in event and b"workspace_id" not in event
             stale = await sync_to_async(ticket, thread_sensitive=True)(admin)
             def change_role():
+                """按撤销方式移除管理员组关系或禁用账号，并失效权限缓存。"""
                 if revoke == "role":
                     UserGroupMembership.objects.filter(user=admin).delete()
                 else:
@@ -144,6 +152,7 @@ def test_global_workspace_stream_uses_real_principal_and_live_revocation(revoke,
 
 @pytest.mark.postgresql
 def test_shared_redis_ticket_is_consumable_by_a_separate_django_process(monkeypatch):
+    """共享 Redis 签发的票据可被独立 Django 进程消费，用后即焚，流关闭后旧票据 404。"""
     _install_workspace_policy(monkeypatch)
     import os
     import subprocess
@@ -195,7 +204,7 @@ def test_shared_redis_ticket_is_consumable_by_a_separate_django_process(monkeypa
 
 
 def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatch):
-    """Host-computed DB approvals on the actual plugin service, not a fake host or adapter-direct event push."""
+    """真实插件服务上的宿主数据库授权：授权前签发与推送被拒，授权后事件送达 SSE，撤权后立即拒绝。"""
     from pathlib import Path
     import yaml
     import django_eventstream.views as event_views
@@ -220,6 +229,8 @@ def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatc
         "version":"0.1.0", "directory_name":"training-workspace", "manifest":manifest,
         "manifest_version":2, "api_version":2, "status":"enabled", "approved_permissions":[]})
     class ActualWorkspaceAdapter(PluginServiceAdapter):
+        """加载真实 training-workspace 插件的服务适配器。"""
+
         plugin_id = "training-workspace"
         sdk_service = plugin
         sdk_manifest = manifest
@@ -227,6 +238,7 @@ def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatc
     adapter = ActualWorkspaceAdapter()
     stream_context = _install_workspace_policy(monkeypatch)
     def rebind(approved):
+        """重绑已批准权限并刷新适配器上下文，断言生效权限与授权列表一致。"""
         row.approved_permissions=approved;row.save(update_fields=['approved_permissions'])
         effective=plugin_manager._get_effective_permissions("training-workspace",manifest)
         stream_context.permissions = effective
@@ -242,6 +254,7 @@ def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatc
     local="admin/workspaces/telemetry"
     runtime=RealtimeStreamPortAdapter();runtime.reset()
     def publish():
+        """在绑定的插件上下文中发布管理工作区遥测。"""
         with bind_plugin(adapter), bind_context(adapter._bound_sdk_context()):
             module.publish_admin_workspace_telemetry("76805f10-386a-46b1-b94e-eddf28a813b4",kind="storage",ts_ms=123)
     try:
@@ -267,8 +280,10 @@ def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatc
         response=Client().get(ticket['url']);assert response.status_code==200 and response.streaming
         iterator=response.streaming_content
         async def receive():
+            """消费 SSE 流：收首帧、等待后台发布事件，并验证撤权后推送被拒。"""
             first=await asyncio.wait_for(anext(iterator),timeout=10);assert b"stream-open" in first
             async def next_event():
+                """读取流中首个非心跳数据帧。"""
                 while True:
                     value=await anext(iterator)
                     if value.strip() and not value.startswith(b":"):
@@ -283,6 +298,7 @@ def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatc
             assert b"workspace.telemetry.updated" in payload and b"workspace_id" not in payload and b"76805f10" not in payload
             await sync_to_async(rebind,thread_sensitive=True)([])
             def rejected():
+                """撤权后宿主推送应抛 PermissionError。"""
                 with bind_plugin(adapter), bind_context(adapter._bound_sdk_context()):
                     with pytest.raises(PermissionError,match="plugin.realtime.publish"):
                         plugin.host_push_realtime_event(local,"workspace.telemetry.updated",{})
@@ -298,7 +314,7 @@ def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatc
 
 @pytest.mark.postgresql
 def test_declared_policy_across_real_plugin_startup_processes(tmp_path):
-    """An independently loaded generic plugin enforces its policy across shared Redis tickets."""
+    """独立加载的通用插件在共享 Redis 票据间强制执行其声明的流策略（含降级场景拒绝）。"""
     import json
     import os
     import subprocess
@@ -400,6 +416,7 @@ assert results[-1] == 403, results
 print("PROBE_RESULTS", json.dumps(results), flush=True)
 '''
     def child(code, env):
+        """在子进程运行给定探针代码并返回其标准输出。"""
         proc = subprocess.run([sys.executable, "-c", common + code], env=env,
                               cwd=os.getcwd(), capture_output=True, text=True, timeout=90)
         assert proc.returncode == 0, (proc.stdout[-4000:], proc.stderr[-4000:])

@@ -1,3 +1,4 @@
+"""创建节点系统资料、系统维护操作与维护日志模型，并添加幂等与活动操作唯一约束。"""
 import uuid
 
 from django.db import migrations, models
@@ -5,6 +6,8 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """节点系统维护模型迁移。"""
+
     dependencies = [
         ("node_manager", "0014_expand_node_base_info_text_fields"),
         ("node_manager", "0014_node_system_operations"),

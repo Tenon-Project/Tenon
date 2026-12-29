@@ -1,8 +1,11 @@
+"""创建消息渠道投递记录模型 MessageChannelDelivery。"""
 import django.db.models.deletion
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """消息渠道投递模型迁移。"""
+
     dependencies = [
         ('message', '0008_messagechanneltemplate_messagetemplateconfig_and_more'),
     ]

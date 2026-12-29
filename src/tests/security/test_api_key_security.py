@@ -492,6 +492,8 @@ class TestTwoFactorGrant:
                 """填充 JWT 载荷与请求元数据。"""
 
                 class _P:
+                    """JWT 载荷替身：携带用户身份字段。"""
+
                     user_id = int(uid)
                     username = uname
                     is_node = False

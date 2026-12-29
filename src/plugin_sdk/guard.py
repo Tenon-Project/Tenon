@@ -860,6 +860,7 @@ def executor(kind: str):
     """
 
     def decorator(func: F) -> F:
+        """登记受控操作的执行函数。"""
         return _register(kind, "execute", func)
 
     return decorator
@@ -876,6 +877,7 @@ def invalidator(kind: str):
     """
 
     def decorator(func: F) -> F:
+        """登记受控操作的失效检查函数。"""
         return _register(kind, "invalidation", func)
 
     return decorator
@@ -892,6 +894,7 @@ def undo(kind: str):
     """
 
     def decorator(func: F) -> F:
+        """登记受控操作的撤销函数。"""
         return _register(kind, "undo", func)
 
     return decorator
@@ -908,6 +911,7 @@ def summary(kind: str):
     """
 
     def decorator(func: F) -> F:
+        """登记受控操作的摘要函数。"""
         return _register(kind, "summary", func)
 
     return decorator
@@ -924,6 +928,7 @@ def preview(kind: str):
     """
 
     def decorator(func: F) -> F:
+        """登记受控操作的预览函数。"""
         return _register(kind, "preview", func)
 
     return decorator
@@ -940,6 +945,7 @@ def reviser(kind: str):
     """
 
     def decorator(func: F) -> F:
+        """登记受控操作的修订校验函数。"""
         return _register(kind, "revise", func)
 
     return decorator
@@ -956,6 +962,7 @@ def on_terminal(kind: str):
     """
 
     def decorator(func: F) -> F:
+        """登记受控操作的终态收敛函数。"""
         return _register(kind, "on_terminal", func)
 
     return decorator
@@ -972,6 +979,7 @@ def scope_reviewers(scope_kind: str):
     """
 
     def decorator(func: F) -> F:
+        """登记资源范围的审批人解析函数。"""
         return _register_extension("scope_reviewers", scope_kind, func)
 
     return decorator
@@ -988,6 +996,7 @@ def scope_viewers(scope_kind: str):
     """
 
     def decorator(func: F) -> F:
+        """登记资源范围的只读可见者解析函数。"""
         return _register_extension("scope_viewers", scope_kind, func)
 
     return decorator
@@ -1004,6 +1013,7 @@ def reviewer_source(source_id: str):
     """
 
     def decorator(func: F) -> F:
+        """登记动态审批人来源函数。"""
         return _register_extension("reviewer_source", source_id, func)
 
     return decorator
@@ -1020,6 +1030,7 @@ def assessor(assessor_id: str):
     """
 
     def decorator(func: F) -> F:
+        """登记风险同步评估函数。"""
         return _register_extension("assessor", assessor_id, func)
 
     return decorator
@@ -1036,6 +1047,7 @@ def on_event(event_name: str):
     """
 
     def decorator(func: F) -> F:
+        """登记 Guard 事件处理函数。"""
         return _register_extension("event", event_name, func)
 
     return decorator

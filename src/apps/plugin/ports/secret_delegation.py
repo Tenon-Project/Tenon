@@ -92,9 +92,11 @@ class SecretDelegationPort(Protocol):
     """插件间一次性 Secret 委托的宿主能力端口。"""
 
     def issue(self, request: SecretDelegationIssueRequest) -> SecretDelegationLease:
+        """签发一次性 Secret 委托并返回委托租约。"""
         ...
 
     def accept(self, request: SecretDelegationAcceptRequest):
+        """接受一次性 Secret 委托。"""
         ...
 
 

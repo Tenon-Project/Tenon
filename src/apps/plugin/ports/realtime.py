@@ -50,6 +50,7 @@ class StreamSpec:
     shared: bool = False
 
     def __post_init__(self):
+        """构造后校验流声明各字段的类型与取值合法性。"""
         if not isinstance(self.stream_id, str) or not self.stream_id.strip():
             raise ValueError("StreamSpec.stream_id 必填")
         if not isinstance(self.owner_actor_context, ActorContext):
@@ -81,6 +82,7 @@ class StreamHandle:
     opened_at: int
 
     def __post_init__(self):
+        """构造后校验句柄字段的类型与取值合法性。"""
         if not isinstance(self.stream_id, str) or not self.stream_id.strip():
             raise ValueError("StreamHandle.stream_id 必填")
         if not isinstance(self.opened_at, int) or self.opened_at < 0:
@@ -99,6 +101,7 @@ class StreamEvent:
     ts: int
 
     def __post_init__(self):
+        """构造后校验事件字段的类型与取值合法性。"""
         if not isinstance(self.seq, int) or self.seq < 0:
             raise ValueError("StreamEvent.seq 必须是非负整数")
         if not isinstance(self.event_type, str) or not self.event_type.strip():
@@ -120,6 +123,7 @@ class StreamSubscriptionTicket:
     expires_at: int
 
     def __post_init__(self):
+        """构造后校验票据字段的类型与取值合法性。"""
         if not isinstance(self.url, str) or not self.url.strip():
             raise ValueError("StreamSubscriptionTicket.url 必填")
         if not isinstance(self.expires_at, int) or self.expires_at <= 0:

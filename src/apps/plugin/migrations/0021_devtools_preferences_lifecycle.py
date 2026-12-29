@@ -1,3 +1,4 @@
+"""创建插件开发 Trace 会话、用户偏好、安装快照、构建产物与生命周期执行模型。"""
 import uuid
 
 from django.db import migrations, models
@@ -5,6 +6,7 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """插件开发与生命周期模型迁移。"""
 
     dependencies = [
         ("plugin", "0020_alter_pluginsettingdefinition_key"),

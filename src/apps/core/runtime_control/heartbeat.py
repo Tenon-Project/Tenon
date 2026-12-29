@@ -137,6 +137,19 @@ class RuntimeHostHeartbeatService:
 
     @staticmethod
     def _validate(host: RuntimeHost, payload: Mapping[str, object], now: dt.datetime) -> RuntimeHostCapability | None:
+        """校验心跳身份与能力声明。
+
+        Args:
+            host: 被校验的 Runtime Host。
+            payload: 心跳载荷。
+            now: 当前时间。
+
+        Returns:
+            解析后的能力声明；载荷不含 capability 时返回 None。
+
+        Raises:
+            ValueError: Host 状态拒绝心跳、身份元组或能力声明与登记不一致。
+        """
         if host.status not in {RuntimeHostStatus.READY, RuntimeHostStatus.DRAINING}:
             raise ValueError("Runtime Host status rejects heartbeat")
         expected = (

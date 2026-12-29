@@ -26,19 +26,24 @@ from src.apps.plugin.ports.scheduler import (
 
 
 class _FakeRunner:
+    """假调度 Runner：记录 interval/cron 注册与移除调用，支持手动触发。"""
+
     def __init__(self):
+        """初始化调用记录与 job 存储。"""
         self.interval_calls: list[dict[str, Any]] = []
         self.cron_calls: list[dict[str, Any]] = []
         self.removed: list[str] = []
         self._jobs: dict[str, callable] = {}
 
     def add_interval_job(self, func, job_id, seconds, *, owner='scheduler'):
+        """记录 interval job 注册请求。"""
         self.interval_calls.append({
             'func': func, 'job_id': job_id, 'seconds': seconds, 'owner': owner,
         })
         self._jobs[job_id] = func
 
     def add_cron_job(self, func, job_id, *, hour='*', minute='0', day_of_week='*', owner='scheduler'):
+        """记录 cron job 注册请求。"""
         self.cron_calls.append({
             'func': func, 'job_id': job_id, 'hour': hour, 'minute': minute,
             'day_of_week': day_of_week, 'owner': owner,
@@ -46,53 +51,69 @@ class _FakeRunner:
         self._jobs[job_id] = func
 
     def remove_job(self, job_id):
+        """记录移除请求并返回 job 是否存在。"""
         self.removed.append(job_id)
         return self._jobs.pop(job_id, None) is not None
 
     def fire(self, job_id):
+        """手动触发已注册的 job 回调。"""
         self._jobs[job_id]()
 
 
 class _FakeScheduler:
+    """假 APScheduler：记录 start/shutdown 调用与运行状态。"""
+
     def __init__(self):
+        """初始化运行状态与调用计数。"""
         self.running = False
         self.start_calls = 0
         self.shutdown_calls = 0
 
     def start(self):
+        """标记调度器为运行中。"""
         self.start_calls += 1
         self.running = True
 
     def shutdown(self, *, wait=False):
+        """标记调度器停止并记录调用。"""
         self.shutdown_calls += 1
         self.running = False
 
 
 class _FakeSchedulerLock:
+    """假分布式锁：按预置结果响应 acquire 并记录各调用次数。"""
+
     def __init__(self, *, acquire_result: bool):
+        """初始化预置的 acquire 结果与调用计数。"""
         self.acquire_result = acquire_result
         self.acquire_calls = 0
         self.refresh_calls = 0
         self.release_calls = 0
 
     def acquire(self) -> bool:
+        """返回预置的获取锁结果。"""
         self.acquire_calls += 1
         return self.acquire_result
 
     def refresh(self) -> bool:
+        """记录续期调用并恒返回成功。"""
         self.refresh_calls += 1
         return True
 
     def release(self) -> bool:
+        """记录释放调用并恒返回成功。"""
         self.release_calls += 1
         return True
 
 
 class _FakeTaskQueue:
+    """假任务队列：类级记录入队请求并返回伪任务 ID。"""
+
     enqueued: list[dict[str, Any]] = []
 
     @classmethod
     def enqueue(cls, *, queue, task_type, payload, idempotency_key=None):
+        """记录入队请求并返回伪任务 ID。"""
         cls.enqueued.append({
             'queue': queue,
             'task_type': task_type,
@@ -103,22 +124,26 @@ class _FakeTaskQueue:
 
     @classmethod
     def reset(cls):
+        """清空入队记录。"""
         cls.enqueued = []
 
 
 @pytest.fixture
 def fake_runner():
+    """提供假调度 Runner。"""
     return _FakeRunner()
 
 
 @pytest.fixture
 def fake_queue():
+    """提供清空后的假任务队列。"""
     _FakeTaskQueue.reset()
     return _FakeTaskQueue
 
 
 @pytest.fixture
 def adapter(fake_runner, fake_queue):
+    """提供绑定假 Runner 与假队列的调度端口适配器，用毕重置单例。"""
     SchedulerPortAdapter.reset()
     instance = SchedulerPortAdapter(runner=fake_runner, task_queue_cls=fake_queue, queue_grant_resolver=lambda spec: None)
     yield instance
@@ -126,7 +151,10 @@ def adapter(fake_runner, fake_queue):
 
 
 class TestSchedulerPortAdapter:
+    """SchedulerPortAdapter 行为测试：单实例锁、命名空间注册与注销隔离。"""
+
     def test_in_process_runner_requires_single_instance_lock(self):
+        """进程内 Runner 启动必须取得单实例锁，停止时释放。"""
         denied_lock = _FakeSchedulerLock(acquire_result=False)
         denied_scheduler = _FakeScheduler()
         denied_runner = _InProcessSchedulerRunner(lock=denied_lock)
@@ -150,6 +178,7 @@ class TestSchedulerPortAdapter:
         assert acquired_lock.release_calls == 1
 
     def test_register_namespaced_job_enqueues_via_worker(self, adapter, fake_runner, fake_queue):
+        """带插件命名空间注册 interval job：触发后按幂等键经 worker 入队。"""
         spec = SchedulerJobSpec(
             plugin_id='plugin-a',
             job_id='heartbeat',
@@ -205,6 +234,7 @@ class TestSchedulerPortAdapter:
         assert fake_queue.enqueued[-1]['idempotency_key'] == 'sched:plugin-a:heartbeat:1700000001'
 
     def test_unregister_only_own_jobs(self, adapter, fake_runner):
+        """只能注销自己命名空间下的 job，越权注销抛权限错误且不影响他人任务。"""
         adapter.register_job(SchedulerJobSpec(
             plugin_id='plugin-a',
             job_id='shared-name',
@@ -232,6 +262,7 @@ class TestSchedulerPortAdapter:
         adapter.unregister_job('plugin-c', 'job-that-never-existed')
 
     def test_list_jobs_returns_only_owned(self, adapter):
+        """job 列表只返回指定插件自己注册的任务。"""
         adapter.register_job(SchedulerJobSpec(
             plugin_id='plugin-a', job_id='j1',
             schedule=IntervalSchedule(seconds=10), task_type='a.t1', payload={},
@@ -250,6 +281,7 @@ class TestSchedulerPortAdapter:
         assert all(spec.plugin_id == 'plugin-a' for spec in jobs_a)
 
     def test_register_cron_schedule(self, adapter, fake_runner, fake_queue):
+        """cron job 的 hour/minute/day_of_week 完整注册，触发后入队载荷与幂等键正确。"""
         spec = SchedulerJobSpec(
             plugin_id='plugin-c',
             job_id='nightly',
@@ -268,6 +300,7 @@ class TestSchedulerPortAdapter:
         assert fake_queue.enqueued[0]['payload'] == {'mode': 'full'}
 
     def test_register_duplicate_rejected(self, adapter):
+        """同一插件重复注册同名 job 被拒绝。"""
         spec = SchedulerJobSpec(
             plugin_id='plugin-a', job_id='only-once',
             schedule=IntervalSchedule(seconds=30), task_type='a.t', payload={},
@@ -336,7 +369,10 @@ class TestSchedulerPortAdapter:
 
 
 class TestSchedulerJobSpecDataclass:
+    """SchedulerJobSpec 数据类测试：冻结语义与字段校验。"""
+
     def test_frozen(self):
+        """SchedulerJobSpec 为冻结数据类，构造后字段不可修改。"""
         spec = SchedulerJobSpec(
             plugin_id='p', job_id='j',
             schedule=IntervalSchedule(seconds=1), task_type='t', payload={},
@@ -345,6 +381,7 @@ class TestSchedulerJobSpecDataclass:
             spec.plugin_id = 'other'  # type: ignore[misc]
 
     def test_validates_required_fields(self):
+        """缺失 plugin_id、job_id、task_type 或非法 schedule 类型均被拒绝。"""
         with pytest.raises(ValueError):
             SchedulerJobSpec(
                 plugin_id='', job_id='j',
@@ -367,6 +404,7 @@ class TestSchedulerJobSpecDataclass:
             )
 
     def test_interval_validates_positive(self):
+        """interval 秒数必须为正数，0 与负值被拒绝。"""
         with pytest.raises(ValueError):
             IntervalSchedule(seconds=0)
         with pytest.raises(ValueError):
@@ -377,6 +415,7 @@ class TestManifestSchedulerJobs:
     """manifest 校验测试 — 覆盖未知字段拒绝和 interval/cron 互斥规则。"""
 
     def _base_manifest(self, *, scheduler_jobs):
+        """构造含 scheduler.register 与 worker.enqueue 权限的测试 manifest 骨架。"""
         from src.apps.plugin.tests import perm_decl
         return {
             'id': 'sched-plugin',
@@ -389,6 +428,7 @@ class TestManifestSchedulerJobs:
         }
 
     def test_manifest_scheduler_jobs_unknown_fields_rejected(self):
+        """job 声明中的未知字段被 manifest 校验拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest = self._base_manifest(scheduler_jobs=[{
@@ -402,6 +442,7 @@ class TestManifestSchedulerJobs:
             loader._validate_manifest(manifest)
 
     def test_manifest_scheduler_jobs_unknown_schedule_field_rejected(self):
+        """schedule 子对象中的未知字段同样被拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest = self._base_manifest(scheduler_jobs=[{
@@ -414,6 +455,7 @@ class TestManifestSchedulerJobs:
             loader._validate_manifest(manifest)
 
     def test_manifest_interval_and_cron_mutually_exclusive(self):
+        """interval_seconds 与 cron 互斥：同时声明或都不声明均被拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest_both = self._base_manifest(scheduler_jobs=[{
@@ -435,6 +477,7 @@ class TestManifestSchedulerJobs:
             loader._validate_manifest(manifest_neither)
 
     def test_manifest_requires_scheduler_register_permission(self):
+        """声明 scheduler_jobs 必须同时具备 plugin.scheduler.register 权限。"""
         from src.apps.plugin.core.loader import PluginLoader
         from src.apps.plugin.tests import perm_decl
         loader = PluginLoader()
@@ -456,6 +499,7 @@ class TestManifestSchedulerJobs:
             loader._validate_manifest(manifest)
 
     def test_manifest_accepts_valid_interval_and_cron(self):
+        """合法的 interval 与 cron 声明通过 manifest 校验。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest = self._base_manifest(scheduler_jobs=[

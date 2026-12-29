@@ -106,10 +106,14 @@ class GatewayGrpcClientTest(SimpleTestCase):
         ok_ack = common_pb2.Ack(ok=True, message="done")
 
         class FakeStub:
+            """假 stub：捕获请求与 metadata，返回固定成功 Ack。"""
+
             def __init__(self, _channel):
+                """接收并忽略通道参数。"""
                 pass
 
             async def InvokeNodeUnary(self, req, timeout=None, metadata=None):
+                """捕获请求与 metadata 后返回成功 Ack 响应。"""
                 captured["req"] = req
                 captured["metadata"] = metadata
                 return SimpleNamespace(
@@ -169,10 +173,14 @@ class GatewayGrpcClientTest(SimpleTestCase):
             captured: dict[str, object] = {}
 
             class FakeStub:
+                """假 stub：捕获请求并返回空成功响应。"""
+
                 def __init__(self, _channel):
+                    """接收并忽略通道参数。"""
                     pass
 
                 async def InvokeNodeUnary(self, req, timeout=None, metadata=None):
+                    """捕获请求后返回空响应体。"""
                     captured["req"] = req
                     return SimpleNamespace(ok=True, grpc_code=0, error_message="", response_protobuf=b"", latency_ms=1)
 
@@ -211,10 +219,14 @@ class GatewayGrpcClientTest(SimpleTestCase):
         fake_channel = MagicMock()
 
         class FailingStub:
+            """失败 stub：始终抛 UNAVAILABLE 模拟连接故障。"""
+
             def __init__(self, _channel):
+                """接收并忽略通道参数。"""
                 pass
 
             async def InvokeNodeUnary(self, req, timeout=None, metadata=None):
+                """抛出 UNAVAILABLE gRPC 错误。"""
                 raise GRPCError(Status.UNAVAILABLE, "connection broken")
 
         with (
@@ -236,6 +248,7 @@ class GatewayGrpcClientTest(SimpleTestCase):
         created_channels = [MagicMock(), MagicMock()]
 
         async def scenario():
+            """在单一事件循环内验证通道复用与 close_all 关闭行为。"""
             with patch("src.apps.core.realtime.gateway_client.Channel", side_effect=created_channels):
                 ch1, key1 = client._acquire_channel("10.0.0.1:9443")
                 ch2, key2 = client._acquire_channel("10.0.0.1:9443")
@@ -260,25 +273,36 @@ class GatewayGrpcClientTest(SimpleTestCase):
         ack_bytes = common_pb2.Ack(ok=True, message="frame-1").SerializeToString()
 
         class FakeStream:
+            """假服务端流：仅产出一帧 eof 响应。"""
+
             async def __aenter__(self):
+                """返回自身以支持异步上下文管理器用法。"""
                 return self
 
             async def __aexit__(self, exc_type, exc, tb):
+                """无需清理，恒返回 False。"""
                 return False
 
             async def send_message(self, req, end=True):
+                """记录请求消息。"""
                 self.req = req
 
             def __aiter__(self):
+                """返回产出固定帧的异步迭代器。"""
                 async def _gen():
+                    """产出单帧 eof 的 Ack 响应。"""
                     yield SimpleNamespace(seq=1, response_protobuf=ack_bytes, eof=True, grpc_code=0, error_message="")
                 return _gen()
 
         class FakeStub:
+            """假 stub：提供返回 FakeStream 的服务端流方法。"""
+
             def __init__(self, _ch):
+                """挂载返回 FakeStream 的服务端流打开器。"""
                 self.InvokeNodeServerStream = SimpleNamespace(open=lambda **kwargs: FakeStream())
 
         async def collect():
+            """在补丁依赖下收集全部流帧并返回。"""
             chunks = []
             with (
                 patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value={"internal_grpc_addr": "10.0.0.5:9443"}),

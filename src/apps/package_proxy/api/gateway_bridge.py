@@ -192,9 +192,17 @@ class GatewayInternalProjectFiles(GatewayInternalBase):
 
 
 class GatewayInternalResolveFile(GatewayInternalBase):
-    """Return one committed chunk or a final signed object, never fetch package bytes here."""
+    """返回一个已提交分块或最终签名对象；本端点绝不直接拉取包字节。"""
 
     def post(self, request: Request) -> Response:
+        """处理文件解析请求：按不透明标识定位制品，按缓存状态返回分块或签名对象信息。
+
+        Args:
+            request: HTTP 请求（JSON 体携带 opaque_id、offset、authorization 等字段）。
+
+        Returns:
+            统一响应结构；成功时携带 chunk_url / source_url / cached_url 或流信息。
+        """
         import hashlib
         from django.db import transaction
         from django.utils import timezone
@@ -265,6 +273,7 @@ class GatewayInternalResolveFile(GatewayInternalBase):
         if claim and not claim.already_ready:
             attempt = claim.attempt
             def enqueue():
+                """事务提交后入队流式下载任务；入队失败时标记尝试失败并重新抛出。"""
                 try:
                     TaskQueue.enqueue("package_download", "package_proxy:stream", {"attempt_id": str(attempt.pk)},
                                       idempotency_key=f"pip-stream:{attempt.pk}")
@@ -286,6 +295,7 @@ class GatewayInternalResolveFile(GatewayInternalBase):
 
     @staticmethod
     def _fallback(artifact, data):
+        """上游直连回落：校验来源授权后返回 source_url（对象存储不可用时使用）。"""
         if not artifact.source_url or not artifact.sha256:
             return api_fail(message="上游文件无法校验", http_status=503)
         from src.apps.package_proxy.services import upstream

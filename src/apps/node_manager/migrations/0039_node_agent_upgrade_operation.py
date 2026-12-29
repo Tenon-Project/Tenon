@@ -1,3 +1,4 @@
+"""创建节点 Agent 升级操作模型 NodeAgentUpgradeOperation，并添加幂等与活动操作约束。"""
 import uuid
 
 from django.db import migrations, models
@@ -5,6 +6,8 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """节点 Agent 升级操作模型迁移。"""
+
     dependencies = [("node_manager", "0038_patch_baseline_prohibited_packages")]
 
     operations = [

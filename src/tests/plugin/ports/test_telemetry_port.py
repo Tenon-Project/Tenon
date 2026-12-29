@@ -33,17 +33,24 @@ from src.apps.plugin.ports.telemetry import (
 
 
 class _FakeTDengineClient:
+    """假 TDengine 客户端：记录执行的 SQL 并返回预置结果行。"""
+
     def __init__(self, rows=None):
+        """初始化预置结果行与已执行 SQL 记录。"""
         self.rows = list(rows or [])
         self.executed_sql: list[str] = []
 
     def query(self, sql: str):
+        """记录执行的 SQL 并返回预置结果行。"""
         self.executed_sql.append(sql)
         return list(self.rows)
 
 
 class _FakeMetricWriter:
+    """假指标写入器：记录通用指标写入请求。"""
+
     def __init__(self) -> None:
+        """初始化写入记录列表。"""
         self.records: list[dict[str, object]] = []
 
     def insert_plugin_metrics(self, records: list[dict[str, object]]) -> int:
@@ -53,11 +60,13 @@ class _FakeMetricWriter:
 
 
 def _allowlist(*specs):
+    """构造返回固定遥测 allowlist 的 manifest 查询函数。"""
     return lambda plugin_id: tuple(specs)
 
 
 @pytest.fixture
 def fake_client():
+    """提供含两条预置节点用量样本的假 TDengine 客户端。"""
     return _FakeTDengineClient(rows=[
         {'ts': 1_700_000_000_000, 'node_uuid': 'node-a', 'usage': 42.5},
         {'ts': 1_700_000_060_000, 'node_uuid': 'node-a', 'usage': 47.0},
@@ -66,7 +75,10 @@ def fake_client():
 
 @pytest.fixture
 def adapter_factory(fake_client):
+    """提供构造 TelemetryPortAdapter 的工厂，并在用毕重置单例。"""
+
     def _factory(allowlist_specs, project_access_check=None):
+        """按指定 allowlist 与项目访问检查函数构造适配器。"""
         TelemetryPortAdapter.reset()
         return TelemetryPortAdapter(
             client=fake_client,
@@ -79,11 +91,13 @@ def adapter_factory(fake_client):
 
 @pytest.fixture
 def actor():
+    """提供普通用户的 actor 上下文。"""
     return ActorContext(user_id=42, is_superuser=False)
 
 
 @pytest.fixture
 def super_actor():
+    """提供超级管理员的 actor 上下文。"""
     return ActorContext(user_id=1, is_superuser=True)
 
 
@@ -98,14 +112,18 @@ _ENABLED_TDENGINE_SETTINGS = {
 
 @pytest.fixture
 def _enable_tdengine():
+    """在测试作用域内覆盖设置以启用 TDengine 配置。"""
     with override_settings(TDENGINE=_ENABLED_TDENGINE_SETTINGS):
         yield
 
 
 @pytest.mark.usefixtures('_enable_tdengine')
 class TestTelemetryPortQueryBasics:
+    """TelemetryPort 基础查询测试：时间戳换算、SQL 拼装与聚合分桶。"""
+
     @override_settings(USE_TZ=True, TIME_ZONE='Asia/Shanghai')
     def test_naive_iso_timestamp_uses_project_default_timezone(self) -> None:
+        """无时区 ISO 时间戳按项目默认时区换算为毫秒。"""
         expected = int(datetime(2025, 7, 14, 9, 30, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
 
         assert TelemetryPortAdapter._timestamp_to_milliseconds('2025-07-14T09:30:00') == expected
@@ -183,6 +201,7 @@ class TestTelemetryPortQueryBasics:
         assert fake_writer.records[0]['entity_id'] == 'run-1'
 
     def test_query_returns_rows_for_allowlisted_super_table(self, adapter_factory, actor, fake_client):
+        """allowlist 命中的超级表查询返回 TelemetryRow 元组。"""
         adapter = adapter_factory([
             TelemetryAccessSpec(super_table='st_node_accelerator', scope='all_nodes'),
         ])
@@ -206,6 +225,7 @@ class TestTelemetryPortQueryBasics:
         assert fake_client.executed_sql[0].startswith('SELECT *, TBNAME AS storage_table FROM st_node_accelerator WHERE ')
 
     def test_query_with_filter_uses_parameterized_sql(self, adapter_factory, actor, fake_client):
+        """过滤条件拼装为参数化 SQL：字符串加引号、数值直接注入。"""
         adapter = adapter_factory([
             TelemetryAccessSpec(super_table='st_node_usage', scope='all_nodes'),
         ])
@@ -230,6 +250,7 @@ class TestTelemetryPortQueryBasics:
         assert "ts <= 100000" in sql
 
     def test_aggregation_returns_bucketed_data(self, adapter_factory, actor, fake_client):
+        """聚合 + 时间分桶生成 INTERVAL 子句且位于 WHERE 之后。"""
         adapter = adapter_factory([
             TelemetryAccessSpec(super_table='st_node_usage', scope='all_nodes'),
         ])
@@ -253,6 +274,7 @@ class TestTelemetryPortQueryBasics:
         assert where_idx < interval_idx
 
     def test_aggregation_without_bucket_does_not_emit_interval(self, adapter_factory, actor, fake_client):
+        """无分桶的聚合不生成 INTERVAL 子句。"""
         adapter = adapter_factory([
             TelemetryAccessSpec(super_table='st_node_usage', scope='all_nodes'),
         ])
@@ -270,6 +292,7 @@ class TestTelemetryPortQueryBasics:
         assert "INTERVAL" not in sql
 
     def test_in_op_emits_comma_separated_quoted_values(self, adapter_factory, actor, fake_client):
+        """in 操作符生成逗号分隔的带引号值列表。"""
         adapter = adapter_factory([
             TelemetryAccessSpec(super_table='st_node_usage', scope='all_nodes'),
         ])
@@ -284,6 +307,7 @@ class TestTelemetryPortQueryBasics:
         assert "node_uuid IN ('a', 'b', 'c')" in sql
 
     def test_between_op_emits_range_predicate(self, adapter_factory, actor, fake_client):
+        """between 操作符生成 >= 与 <= 的范围谓词。"""
         adapter = adapter_factory([
             TelemetryAccessSpec(super_table='st_node_usage', scope='all_nodes'),
         ])
@@ -326,7 +350,10 @@ class TestTelemetryPortQueryBasics:
 
 @pytest.mark.usefixtures('_enable_tdengine')
 class TestTelemetryPortScope:
+    """TelemetryPort 作用域测试：own_plugin 注入过滤、all_nodes 不注入。"""
+
     def test_own_plugin_scope_injects_plugin_id_filter(self, adapter_factory, actor, fake_client):
+        """own_plugin 作用域自动注入 plugin_id 过滤条件。"""
         adapter = adapter_factory([
             TelemetryAccessSpec(super_table='st_node_usage', scope='own_plugin'),
         ])
@@ -343,6 +370,7 @@ class TestTelemetryPortScope:
         assert "plugin_id = 'sample-runner'" in sql
 
     def test_own_plugin_scope_accepts_matching_explicit_plugin_id(self, adapter_factory, actor):
+        """own_plugin 作用域下显式传入匹配的 plugin_id 不报错。"""
         adapter = adapter_factory([
             TelemetryAccessSpec(super_table='st_node_usage', scope='own_plugin'),
         ])
@@ -356,6 +384,7 @@ class TestTelemetryPortScope:
         )
 
     def test_all_nodes_scope_adds_no_extra_filter(self, adapter_factory, actor, fake_client):
+        """all_nodes 作用域不注入额外的 plugin_id/project_id 过滤。"""
         adapter = adapter_factory([
             TelemetryAccessSpec(super_table='st_node_usage', scope='all_nodes'),
         ])
@@ -374,60 +403,76 @@ class TestTelemetryPortScope:
 
 
 class TestTelemetryDTO:
+    """遥测 DTO 契约测试：冻结与非法 op/字段/类型拒绝。"""
+
     def test_filter_frozen(self):
+        """TelemetryFilter 冻结，构造后不可修改字段。"""
         f = TelemetryFilter(field='node_uuid', op='eq', value='x')
         with pytest.raises(Exception):
             f.field = 'other'
 
     def test_filter_unknown_op_rejected(self):
+        """未知的过滤操作符被拒绝。"""
         with pytest.raises(ValueError):
             TelemetryFilter(field='node_uuid', op='regex', value='x')  # type: ignore[arg-type]
 
     def test_filter_empty_field_rejected(self):
+        """空过滤字段名被拒绝。"""
         with pytest.raises(ValueError):
             TelemetryFilter(field='', op='eq', value='x')
 
     def test_filter_in_requires_list(self):
+        """in 操作符要求值为列表。"""
         with pytest.raises(ValueError):
             TelemetryFilter(field='f', op='in', value='not-a-list')
 
     def test_filter_between_requires_two_elements(self):
+        """between 操作符要求恰好两个元素。"""
         with pytest.raises(ValueError):
             TelemetryFilter(field='f', op='between', value=(1,))
         with pytest.raises(ValueError):
             TelemetryFilter(field='f', op='between', value=(1, 2, 3))
 
     def test_time_range_validates_order(self):
+        """时间范围校验起止顺序与非负时间戳。"""
         with pytest.raises(ValueError):
             TelemetryTimeRange(start_ts=100, end_ts=50)
         with pytest.raises(ValueError):
             TelemetryTimeRange(start_ts=-1, end_ts=10)
 
     def test_aggregation_invalid_function_rejected(self):
+        """非法聚合函数被拒绝。"""
         with pytest.raises(ValueError):
             TelemetryAggregation(function='median')  # type: ignore[arg-type]
 
     def test_aggregation_invalid_bucket_rejected(self):
+        """分桶秒数为零或负数被拒绝。"""
         with pytest.raises(ValueError):
             TelemetryAggregation(function='avg', bucket_seconds=0)
         with pytest.raises(ValueError):
             TelemetryAggregation(function='avg', bucket_seconds=-5)
 
     def test_access_spec_invalid_scope_rejected(self):
+        """非法访问作用域被拒绝。"""
         with pytest.raises(ValueError):
             TelemetryAccessSpec(super_table='st_node_usage', scope='cross_tenant')  # type: ignore[arg-type]
 
     def test_row_frozen(self):
+        """TelemetryRow 冻结，构造后不可修改字段。"""
         row = TelemetryRow(ts=1, tags=(), values=())
         with pytest.raises(Exception):
             row.ts = 99
 
 
 class TestConstants:
+    """遥测端口常量契约测试。"""
+
     def test_valid_filter_ops(self):
+        """有效过滤操作符集合与契约一致。"""
         assert VALID_FILTER_OPS == frozenset({'eq', 'in', 'ge', 'le', 'between'})
 
     def test_valid_scopes(self):
+        """有效作用域集合与契约一致。"""
         assert VALID_SCOPES == frozenset({'own_plugin', 'all_nodes', 'project_scoped'})
 
 
@@ -435,6 +480,7 @@ class TestManifestTelemetryAccessValidation:
     """manifest 校验 — telemetry_access 字段。"""
 
     def _base_manifest(self, *, telemetry_access, with_permission=True):
+        """构造带 telemetry_access 声明的基础 manifest。"""
         from src.apps.plugin.tests import perm_decl
         manifest = {
             'id': 'tel-plugin',
@@ -450,6 +496,7 @@ class TestManifestTelemetryAccessValidation:
         return manifest
 
     def test_known_super_table_accepted(self):
+        """已知超级表通过 manifest 校验。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest = self._base_manifest(telemetry_access=[
@@ -460,6 +507,7 @@ class TestManifestTelemetryAccessValidation:
         assert manifest['telemetry_access'][0]['super_table'] == 'st_node_accelerator'
 
     def test_unknown_super_table_rejected(self):
+        """未知超级表被 manifest 校验拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest = self._base_manifest(telemetry_access=[
@@ -469,6 +517,7 @@ class TestManifestTelemetryAccessValidation:
             loader._validate_manifest(manifest)
 
     def test_unknown_scope_rejected(self):
+        """未知作用域被 manifest 校验拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest = self._base_manifest(telemetry_access=[
@@ -478,6 +527,7 @@ class TestManifestTelemetryAccessValidation:
             loader._validate_manifest(manifest)
 
     def test_unknown_top_level_field_rejected(self):
+        """telemetry_access 内的未知顶层字段被拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest = self._base_manifest(telemetry_access=[
@@ -487,6 +537,7 @@ class TestManifestTelemetryAccessValidation:
             loader._validate_manifest(manifest)
 
     def test_missing_permission_rejected(self):
+        """缺少 plugin.telemetry.read 权限被拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest = self._base_manifest(
@@ -497,6 +548,7 @@ class TestManifestTelemetryAccessValidation:
             loader._validate_manifest(manifest)
 
     def test_duplicate_super_table_rejected(self):
+        """重复的超级表声明被拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
         loader = PluginLoader()
         manifest = self._base_manifest(telemetry_access=[
@@ -513,6 +565,7 @@ class TestTelemetryPortPluginMetricFallback:
 
     @pytest.fixture(autouse=True)
     def _unconfigured_tdengine(self, monkeypatch):
+        """移除 TDENGINE_URL 环境变量，强制走未配置降级路径。"""
         # The explicit environment URL takes precedence over Django settings.
         # A full suite can run against real TDengine; these particular tests
         # intentionally exercise the no-configuration fallback contract.
@@ -625,6 +678,7 @@ class TestTelemetryPortReadSelfHealing:
             """模拟 taosd 挂掉后 REST 端点连接被重置。"""
 
             def query(self, sql: str):
+                """模拟连接重置异常。"""
                 from src.apps.tdengine.client import TDengineConnectionError
                 raise TDengineConnectionError('Connection reset by peer')
 
@@ -676,6 +730,7 @@ class TestTelemetryPortReadSelfHealing:
             """模拟连接被重置。"""
 
             def query(self, sql: str):
+                """模拟连接重置异常。"""
                 from src.apps.tdengine.client import TDengineConnectionError
                 raise TDengineConnectionError('Connection reset by peer')
 

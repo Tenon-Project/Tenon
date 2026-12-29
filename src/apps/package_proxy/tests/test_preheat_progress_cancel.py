@@ -63,6 +63,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         with TemporaryDirectory() as temp, ThreadPoolExecutor(max_workers=1) as pool:
             marker = Path(temp) / "pid"
             def child():
+                """以后续进程方式启动占位 pip 子进程并把 PID 写入标记文件。"""
                 try:
                     return run_owned_pip(self.job, [sys.executable, "-c",
                         "import os,time,sys;open(sys.argv[1],'w').write(str(os.getpid()));time.sleep(30)", str(marker)], env=os.environ.copy())
@@ -94,6 +95,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         claim = catalog.claim_download(artifact, holder="online")
         started = Event()
         def waiting():
+            """模拟预热任务加入他人共享下载：置位 started 后等待取消。"""
             try:
                 started.set()
                 return fetch_or_join(artifact, self.job, Event(), monotonic() + 20)
@@ -118,9 +120,11 @@ class PreheatProgressCancelTests(TransactionTestCase):
         snapshot = catalog.ensure_snapshot(self.group, "demo")
         artifact = catalog.ensure_artifact(snapshot, kind=Artifact.KIND_WHEEL, original_filename="demo-1.0-py3-none-any.whl", source_url="https://source.example/file.whl")
         def transfer(claim):
+            """假传输：将 artifact 发布为就绪状态。"""
             self.assertTrue(catalog.publish_artifact(claim.artifact, generation=claim.generation,
                 object_key="fixture/demo.whl", sha256="a" * 64, size_bytes=123))
         def enqueue(queue, task, payload, **kwargs):
+            """假入队：断言队列与任务类型后直接执行 stream handler。"""
             self.assertEqual((queue, task), ("package_download", "package_proxy:stream"))
             with patch("src.apps.package_proxy.services.streams.download", side_effect=transfer):
                 self.assertEqual(handle_stream(payload), {"claimed": True})
@@ -192,6 +196,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         sample.add(4096)
 
         def receiver():
+            """模拟预热任务加入共享下载，等待传输进度被投影。"""
             try:
                 return fetch_or_join(artifact, self.job, Event(), monotonic() + 12)
             finally:
@@ -223,6 +228,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         from src.apps.package_proxy.services.preheat_diagnostics import resolver_diagnostic
         with TemporaryDirectory() as directory:
             def pip(*requirements):
+                """在隔离目录运行 pip download 并返回执行结果。"""
                 return run_owned_pip(self.job, [sys.executable, "-m", "pip", "download", "--disable-pip-version-check", "--no-index", "--no-cache-dir",
                     "--find-links", directory, "--dest", directory, *requirements], env=os.environ.copy())
 
@@ -232,6 +238,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
             self.assertEqual(diagnostic, {"kind": "missing_distribution", "terms": ["missing-demo-proxy-test==7.9"], "exit_code": missing.returncode})
 
             def wheel(name, version, requires=()):
+                """生成含 METADATA/WHEEL/RECORD 的最小 wheel 文件。"""
                 normalized = name.replace("-", "_")
                 dist = f"{normalized}-{version}.dist-info"
                 with ZipFile(Path(directory) / f"{normalized}-{version}-py3-none-any.whl", "w") as archive:

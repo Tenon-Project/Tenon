@@ -41,6 +41,7 @@ class _FakeLeaderLock:
     """可控的分布式 leader 锁替身。"""
 
     def __init__(self, *, acquire_result: bool = True, refresh_results: list[bool] | None = None):
+        """初始化预置的获取/续期结果与调用计数。"""
         self.acquire_result = acquire_result
         self.refresh_results = list(refresh_results or [])
         self.acquire_calls = 0
@@ -48,14 +49,17 @@ class _FakeLeaderLock:
         self.refresh_calls = 0
 
     def acquire(self) -> bool:
+        """返回预置的获取锁结果并记录调用次数。"""
         self.acquire_calls += 1
         return self.acquire_result
 
     def release(self) -> bool:
+        """记录释放调用并恒返回成功。"""
         self.release_calls += 1
         return True
 
     def refresh(self) -> bool:
+        """按预置序列返回续期结果，序列耗尽后恒成功。"""
         self.refresh_calls += 1
         if self.refresh_results:
             return self.refresh_results.pop(0)
@@ -403,9 +407,12 @@ def test_crash_exponential_backoff_and_max_restarts_cap(tmp_path: Path) -> None:
     now = [100.0]
 
     class _FakePopen:
+        """假子进程：统计拉起次数并固定以非零退出码立即结束。"""
+
         spawn_count = 0
 
         def __init__(self, cmd, **kwargs):
+            """记录一次拉起并分配伪 PID。"""
             _FakePopen.spawn_count += 1
             self.pid = 40000 + _FakePopen.spawn_count
             self.stdout = io.BytesIO(b"")
@@ -413,15 +420,19 @@ def test_crash_exponential_backoff_and_max_restarts_cap(tmp_path: Path) -> None:
             self._rc = 2
 
         def poll(self):
+            """返回固定的崩溃退出码。"""
             return self._rc
 
         def wait(self, timeout=None):
+            """返回固定的崩溃退出码。"""
             return self._rc
 
         def terminate(self):
+            """空实现：假进程无需真正终止。"""
             pass
 
         def kill(self):
+            """空实现：假进程无需真正终止。"""
             pass
 
     supervisor = HostProcessSupervisor(
@@ -637,7 +648,10 @@ def test_loopback_tcp_exchange_single_block_limits_and_timeout(settings, tmp_pat
     from src.plugin_sdk.context import PluginContext as SdkPluginContext
 
     class _Handler(socketserver.StreamRequestHandler):
+        """回环 TCP 测试服务端处理器：按行命令返回预设响应。"""
+
         def handle(self) -> None:
+            """循环读取命令并按 PING/LIST/SLOW 等预设分支应答。"""
             try:
                 while True:
                     raw = self.rfile.readline()
@@ -673,6 +687,8 @@ def test_loopback_tcp_exchange_single_block_limits_and_timeout(settings, tmp_pat
                 pass
 
     class _TcpServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+        """允许地址复用与守护线程的 TCP 测试服务器。"""
+
         allow_reuse_address = True
         daemon_threads = True
 
@@ -964,29 +980,38 @@ def test_host_wol_send_magic_packet_facade_and_service(settings, tmp_path: Path,
     created_sockets: list[object] = []
 
     class _FakeUdpSocket:
+        """假 UDP socket：记录选项、绑定、发送数据与关闭状态。"""
+
         def __init__(self) -> None:
+            """初始化各类调用记录与关闭标志。"""
             self.options: list[tuple[int, int, int]] = []
             self.bound: list[tuple[str, int]] = []
             self.sent: list[tuple[bytes, tuple[str, int]]] = []
             self.closed = False
 
         def setsockopt(self, level: int, optname: int, value: int) -> None:
+            """记录 socket 选项设置。"""
             self.options.append((level, optname, value))
 
         def bind(self, address: tuple[str, int]) -> None:
+            """记录绑定地址。"""
             self.bound.append(address)
 
         def settimeout(self, timeout):
+            """记录超时设置。"""
             self.timeout = timeout
 
         def sendto(self, data: bytes, address: tuple[str, int]) -> int:
+            """记录发送内容并返回字节数。"""
             self.sent.append((data, address))
             return len(data)
 
         def close(self) -> None:
+            """标记为已关闭。"""
             self.closed = True
 
     def _socket_factory() -> _FakeUdpSocket:
+        """创建假 UDP socket 并登记以便测试断言。"""
         sock = _FakeUdpSocket()
         created_sockets.append(sock)
         return sock
@@ -1129,7 +1154,10 @@ def test_host_ipmi_power_unavailable_and_mocked_command(settings, tmp_path: Path
     calls: list[tuple[str, dict[str, object]]] = []
 
     class _FakeIpmiCommand:
+        """假 pyghmi Command：记录调用参数并返回预设电源状态。"""
+
         def __init__(self, *, bmc: str, userid: str, password: str, port: int, keepalive: bool) -> None:
+            """记录初始化参数。"""
             calls.append(("init", {
                 "bmc": bmc,
                 "userid": userid,
@@ -1139,10 +1167,12 @@ def test_host_ipmi_power_unavailable_and_mocked_command(settings, tmp_path: Path
             }))
 
         def get_power(self) -> dict[str, object]:
+            """返回预设的关机状态。"""
             calls.append(("get_power", {}))
             return {"powerstate": "off"}
 
         def set_power(self, state: str, wait: bool = False) -> dict[str, object]:
+            """记录电源操作参数并返回开机状态。"""
             calls.append(("set_power", {"state": state, "wait": wait}))
             return {"powerstate": "on"}
 

@@ -1,9 +1,12 @@
+"""创建维护窗口 Hook 运行记录模型 MaintenanceHookRun。"""
 import django.db.models.deletion
 import uuid
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """维护 Hook 运行记录模型迁移。"""
+
     dependencies = [("node_manager", "0020_network_diagnostic_run")]
     operations = [
         migrations.CreateModel(

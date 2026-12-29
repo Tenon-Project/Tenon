@@ -1,3 +1,4 @@
+"""清理 TDengine 降级表中的重复采样行，并为各族采样添加身份唯一约束。"""
 from django.db import migrations, models
 from django.db.models import Count, Max
 
@@ -22,6 +23,8 @@ def keep_latest_duplicates(apps, schema_editor) -> None:
 
 
 class Migration(migrations.Migration):
+    """降级表采样身份约束迁移。"""
+
     dependencies = [('tdengine', '0001_initial')]
 
     operations = [

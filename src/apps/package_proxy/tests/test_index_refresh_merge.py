@@ -56,6 +56,7 @@ class IndexRefreshMergeTests(BaseTestCase):
         cuda_files = ["torch-2.11.0+cu128-cp311-cp311-manylinux_2_28_x86_64.whl"]
 
         def fake_fetch(mirror, canonical_name, *, client=None):
+            """按镜像返回对应文件列表：CUDA 镜像回 cu128 变体，其余回 pypi 文件。"""
             files = cuda_files if mirror.pk == self.cuda.pk else pypi_files
             return SimpleNamespace(page=_page(files, mirror.index_url), elapsed_seconds=0.1,
                                    final_url=mirror.index_url, entries=())
@@ -80,6 +81,7 @@ class IndexRefreshMergeTests(BaseTestCase):
         cuda_files = ["torch-2.11.0+cu128-cp311-cp311-manylinux_2_28_x86_64.whl"]
 
         def fake_fetch(mirror, canonical_name, *, client=None):
+            """CUDA 镜像正常返回文件，pypi 镜像抛缺包。"""
             if mirror.pk == self.cuda.pk:
                 return SimpleNamespace(page=_page(cuda_files, mirror.index_url), elapsed_seconds=0.1,
                                        final_url=mirror.index_url, entries=())
@@ -96,6 +98,7 @@ class IndexRefreshMergeTests(BaseTestCase):
         """组内全部镜像均缺包时按 missing 处理（不误报 offline）。"""
 
         def fake_fetch(mirror, canonical_name, *, client=None):
+            """全部镜像一律抛缺包。"""
             raise upstream.PackageNotFound("missing")
 
         with mock.patch.object(upstream, "fetch_project_page", side_effect=fake_fetch):
@@ -109,6 +112,7 @@ class IndexRefreshMergeTests(BaseTestCase):
     def test_all_mirrors_unavailable_is_offline_not_missing(self) -> None:
         """全部镜像不可用时判 offline 而非 missing。"""
         def fake_fetch(mirror, canonical_name, *, client=None):
+            """pypi 镜像缺包、CUDA 镜像不可用，综合判定为 offline。"""
             if mirror.pk == self.pypi.pk:
                 raise upstream.PackageNotFound("missing")
             raise upstream.UpstreamError("offline")
@@ -126,6 +130,7 @@ class IndexRefreshMergeTests(BaseTestCase):
         filename = "torch-2.11.0+cu128-cp311-cp311-manylinux_2_28_x86_64.whl"
 
         def fake_fetch(mirror, canonical_name, *, client=None):
+            """主镜像不可用，备用镜像正常返回文件。"""
             if mirror.pk == self.pypi.pk:
                 raise upstream.UpstreamError("offline")
             return SimpleNamespace(page=_page([filename], mirror.index_url), elapsed_seconds=0.1,

@@ -1,3 +1,4 @@
+"""审计日志模型：操作审计、系统/访问/文件变更/会话日志与持久投递队列。"""
 from django.db import models
 from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone

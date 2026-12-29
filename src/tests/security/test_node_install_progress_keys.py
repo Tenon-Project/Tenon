@@ -21,6 +21,7 @@ from src.apps.node_manager.services.node_installer.login_key import provision_lo
 def test_stream_denies_wrong_node(monkeypatch):
     """节点访问校验失败或标识为空时，安装事件流授权被拒绝。"""
     def denied(*args, **kwargs):
+        """模拟节点访问校验失败。"""
         raise PermissionError
     monkeypatch.setattr("src.apps.node_manager.services.node_installer.installer_service.NodeInstallerService.require_node_access", denied)
     assert not authorized_install_channel({"user_id": 7}, "0123456789abcdef" * 2)
@@ -50,6 +51,7 @@ def test_key_update_rollback_and_isolation(tmp_path, failure):
     session = Mock()
     session.host_fingerprint.return_value = "pinned"
     async def run(step, command, **kwargs):
+        """在临时 HOME 下真实执行命令，并断言命令中不含私钥。"""
         assert "PRIVATE KEY" not in command
         result = subprocess.run(shlex.split(command), env=dict(os.environ, HOME=str(home)), timeout=5)
         return InstallStepResult(step, result.returncode == 0, "")
@@ -63,6 +65,7 @@ def test_key_update_rollback_and_isolation(tmp_path, failure):
     if failure == "save":
         save.side_effect = RuntimeError
     async def invoke():
+        """执行登录密钥下发流程。"""
         await provision_login_key(session, executor, credential, "node-a", save)
     if failure:
         with pytest.raises(RuntimeError):

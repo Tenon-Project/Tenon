@@ -1,7 +1,9 @@
+"""为集群定时任务增加计划版本与暂停原因字段。"""
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """集群任务计划版本与暂停迁移。"""
 
     dependencies = [
         ('group_task', '0010_grouptask_owner'),

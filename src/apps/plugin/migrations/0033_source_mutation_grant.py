@@ -1,7 +1,10 @@
+"""创建插件源码变更授权模型 PluginSourceMutationGrant。"""
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """插件源码变更授权模型迁移。"""
+
     dependencies = [("plugin", "0032_dedicated_queue_grant")]
     operations = [
         migrations.CreateModel(

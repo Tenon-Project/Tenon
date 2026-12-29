@@ -11,6 +11,7 @@ from .guarded_object_admission import DurableGuardedAdmission
 
 
 def _guarded_storage_config():
+    """读取受控对象存储配置；未配置时返回空字典。"""
     try:
         return settings.GUARDED_OBJECT_STORAGE
     except AttributeError:

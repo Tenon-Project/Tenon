@@ -236,6 +236,7 @@ class RangeStreamTests(TransactionTestCase):
         claim = catalog.claim_download(self.artifact, holder="worker")
 
         def download():
+            """在后台线程执行共享下载，结束后关闭数据库连接。"""
             try:
                 streams.download(claim)
             finally:

@@ -1,3 +1,4 @@
+"""插件批量创建（create_many）安全测试：scope 强制、重放冲突、原子回滚与 manifest 审批独立。"""
 from dataclasses import replace
 
 import pytest
@@ -14,6 +15,8 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 class _BatchRecord(models.Model):
+    """批量创建测试记录模型：含自然唯一约束与幂等键。"""
+
     project_id = models.CharField(max_length=32)
     user_id = models.IntegerField()
     status = models.CharField(max_length=20)
@@ -27,6 +30,7 @@ class _BatchRecord(models.Model):
 
 @pytest.fixture
 def repository():
+    """建测试表并注册模型授权，返回仓储、授权与调用身份；用毕删表反注册。"""
     plugin = 'test-batch'
     with connection.schema_editor() as editor:
         editor.create_model(_BatchRecord)
@@ -48,12 +52,16 @@ def repository():
 
 
 def entry(key, status, *, project='p1', user=1):
+    """构造批量创建条目（幂等键 + 记录数据）。"""
     return key, CreateRecord({'project_id':project,'user_id':user,'status':status})
 
 
 def test_create_many_enforces_scope_and_replay_and_is_atomic(repository):
+    """批量创建强制 scope 与重放语义，失败整批回滚且不泄漏隐藏行。"""
     repo, grant, identity = repository
-    def create(*entries):return repo.dispatch('BatchRecord','create_many',entries)
+    def create(*entries):
+        """调用仓储 create_many 派发。"""
+        return repo.dispatch('BatchRecord','create_many',entries)
     a, b = entry('a','ready'), entry('b','queued')
     assert create(a,a,b)==3
     assert create(a,b)==2
@@ -88,6 +96,7 @@ def test_create_many_enforces_scope_and_replay_and_is_atomic(repository):
 
 
 def test_batch_create_manifest_has_its_own_write_approval():
+    """manifest 的 create_many 拥有独立审批 id 与风险等级，能力集按审批逐项授予。"""
     from src.apps.plugin.core.capabilities import build_runtime_capability_set
     from src.apps.plugin.core.manifest_v2 import normalize_api_v2_data_contract
     from src.apps.plugin.permissions import get_manifest_approval_ids, get_permissions_requiring_approval
@@ -112,12 +121,14 @@ def test_batch_create_manifest_has_its_own_write_approval():
 
 @pytest.mark.postgresql
 def test_postgresql_concurrent_batch_replay_and_conflict(repository):
+    """PostgreSQL 并发事务下批量重放幂等，冲突批次原子回滚。"""
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from django.db import connections,close_old_connections
     if connection.vendor!='postgresql':pytest.skip('requires PostgreSQL transaction concurrency')
     repo,_,_=repository;barrier=Barrier(2)
     def perform(entries):
+        """并发执行一次批量派发，冲突转译为 'conflict' 标记。"""
         close_old_connections()
         try:
             barrier.wait(timeout=10)

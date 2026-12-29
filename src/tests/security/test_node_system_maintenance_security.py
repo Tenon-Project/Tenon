@@ -1,3 +1,4 @@
+"""节点系统维护安全边界测试：注入拒绝、确认令牌一次性、权限隔离、日志脱敏与 SSE 票据路径绑定。"""
 import json
 import uuid
 from datetime import timedelta
@@ -13,7 +14,10 @@ from src.tests.base import BaseTestCase
 
 @pytest.mark.security
 class NodeSystemMaintenanceSecurityTests(BaseTestCase):
+    """节点系统维护安全测试：授权、注入防护、审计脱敏与跨节点资源隔离。"""
+
     def _ready_node(self):
+        """创建启用 system_maintenance 且具备完整 Ubuntu 包管理 profile 的测试节点。"""
         node = self.create_node(name="security-maintenance-node")
         node.safe_flags = {"system_maintenance": True}
         node.save(update_fields=["safe_flags"])
@@ -25,6 +29,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         return node
 
     def test_unknown_and_shell_fields_are_rejected_before_task_creation(self):
+        """未知字段与 shell 命令在请求层被拒绝，不创建任何维护操作。"""
         self.auth_client()
         node = self._ready_node()
         response = self.client.post(
@@ -38,6 +43,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertFalse(NodeMaintenanceOperation.objects.filter(node=node).exists())
 
     def test_package_injection_is_rejected_before_dispatch(self):
+        """包名携带 shell 元字符时在预检阶段被拒绝，不会派发执行。"""
         self.auth_client()
         node = self._ready_node()
         response = self.client.post(
@@ -51,6 +57,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertFalse(NodeMaintenanceOperation.objects.filter(node=node).exists())
 
     def test_confirmation_token_is_single_use(self):
+        """确认令牌仅可使用一次，重放 confirm 请求返回 409。"""
         self.auth_client()
         node = self._ready_node()
         with patch("src.apps.node_manager.services.system_maintenance.NodeMaintenanceService.dispatch"):
@@ -75,6 +82,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertEqual(replay.status_code, 409)
 
     def test_mutating_operation_is_blocked_when_agent_is_not_elevated(self):
+        """节点无提权 profile 时变更类操作被预检以权限不足阻断。"""
         self.auth_client()
         node = self._ready_node()
         NodeSystemProfile.objects.filter(node=node).update(elevated=False)
@@ -91,6 +99,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertIn("INSUFFICIENT_PRIVILEGE", {item["code"] for item in data["blockers"]})
 
     def test_homebrew_refresh_is_serialized_without_requiring_sudo(self):
+        """brew 元数据刷新无需提权，并发同类刷新以冲突串行化。"""
         from src.apps.node_manager.services.system_maintenance import MaintenanceError, NodeMaintenanceService
 
         node = self._ready_node()
@@ -112,6 +121,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertEqual(exc.exception.code, "MAINTENANCE_CONFLICT")
 
     def test_maintenance_audit_contains_redacted_structured_summary(self):
+        """审计载荷只保留结构化摘要，query/URL 中的敏感凭据自动脱敏。"""
         from src.apps.node_manager.services.system_maintenance import NodeMaintenanceService
 
         node = self._ready_node()
@@ -138,6 +148,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertNotIn("do-not-log", str(payload))
 
     def test_preflight_blocks_when_node_did_not_enable_system_maintenance(self):
+        """节点未开启 system_maintenance 时预检以 SYSTEM_MAINTENANCE_DISABLED 阻断。"""
         self.auth_client()
         node = self._ready_node()
         node.safe_flags = {}
@@ -151,6 +162,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertIn("SYSTEM_MAINTENANCE_DISABLED", {item["code"] for item in response.json()["data"]["blockers"]})
 
     def test_profile_exposes_only_supported_feature_switches_to_authorized_users(self):
+        """profile 端点仅向授权用户返回白名单功能开关，普通用户 403。"""
         self.auth_client()
         node = self._ready_node()
         node.safe_flags = {"system_maintenance": False, "docker_manager": True, "node_upgrade": False, "unrelated_internal_flag": True}
@@ -166,6 +178,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_preflight_blocks_during_a_task_blocking_maintenance_window(self):
+        """阻断新任务的维护窗口激活期间预检被阻断。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
 
         self.auth_client()
@@ -184,6 +197,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertIn("MAINTENANCE_WINDOW_ACTIVE", {item["code"] for item in response.json()["data"]["blockers"]})
 
     def test_maintenance_log_redacts_credential_url_and_authorization(self):
+        """_redact 剥离 URL 凭据、query 令牌与 Authorization 头。"""
         from src.apps.node_manager.services.system_maintenance import _redact
 
         redacted = _redact("https://admin:super-secret@example.test/repo?token=abc Authorization: Bearer abc")
@@ -192,6 +206,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertNotIn("Bearer abc", redacted)
 
     def test_node_maintenance_event_rejects_unbounded_profile_and_preflight(self):
+        """事件解析拒绝超大 profile/preflight 载荷。"""
         from src.apps.node_manager.services.maintenance_schemas import parse_system_maintenance_event
 
         request_id = str(uuid.uuid4())
@@ -207,12 +222,14 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertTrue(errors)
 
     def test_maintenance_sse_ticket_path_is_strictly_allowed(self):
+        """SSE 票据路径仅接受 UUID 形式的运维 stream 路径。"""
         from src.apps.auth.api.auth.user_auth_drf import is_allowed_ws_ticket_path
 
         self.assertTrue(is_allowed_ws_ticket_path("/api/nodes/system-maintenance/operations/b4fa4c27-7b07-4e49-a6f1-bd2f21d55d72/stream"))
         self.assertFalse(is_allowed_ws_ticket_path("/api/nodes/system-maintenance/operations/not-a-uuid/stream"))
 
     def test_confirmation_and_cancel_are_bound_to_url_node(self):
+        """confirm 与 cancel 绑定 URL 中的节点，跨节点访问返回 404。"""
         self.auth_client()
         first = self._ready_node()
         second = self.create_node(name="security-maintenance-second-node")
@@ -274,6 +291,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertFalse(NodeMaintenanceOperation.objects.filter(node=node).exists())
 
     def test_agent_upgrade_requires_node_maintenance_permission_and_rejects_unknown_fields(self):
+        """Agent 升级提交需要管理权限，未知字段被 400 拒绝。"""
         node = self._ready_node()
         node.safe_flags = {"node_upgrade": True}
         node.save(update_fields=["safe_flags"])
@@ -299,6 +317,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertFalse(NodeAgentUpgradeOperation.objects.filter(node=node).exists())
 
     def test_agent_upgrade_stream_is_path_bound_single_use_and_node_authorized(self):
+        """升级 SSE 流校验节点可见性、票据路径绑定与一次性使用。"""
         from django.http import HttpResponse
         from django.test import RequestFactory
         from src.apps.node_manager.services.system_maintenance_events import (
@@ -312,8 +331,10 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         op_id = str(op.operation_id)
         path = stream_path(op_id)
         def ticket(user, target_path=path):
+            """为指定用户与路径签发 SSE 票据。"""
             return issue_ws_ticket(payload={"user_id": user.id, "is_node": False}, purpose=STREAM_PURPOSE, path=target_path, session_id=op_id)
         def request(token):
+            """构造携带 ws_ticket 参数的 GET 请求。"""
             return RequestFactory().get(path, {"ws_ticket": token})
         view = NodeSystemMaintenanceStreamSSEView.as_view()
         module = "src.apps.node_manager.services.system_maintenance_events"
@@ -328,6 +349,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
             stream.assert_called_once()
 
     def test_agent_upgrade_history_uses_view_permission_but_submission_requires_manage(self):
+        """历史查询只需查看权限，提交升级需要管理权限。"""
         node = self._ready_node()
         path = f"/api/nodes/{node.uuid}/system-maintenance/agent-upgrades"
         payload = {
@@ -358,6 +380,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         )
 
     def test_regular_user_cannot_read_package_inventory_history_or_snapshot_detail(self):
+        """普通用户无法读取包清单历史与快照详情。"""
         node = self._ready_node()
         snapshot = NodePackageSnapshot.objects.create(
             node=node,
@@ -378,6 +401,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertEqual(detail.json()["code"], "PERMISSION_DENIED")
 
     def test_regular_user_cannot_view_or_mutate_maintenance_protection_rules(self):
+        """普通用户无法查看或修改维护保护规则。"""
         node = self._ready_node()
         self.auth_client(self.regular_token)
         payload = {
@@ -407,6 +431,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.auth_client()
 
         def permission_for_node_maintenance(_user, permission):
+            """仅授予 manageNodeSystemMaintenance 权限。"""
             return permission == "manageNodeSystemMaintenance"
 
         with patch(
