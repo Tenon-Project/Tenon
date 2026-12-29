@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为 NodeInstallTask 增加「配置 SSH 登录密钥」开关字段。"""
 
     dependencies = [
         ('node_manager', '0073_nodeinstalltask_auto_elevate_root'),

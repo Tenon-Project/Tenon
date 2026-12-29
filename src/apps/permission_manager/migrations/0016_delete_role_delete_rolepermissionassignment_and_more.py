@@ -5,6 +5,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """删除旧 Role/角色授权模型并为 PermissionGroup 补充查询索引，完成向权限组模型的切换。"""
 
     dependencies = [
         ('agent', '0022_alter_agentrolepermission_role'),

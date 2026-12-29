@@ -393,23 +393,30 @@ def test_context_object_storage_download_to_tempfile_uses_workspace(tmp_path, mo
     ctx = PluginContext("sample", gateway)
 
     class _FakeResponse:
+        """模拟 urllib 响应对象：支持上下文管理且载荷只能读取一次。"""
+
         def __init__(self, payload: bytes):
+            """保存待读取的字节载荷并标记为未消费。"""
             self._payload = payload
             self._consumed = False
 
         def __enter__(self):
+            """返回自身以支持 with 语法。"""
             return self
 
         def __exit__(self, exc_type, exc, tb):
+            """退出上下文时不吞掉异常。"""
             return False
 
         def read(self, size=-1):
+            """返回完整载荷；重复读取返回空字节。"""
             if self._consumed:
                 return b""
             self._consumed = True
             return self._payload
 
     def fake_urlopen(req, timeout=0):
+        """返回固定下载内容的假 urlopen。"""
         return _FakeResponse(b"downloaded-bytes")
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
@@ -440,6 +447,7 @@ def test_fake_host_async_publish_waits_for_subscribers():
     seen = []
 
     async def record(event):
+        """让出事件循环后记录事件载荷。"""
         await asyncio.sleep(0)
         seen.append(event.data)
 
@@ -455,6 +463,7 @@ def test_context_events_facade_normalizes_event_objects():
     received = []
 
     def handler(event):
+        """记录收到的事件类型、名称、载荷、来源插件与原始载荷。"""
         received.append((type(event), event.name, event.data, event.source_plugin, event.raw))
 
     ctx.events.subscribe("sample.task.finished", handler)
@@ -504,13 +513,18 @@ def test_plugin_capability_gateway_exposes_nodes_list_and_usage(monkeypatch):
     node_usage = SimpleNamespace(cpu_usage=11, memory_used=22, memory_total=33)
 
     class _NodeAdapter:
+        """节点 port 适配器替身：返回预置的节点摘要与用量。"""
+
         def list(self, online_only=False):
+            """返回节点摘要列表。"""
             return [node_summary] if online_only else [node_summary]
 
         def get(self, uuid):
+            """按 uuid 返回节点详情字典。"""
             return {"uuid": uuid}
 
         def get_usage(self, uuid):
+            """返回预置的节点用量对象。"""
             return node_usage
 
     monkeypatch.setattr("src.apps.plugin.core.port_adapters.NodePortAdapter", _NodeAdapter)
@@ -549,18 +563,24 @@ def test_plugin_capability_gateway_exposes_complete_node_operation_lifecycle(mon
     calls = []
 
     class _HostOpsAdapter:
+        """宿主操作 port 适配器替身：记录调用并返回固定结果。"""
+
         def __init__(self, plugin_id):
+            """断言构造时注入的插件 ID。"""
             assert plugin_id == "sample-runner"
 
         def dispatch_node_file_action(self, *args):
+            """记录文件操作派发并返回请求 ID。"""
             calls.append(("file", args))
             return {"request_id": "file-1"}
 
         def get_node_operation_result(self, *args):
+            """记录结果查询并返回已完成状态。"""
             calls.append(("get", args))
             return {"status": "completed", "result": {"ok": True}}
 
         def complete_node_operation(self, *args):
+            """记录操作完成并返回更新标记。"""
             calls.append(("complete", args))
             return {"updated": True}
 
@@ -671,10 +691,14 @@ def test_plugin_capability_gateway_serializes_secret_reference(monkeypatch):
     prepared_marker = object()
 
     class _SecretAdapter:
+        """密钥 port 适配器替身：校验预准备标记、记录请求并返回引用对象。"""
+
         def prepare_write(self, request):
+            """返回预准备标记对象。"""
             return prepared_marker
 
         def store(self, request, *, prepared_value: object):
+            """校验预准备标记后记录请求并返回密钥引用。"""
             assert prepared_value is prepared_marker
             requests.append(request)
             return SecretReference(
@@ -688,6 +712,7 @@ def test_plugin_capability_gateway_serializes_secret_reference(monkeypatch):
             )
 
         def claim(self, request, *, prepared_value: object):
+            """校验预准备标记后记录请求并返回认领引用。"""
             assert prepared_value is prepared_marker
             requests.append(request)
             return SecretClaimReference(
@@ -707,6 +732,7 @@ def test_plugin_capability_gateway_serializes_secret_reference(monkeypatch):
             )
 
         def delete_claim(self, request):
+            """记录请求并返回比对删除成功结果。"""
             requests.append(request)
             return SecretCompareDeleteResult(deleted=True, replayed=False, stale=False)
 
@@ -844,15 +870,20 @@ def test_sdk_adapter_binds_plain_handlers_without_event_normalization():
     received = []
 
     class DummyAdapter:
+        """最小适配器替身：直接同步/异步调用 handler。"""
+
         def _invoke(self, handler, *args, **kwargs):
+            """同步调用 handler。"""
             return handler(*args, **kwargs)
 
         async def _invoke_async(self, handler, *args, **kwargs):
+            """异步调用 handler。"""
             return await handler(*args, **kwargs)
 
     dummy = DummyAdapter()
 
     def handler(payload):
+        """记录收到的 payload。"""
         received.append(payload)
 
     bound = SdkPluginAdapter.bind_external_handler(dummy, handler)
@@ -868,15 +899,20 @@ def test_sdk_adapter_normalizes_event_handlers():
     received = []
 
     class DummyAdapter:
+        """最小适配器替身：直接同步/异步调用 handler。"""
+
         def _invoke(self, handler, *args, **kwargs):
+            """同步调用 handler。"""
             return handler(*args, **kwargs)
 
         async def _invoke_async(self, handler, *args, **kwargs):
+            """异步调用 handler。"""
             return await handler(*args, **kwargs)
 
     dummy = DummyAdapter()
 
     async def handler(event):
+        """记录归一化事件的类型、名称、载荷与原始载荷。"""
         received.append((type(event), event.name, event.data, event.raw))
 
     bound = SdkPluginAdapter.bind_event_handler(dummy, handler, default_name="sample.task.finished")
@@ -900,11 +936,18 @@ def test_sdk_adapter_passes_context_and_normalizes_host_events():
     from src.apps.plugin.core.event_bus import Event
     received = []
     class Adapter:
+        """继承真实适配器调用逻辑的最小替身，仅补充 SDK 上下文。"""
+
         _sdk_context = object()
+
         def _invoke(self, handler, *args, **kwargs):
+            """委托真实 SdkPluginAdapter._invoke 实现。"""
             return SdkPluginAdapter._invoke(self, handler, *args, **kwargs)
+
     adapter = Adapter()
+
     def handler(ctx, event):
+        """记录上下文、事件名、载荷与来源插件。"""
         received.append((ctx, event.name, event.data, event.source_plugin))
     bound = SdkPluginAdapter.bind_event_handler(adapter, handler)
     assert not asyncio.iscoroutinefunction(bound)
@@ -924,13 +967,18 @@ def test_plugin_service_adapter_normalizes_host_event_handlers():
     caller_thread_id = threading.get_ident()
 
     class DummyAdapter:
+        """最小适配器替身：直接同步/异步调用已绑定 handler。"""
+
         def _invoke_bound(self, handler, *args, **kwargs):
+            """同步调用 handler。"""
             return handler(*args, **kwargs)
 
         async def _invoke_async_bound(self, handler, *args, **kwargs):
+            """异步调用 handler。"""
             return await handler(*args, **kwargs)
 
     def handler(event):
+        """记录事件对象与收到它的线程 ID。"""
         received.append((event, threading.get_ident()))
 
     bound = PluginServiceAdapter.bind_event_handler(
@@ -967,9 +1015,12 @@ def test_plugin_service_event_handler_rebinds_target_plugin_over_publisher_conte
     from src.plugin_sdk.runtime import bind_plugin, get_plugin
 
     class DummyAdapter:
+        """目标插件适配器替身：直接同步调用已绑定 handler。"""
+
         plugin_id = "target-plugin"
 
         def _invoke_bound(self, handler, *args, **kwargs):
+            """同步调用 handler。"""
             return handler(*args, **kwargs)
 
     target = DummyAdapter()
@@ -977,6 +1028,7 @@ def test_plugin_service_event_handler_rebinds_target_plugin_over_publisher_conte
     seen = []
 
     def handler(_event):
+        """记录处理期间绑定的目标插件 ID。"""
         seen.append(get_plugin("target-plugin").plugin_id)
 
     bound = PluginServiceAdapter.bind_event_handler(target, handler, default_name="sample.event")
@@ -1003,9 +1055,12 @@ def test_context_events_subscribe_once_without_handler_closes_after_first_event(
 def test_plugin_service_event_decorator_registers_declared_events():
     """event_handlers 声明进入 SDK 定义并可取回绑定 handler。"""
     class SamplePlugin(PluginService):
+        """声明事件处理器的示例插件替身。"""
+
         plugin_id = "sample"
 
         def on_job_settled(self, ctx, event):
+            """返回上下文插件 ID 与事件对象的字典。"""
             return {"ctx": ctx.plugin_id, "event": event}
 
         event_handlers = {"sample.task.finished": on_job_settled}
@@ -1021,6 +1076,8 @@ def test_plugin_service_event_decorator_registers_declared_events():
 def test_plugin_service_cleanup_stack_runs_once():
     """清理栈重复调用 cleanup 只执行一次。"""
     class SamplePlugin(PluginService):
+        """最小示例插件：仅用于验证清理栈行为。"""
+
         plugin_id = "sample"
 
     plugin = SamplePlugin()
@@ -1040,12 +1097,15 @@ def test_plugin_service_subscribe_event_tracks_runtime_event_names():
     received = []
 
     class SamplePlugin(PluginService):
+        """订阅事件测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     plugin = SamplePlugin()
     plugin.set_context(ctx)
 
     def handler(ctx, event):
+        """记录上下文插件 ID、事件类型、名称与载荷。"""
         received.append((ctx.plugin_id, type(event), event.name, event.data))
 
     subscription = plugin.subscribe_event("sample.task.finished", handler)
@@ -1071,12 +1131,15 @@ def test_plugin_service_subscribe_once_closes_after_first_event():
     received = []
 
     class SamplePlugin(PluginService):
+        """一次性订阅测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     plugin = SamplePlugin()
     plugin.set_context(ctx)
 
     def handler(ctx, event):
+        """记录上下文插件 ID 与事件载荷。"""
         received.append((ctx.plugin_id, event.data))
 
     subscription = plugin.subscribe_once("sample.task.finished", handler)
@@ -1093,6 +1156,8 @@ def test_plugin_service_subscribe_once_closes_after_first_event():
 def test_plugin_service_subscribe_once_uses_declared_event_port():
     """subscribe_once 经声明的事件 port 完成订阅与退订。"""
     class SamplePlugin(PluginService):
+        """声明事件 port 订阅测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     gateway = PermissionGateway(["event.subscribe"])
@@ -1101,6 +1166,7 @@ def test_plugin_service_subscribe_once_uses_declared_event_port():
     received = []
 
     def handler(ctx, event):
+        """记录上下文插件 ID、事件名与载荷。"""
         received.append((ctx.plugin_id, event.name, event.data))
 
     subscription = plugin.subscribe_once("sample.task.finished", handler)
@@ -1173,6 +1239,8 @@ def test_response_helpers_delegate_to_current_context():
 def test_plugin_service_host_methods_require_sdk_gateway_permissions():
     """宿主方法按 SDK 网关权限放行或拒绝。"""
     class SamplePlugin(PluginService):
+        """权限门控测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     plugin = SamplePlugin()
@@ -1190,6 +1258,8 @@ def test_plugin_service_host_methods_require_sdk_gateway_permissions():
 def test_plugin_service_worker_handler_is_unregistered_on_cleanup():
     """PluginService 清理时必须注销通过宿主注册的 Worker handler。"""
     class SamplePlugin(PluginService):
+        """Worker 注销测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     gateway = PermissionGateway(["worker.handler"])
@@ -1211,9 +1281,12 @@ def test_plugin_service_adapter_unload_runs_registered_cleanup():
     cleanup_calls = []
 
     class SamplePlugin(PluginService):
+        """卸载清理测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
         def on_unload(self):
+            """记录卸载钩子被调用。"""
             cleanup_calls.append("on_unload")
 
     service = SamplePlugin()
@@ -1234,6 +1307,8 @@ def test_plugin_service_adapter_unload_runs_registered_cleanup():
 def test_plugin_service_adapter_injects_scm_facade_into_wrapped_host_context():
     """SDK 服务通过标准宿主上下文获得中性的 SCM port。"""
     class SamplePlugin(PluginService):
+        """SCM 门面注入测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     service = SamplePlugin()
@@ -1252,6 +1327,8 @@ def test_plugin_service_adapter_injects_scm_facade_into_wrapped_host_context():
 def test_plugin_service_adapter_api_v2_binds_the_complete_sdk_context():
     """api_version 2 适配器绑定完整 SDK 上下文（含 data/network）。"""
     class SamplePlugin(PluginService):
+        """api_version 2 上下文绑定测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     service = SamplePlugin()
@@ -1274,6 +1351,8 @@ def test_plugin_service_adapter_api_v2_workers_facade_uses_host_worker_port():
     from src.apps.workers.task_queue import get_handler, unregister_handler
 
     class SamplePlugin(PluginService):
+        """api_version 2 Worker 门面测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     service = SamplePlugin()
@@ -1298,9 +1377,12 @@ def test_plugin_service_adapter_api_v2_workers_facade_uses_host_worker_port():
 def test_plugin_service_raw_redis_client_requires_cache_permission(monkeypatch):
     """裸 Redis 客户端按 cache.read/cache.write 权限区分放行。"""
     class SamplePlugin(PluginService):
+        """Redis 权限测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     def fake_get_redis_client(key=None, *, write=False):
+        """返回带 key 与 write 标记的假客户端字典。"""
         return {"key": key, "write": write}
 
     monkeypatch.setattr("src.util.redis_client.get_redis_client", fake_get_redis_client)
@@ -1318,6 +1400,8 @@ def test_plugin_service_raw_redis_client_requires_cache_permission(monkeypatch):
 def test_plugin_service_high_risk_host_ops_require_permissions():
     """节点命令与制品上传等高危宿主操作按权限放行。"""
     class SamplePlugin(PluginService):
+        """高危宿主操作测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     plugin = SamplePlugin()
@@ -1339,6 +1423,8 @@ def test_plugin_service_high_risk_host_ops_require_permissions():
 def test_sdk_adapter_api_v2_keeps_declared_data_client_separate_from_v1_models():
     """api_version 2 保留声明的数据客户端，与 v1 模型隔离。"""
     class SamplePlugin(PluginService):
+        """数据客户端隔离测试用的示例插件替身。"""
+
         plugin_id = "sample"
 
     module = SimpleNamespace(plugin=SamplePlugin())
@@ -1384,6 +1470,8 @@ def _declarative_plugin(plugin_id: str):
 def _service_plugin(plugin_id: str):
     """构造带指定 ID 的 PluginService 实例。"""
     class ServicePlugin(PluginService):
+        """无附加行为的 PluginService 最小子类。"""
+
         pass
 
     service = ServicePlugin()

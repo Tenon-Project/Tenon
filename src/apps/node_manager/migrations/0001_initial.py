@@ -6,6 +6,7 @@ import uuid
 
 
 class Migration(migrations.Migration):
+    """node_manager 初始迁移：创建节点、基础信息、告警规则、用量遥测、事件、标签与终端记录等基础表。"""
 
     initial = True
 

@@ -5,6 +5,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 LLMModelGrant 表：角色对 LLM 供应商/模型的使用授权。"""
 
     dependencies = [
         ('core_llm', '0001_initial'),

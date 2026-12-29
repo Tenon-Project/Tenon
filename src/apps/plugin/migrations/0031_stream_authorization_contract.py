@@ -3,6 +3,8 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """创建 PluginStreamAuthorizationContract 表：存放插件流授权契约的指纹集合。"""
+
     dependencies = [("plugin", "0030_guarded_object_storage")]
 
     operations = [

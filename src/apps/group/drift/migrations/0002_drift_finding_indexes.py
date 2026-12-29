@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为 DriftFinding 增加按节点时间线与按运行严重度两组查询索引。"""
 
     dependencies = [
         ("drift", "0001_initial"),

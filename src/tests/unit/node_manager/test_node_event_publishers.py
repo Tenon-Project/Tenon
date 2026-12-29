@@ -34,7 +34,9 @@ def _capture_events(names: list[str]) -> dict[str, list[dict]]:
     captured: dict[str, list[dict]] = {name: [] for name in names}
 
     def make_handler(name: str):
+        """为指定事件名构造捕获处理器。"""
         def handler(event: Event) -> None:
+            """把事件数据副本追加到对应事件的捕获列表。"""
             captured[name].append(dict(event.data))
         return handler
 

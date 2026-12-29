@@ -5,6 +5,7 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """定时集群任务初始迁移补齐：为审计记录增加所属节点外键。"""
 
     initial = True
 

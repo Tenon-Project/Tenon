@@ -6,6 +6,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """扩展登录设备踢出原因枚举并创建二次验证恢复码表。"""
 
     dependencies = [
         ('app_auth', '0004_delete_otp'),

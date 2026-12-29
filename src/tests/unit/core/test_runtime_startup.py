@@ -40,6 +40,7 @@ def test_runtime_startup_initializes_each_database_backed_app_once(monkeypatch) 
         """记录运行态初始化调用的 AppConfig 替身。"""
 
         def __init__(self, label: str) -> None:
+            """保存用于断言调用顺序的标签。"""
             self.label = label
 
         def initialize_runtime(self) -> bool:

@@ -90,6 +90,7 @@ def _principal_for_active_user(user):
 
 
 def active_plugin_principal(user_id: int):
+    """为指定用户构造权威权限快照下的认证主体；账户不可用时返回 None。"""
     user = _active_user(user_id, permission_versions=True, include_profile=False)
     return None if user is None else _principal_for_active_user(user)
 
@@ -352,6 +353,7 @@ def check_user_permission(
 
 
 def _is_identity_check(identity, request, response):
+    """判断调用是否为仅取身份的 profile.read：响应不含任何资料字段且归属最终用户本人。"""
     return (
         type(request) is CurrentUserProfileRequest and request.identity_only is True
         and type(response) is CurrentUserProfile and response.user_id == identity.final_user_id
@@ -360,6 +362,7 @@ def _is_identity_check(identity, request, response):
 
 
 def _is_self_permission_granted(identity, request, response):
+    """判断调用是否为对最终用户本人的权限自检且结论为放行。"""
     return (
         type(request) is UserPermissionCheckRequest and request.user_id == identity.final_user_id
         and type(response) is UserPermissionCheckResponse and response.allowed is True

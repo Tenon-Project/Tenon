@@ -5,6 +5,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 AgentHostOperation 表：以用户+操作+幂等键唯一约束记录宿主操作回执。"""
 
     dependencies = [
         ('agent', '0016_remove_agentmcpserver_secret_ref'),

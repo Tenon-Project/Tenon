@@ -4,6 +4,7 @@ from django.db import migrations
 
 
 class Migration(migrations.Migration):
+    """移除 User 模型的遗留 permission 字段（权限已迁移至权限组体系）。"""
 
     dependencies = [
         ("user_manager", "0001_initial"),

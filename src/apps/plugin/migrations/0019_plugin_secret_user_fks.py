@@ -3,6 +3,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """将 PluginSecret 的创建人/更新人列重命名为用户外键并允许为空（数据库与状态分离执行）。"""
 
     dependencies = [
         ("plugin", "0018_remove_auth_core_plugin_records"),

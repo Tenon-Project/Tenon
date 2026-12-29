@@ -443,6 +443,7 @@ class TestAsyncDbSafe(TestCase):
 
         @_async_db_safe
         def fn(event):
+            """记录执行线程并返回固定值。"""
             seen["tid"] = threading.get_ident()
             return 42
 
@@ -458,6 +459,7 @@ class TestAsyncDbSafe(TestCase):
 
         @_async_db_safe
         def fn(event):
+            """记录执行线程与工作线程是否存在事件循环。"""
             seen["tid"] = threading.get_ident()
             try:
                 asyncio.get_running_loop()
@@ -467,6 +469,7 @@ class TestAsyncDbSafe(TestCase):
             return "ok"
 
         async def runner():
+            """在事件循环内调用被装饰的 fn。"""
             return fn(None)
 
         self.assertEqual(asyncio.run(runner()), "ok")
@@ -479,9 +482,11 @@ class TestAsyncDbSafe(TestCase):
 
         @_async_db_safe
         def fn(event):
+            """故意抛出异常以验证透传。"""
             raise ValueError("subscriber-boom")
 
         async def runner():
+            """在事件循环内调用会抛异常的 fn。"""
             fn(None)
 
         with self.assertRaises(ValueError):
@@ -541,6 +546,7 @@ class TestStateNotificationAsyncSafety(TransactionTestCase):
         """复现调度器事件循环内同步发布事件的调用形态。"""
 
         async def runner():
+            """在事件循环内同步调用订阅处理器。"""
             handler(event)
 
         asyncio.run(runner())

@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """S3 存储初始迁移：创建 S3FallbackObject 降级对象表，记录待回迁的本地兜底对象。"""
 
     initial = True
 

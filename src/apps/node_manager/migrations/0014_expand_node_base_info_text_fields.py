@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """扩宽 Node_BaseInfo 的系统编译版本与主机名字段：长度放宽到 255 并允许为空。"""
 
     dependencies = [
         ("node_manager", "0013_node_repair_commands"),

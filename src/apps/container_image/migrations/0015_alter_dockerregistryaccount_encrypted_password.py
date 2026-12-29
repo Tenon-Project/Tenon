@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """调整 DockerRegistryAccount.encrypted_password 为文本字段以存放 AES-256-GCM 密文。"""
 
     dependencies = [
         ('container_image', '0014_alter_containerimage_object_prefix_and_more'),

@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为 NodeStorageCredential 增加带索引的 request_id 字段以支持幂等请求追踪。"""
 
     dependencies = [
         ('node_manager', '0061_nodestoragecredential'),

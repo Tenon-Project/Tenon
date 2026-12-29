@@ -2,6 +2,7 @@ from django.db import migrations, models
 
 
 def backfill_reservation_plans(apps, schema_editor):
+    """把历史 pending 且保留释放待处理的系统操作的参与方列表回填为保留计划。"""
     Operation = apps.get_model("node_manager", "NodeSystemOperation")
     for operation in Operation.objects.filter(
         status="pending",
@@ -15,6 +16,8 @@ def backfill_reservation_plans(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    """为 NodeSystemOperation 增加插件工作负载保留计划字段并回填历史数据。"""
+
     dependencies = [("node_manager", "0046_nodesystemoperation_reservation_participants")]
 
     operations = [

@@ -11,6 +11,8 @@ backfill_legacy_log_users = import_module(
 
 
 class Migration(migrations.Migration):
+    """复用 0006 的遗留日志用户回填逻辑，以非原子方式执行数据迁移。"""
+
     atomic = False
 
     dependencies = [

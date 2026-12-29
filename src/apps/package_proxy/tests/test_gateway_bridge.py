@@ -279,6 +279,7 @@ class GatewayBridgeTests(BaseTestCase):
                    "opaque_id": hashlib.sha256(("torch\0" + filename).encode()).hexdigest()[:32]}
 
         def resolve(offset=0):
+            """按偏移量请求内部 resolve-file 端点并返回响应数据。"""
             response = self.client.post(f"{INTERNAL}/resolve-file", payload | {"offset": offset},
                                         format="json", **self._bridge_headers())
             self.assertEqual(response.status_code, 200)

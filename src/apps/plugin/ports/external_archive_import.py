@@ -216,15 +216,19 @@ class ExternalArchiveImportPort(Protocol):
     """外部归档安全导入的目标插件侧端口：租约签发、归档导入与结果校验。"""
 
     def issue_lease(self, request: ExternalArchiveLeaseRequest) -> ExternalArchiveLease:
+        """按请求签发外部归档导入租约。"""
         ...
 
     def import_archive(self, request: ExternalArchiveImportRequest) -> ExternalArchiveImportResult:
+        """在租约约束下导入归档并返回导入结果。"""
         ...
 
     def verify_result(self, request: ExternalArchiveResultVerification) -> bool:
+        """按身份、回执与摘要核验导入结果归属。"""
         ...
 
     def discard_lease(self, lease: ExternalArchiveLease) -> None:
+        """作废并释放指定租约。"""
         ...
 
 

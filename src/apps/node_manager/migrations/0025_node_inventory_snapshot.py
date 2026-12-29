@@ -3,6 +3,8 @@ import uuid
 from django.db import migrations, models
 
 class Migration(migrations.Migration):
+    """创建节点清单快照与清单变更表：记录节点软硬件清单及字段级变化。"""
+
     dependencies = [("node_manager", "0024_node_log_export")]
     operations = [
         migrations.CreateModel(name="NodeInventorySnapshot", fields=[

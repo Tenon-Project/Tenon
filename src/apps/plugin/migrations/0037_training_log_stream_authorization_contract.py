@@ -1,10 +1,9 @@
-"""Explicit host-owned transition: protect previously unbound training logs.
+"""宿主主导的显式契约切换：保护此前未绑定的训练日志流。
 
-The five-rule v2 fence is frozen here, as is the reviewed nine-rule replacement.
-`jobs/<uuid:job_id>/all` retains the exact authorizer and lease owner for bound
-subscriptions; `optional` additionally reauthorizes previously unguarded
-ordinary subscriptions. Stdout, stderr, and the two queue streams are additive.
-No other plugin, rule set, or future contract is eligible for replacement.
+五条规则的 v2 围栏在此冻结，经评审的九条规则替换集合同样在此冻结。
+``jobs/<uuid:job_id>/all`` 对已绑定订阅保留原有的授权器与租约属主；
+``optional`` 额外为此前未受保护的普通订阅重新授权。stdout、stderr
+与两条队列流为增量新增。其他插件、规则集合或未来契约均不可被替换。
 """
 from django.db import migrations, transaction
 
@@ -28,6 +27,15 @@ _V3 = (_V2 - {"bb72d1467aa1f260a49191ac39e537e9c3644e387c22043a1cd6b422a12fc840"
 
 
 def upgrade_training_log_contract(apps, schema_editor):
+    """在原子事务内把 training-core 的流授权契约指纹从 v2 集合升级为 v3 集合。
+
+    Args:
+        apps: 迁移历史模型注册表。
+        schema_editor: 当前数据库连接的模式编辑器。
+
+    Raises:
+        RuntimeError: 契约指纹缺失、格式非法或与已评审 v2 集合不匹配时抛出。
+    """
     plugin_model = apps.get_model("plugin", "Plugin")
     contract_model = apps.get_model("plugin", "PluginStreamAuthorizationContract")
     alias = schema_editor.connection.alias
@@ -54,6 +62,8 @@ def upgrade_training_log_contract(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    """训练日志流授权契约的宿主主导显式切换（有意不可逆）。"""
+
     dependencies = [("plugin", "0036_host_grant_installation")]
     operations = [
         # Intentionally irreversible: downgrading would restore an unguarded

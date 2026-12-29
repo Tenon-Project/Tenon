@@ -573,6 +573,8 @@ class TestPresignedPutWithoutPermissionDenied:
             plugin_name = 'Stub'
 
             def on_load(self):
+                """加载钩子占位：桩插件无加载逻辑。"""
+
                 pass
 
         plugin = _StubPlugin()

@@ -300,6 +300,18 @@ class WorkspaceSshSessionService:
         raise ValueError("Gitea SSH key directory exceeds the recovery limit")
 
     def _key_page(self, username: str, page: int) -> list[dict[str, object]]:
+        """读取 Gitea 公钥目录的指定页并校验结构。
+
+        Args:
+            username: 原生 Gitea 用户名。
+            page: 页码（从 1 开始）。
+
+        Returns:
+            该页的 SSH 公钥记录字典列表。
+
+        Raises:
+            ValueError: 响应不是列表、超过每页上限或元素不是字典时抛出。
+        """
         value = self._client.request("GET", f"/users/{username}/keys", params={"page": page, "limit": 100})
         if type(value) is not list or len(value) > 100 or any(type(item) is not dict for item in value):
             raise ValueError("Gitea SSH key directory is invalid")

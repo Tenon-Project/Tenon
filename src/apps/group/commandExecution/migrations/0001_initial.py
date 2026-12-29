@@ -5,6 +5,7 @@ import uuid
 
 
 class Migration(migrations.Migration):
+    """集群命令执行初始迁移：创建执行记录与执行结果表。"""
 
     initial = True
 

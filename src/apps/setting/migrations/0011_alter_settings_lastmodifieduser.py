@@ -5,6 +5,7 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """将 Settings.lastModifiedUser 调整为可空外键：用户删除时置空而非级联。"""
 
     dependencies = [
         ('user_manager', '0004_ensure_user_max_login_devices_column'),

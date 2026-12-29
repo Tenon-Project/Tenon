@@ -12,6 +12,7 @@ from src.apps.core.contracts.audit import AuditRecord
 
 @pytest.mark.django_db(transaction=True)
 def test_operation_with_extension_is_one_transaction():
+    """主记录与结构化扩展在同一条 BEGIN/COMMIT 事务内提交。"""
     record = AuditRecord(
         action_id="plugin.system_service.invoke",
         action="service read",
@@ -33,6 +34,7 @@ def test_operation_with_extension_is_one_transaction():
 
 @pytest.mark.django_db(transaction=True)
 def test_extension_failure_cannot_commit_partial_operation():
+    """扩展写入失败时整个操作回滚，不留下部分提交的主记录。"""
     count = Audit.objects.count()
     record = AuditRecord(action_id="plugin.system_service.invoke", action="read", payload={"operation": "users.get_summaries"})
     with patch.object(AuditExtension.objects, "create", side_effect=RuntimeError("extension fault")):

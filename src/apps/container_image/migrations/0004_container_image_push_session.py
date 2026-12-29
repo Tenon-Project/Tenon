@@ -6,6 +6,7 @@ import uuid
 
 
 class Migration(migrations.Migration):
+    """创建容器镜像 Push 临时会话表：记录临时推送账户凭据与有效期。"""
 
     dependencies = [
         ('container_image', '0003_registry_import'),

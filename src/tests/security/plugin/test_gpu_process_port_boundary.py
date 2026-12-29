@@ -21,6 +21,7 @@ class _Rpc:
     """记录下发到节点的强类型 ProcessService RPC 调用。"""
 
     def __init__(self) -> None:
+        """初始化 RPC 调用记录列表。"""
         self.calls: list[tuple[str, dict]] = []
 
     def configure_per_proc_gpu(self, node_uuid: str, **kwargs) -> dict:
@@ -33,6 +34,7 @@ class _Cache:
     """最小缓存替身。"""
 
     def __init__(self) -> None:
+        """初始化内存键值存储。"""
         self.data: dict = {}
 
     def get(self, key):

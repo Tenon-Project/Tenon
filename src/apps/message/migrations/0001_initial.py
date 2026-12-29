@@ -5,6 +5,7 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """消息初始迁移：创建消息与用户消息（已读状态）表。"""
 
     initial = True
 

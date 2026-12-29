@@ -6,6 +6,7 @@ import uuid
 
 
 class Migration(migrations.Migration):
+    """插件系统初始迁移：创建 Plugin、插件事件、事件处理器、前端组件与节点动作表。"""
 
     initial = True
 
