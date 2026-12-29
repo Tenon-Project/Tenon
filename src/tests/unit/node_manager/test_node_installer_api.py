@@ -508,7 +508,10 @@ class NodeInstallerWebsiteUrlTests(unittest.TestCase):
         from src.apps.node_manager.services.node_installer.installer_service import _config_value
 
         class _Item:
+            """配置项测试替身：模拟带 unwrap 方法的配置包装对象。"""
+
             def unwrap(self):
+                """返回裸值形式的配置内容。"""
                 return "https://panel.example.com"
 
         self.assertEqual(_config_value("https://bare.example.com"), "https://bare.example.com")
@@ -519,14 +522,21 @@ class NodeInstallerWebsiteUrlTests(unittest.TestCase):
         from src.apps.node_manager.services.node_installer import installer_service
 
         class _Base:
+            """站点配置测试替身：持有裸值 website_url。"""
+
             website_url = "https://panel.example.com"
 
         class _Config:
+            """配置容器测试替身：通过 base 属性暴露站点配置。"""
+
             base = _Base()
 
         class _AppConfig:
+            """应用配置测试替身：提供 get_config 静态方法。"""
+
             @staticmethod
             def get_config():
+                """返回配置容器测试替身。"""
                 return _Config()
 
         with patch.object(
@@ -545,30 +555,45 @@ class NodeInstallerWebsiteUrlTests(unittest.TestCase):
         from src.apps.setting.util import ConfigService as config_service_module
 
         class _StaleBase:
+            """过期站点配置测试替身：website_url 为空串。"""
+
             website_url = ""
 
         class _StaleConfig:
+            """过期配置容器测试替身。"""
+
             base = _StaleBase()
 
         class _FreshBase:
+            """重载后的站点配置测试替身：携带有效 website_url。"""
+
             website_url = "https://panel.reloaded.example"
 
         class _FreshConfig:
+            """重载后的配置容器测试替身。"""
+
             base = _FreshBase()
 
         class _AppConfig:
+            """应用配置测试替身：记录 update_config 回写的配置。"""
+
             updated: object = None
 
             @staticmethod
             def get_config_entity():
+                """返回过期的配置容器测试替身。"""
                 return _StaleConfig()
 
             @classmethod
             def update_config(cls, config) -> None:
+                """记录回写的配置供断言检查。"""
                 cls.updated = config
 
         class _Loader:
+            """配置加载器测试替身：返回重载后的配置。"""
+
             def load(self):
+                """返回重载后的配置容器测试替身。"""
                 return _FreshConfig()
 
         with patch.object(
@@ -587,22 +612,33 @@ class NodeInstallerWebsiteUrlTests(unittest.TestCase):
         from src.apps.setting.util import ConfigService as config_service_module
 
         class _Base:
+            """站点配置测试替身：website_url 为空串。"""
+
             website_url = ""
 
         class _Config:
+            """配置容器测试替身。"""
+
             base = _Base()
 
         class _AppConfig:
+            """应用配置测试替身：重载结果仍为空。"""
+
             @staticmethod
             def get_config_entity():
+                """返回空配置容器测试替身。"""
                 return _Config()
 
             @staticmethod
             def update_config(config) -> None:
+                """空操作，不记录回写内容。"""
                 return None
 
         class _Loader:
+            """配置加载器测试替身：重载后仍返回空配置。"""
+
             def load(self):
+                """返回空配置容器测试替身。"""
                 return _Config()
 
         with patch.object(
@@ -720,6 +756,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         stdin_calls: list = []
 
         async def fake_run_stdin(step, command, stdin_text, *, timeout=None, check=False):
+            """记录 stdin 调用并模拟 sudo 密码校验成功。"""
             stdin_calls.append((step, command, stdin_text))
             return InstallStepResult(step=step, success=True, log="")
 
@@ -744,6 +781,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         conn.run.side_effect = [_FakeConnResult("1000"), _FakeConnResult("sudo: a password is required", "", 1)]
 
         async def fake_run_stdin(step, command, stdin_text, *, timeout=None, check=False):
+            """模拟 sudo 密码校验失败。"""
             return InstallStepResult(step=step, success=False, log="sudo: password incorrect")
 
         session.run_stdin = fake_run_stdin

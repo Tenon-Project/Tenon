@@ -6,6 +6,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建补丁基线与节点补丁评估模型，并为包快照增加截断标志。"""
+
     dependencies = [("node_manager", "0030_alter_node_maintenance_preview_status")]
 
     operations = [

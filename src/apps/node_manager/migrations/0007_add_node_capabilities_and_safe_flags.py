@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为节点增加能力列表、协议版本与安全开关字段。"""
 
     dependencies = [
         ('node_manager', '0006_node_tag_key_node_tag_scope_node_tag_value_and_more'),

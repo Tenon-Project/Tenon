@@ -5,6 +5,7 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """将分发任务与文件包的 creator 外键改为必填。"""
 
     dependencies = [
         ('user_manager', '0003_user_max_login_devices'),

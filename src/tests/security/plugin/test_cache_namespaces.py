@@ -23,6 +23,7 @@ class _Cache:
     """记录全部调用参数的内存缓存后端，用于断言落盘内容。"""
 
     def __init__(self):
+        """初始化内存值字典与调用记录列表。"""
         self.values = {}
         self.calls = []
 

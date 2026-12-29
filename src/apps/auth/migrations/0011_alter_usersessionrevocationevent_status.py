@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """更新会话吊销事件的投递状态枚举。"""
 
     dependencies = [
         ('app_auth', '0010_usersessionrevocationevent'),

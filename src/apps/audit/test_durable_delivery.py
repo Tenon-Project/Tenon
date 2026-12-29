@@ -88,11 +88,13 @@ def test_concurrent_ack_does_not_wait_for_audit_materialization(monkeypatch):
     ack_latencies = []
 
     def hold_consumer(*args, **kwargs):
+        """占住消费者：通知进入后等待放行再执行真实消费。"""
         entered.set()
         assert release.wait(15)
         return actual_consume(*args, **kwargs)
 
     def record_persist(rows):
+        """记录 persist 调用：捕获 SQL 断言单提交单插入，并记录批次。"""
         from django.test.utils import CaptureQueriesContext
         with CaptureQueriesContext(connection) as captured:
             result = actual_persist(rows)
@@ -112,6 +114,7 @@ def test_concurrent_ack_does_not_wait_for_audit_materialization(monkeypatch):
     events = [_event() for _ in range(count)]
 
     def submit(event):
+        """并发提交：通过屏障后提交信封并记录 ACK 延迟（毫秒）。"""
         barrier.wait(15)
         started = time.perf_counter()
         runtime.submit(delivery.envelope(event))
@@ -148,6 +151,7 @@ def test_serial_receipts_share_materialization_commits(monkeypatch):
     events = [_event() for _ in range(8)]
 
     def measured():
+        """度量消费批次：记录每批消费数量，全部排空后置位 drained。"""
         count = consume()
         if count:
             batches.append(count)
@@ -267,6 +271,7 @@ def test_two_consumers_lock_disjoint_rows_and_commit_once(monkeypatch):
     locked = []
 
     def rendezvous(rows):
+        """物化会合点：记录锁定行集，屏障等待另一消费者后执行真实物化。"""
         locked.append({row.event_id for row in rows})
         barrier.wait(10)
         return actual_materialize(rows)
@@ -274,6 +279,7 @@ def test_two_consumers_lock_disjoint_rows_and_commit_once(monkeypatch):
     monkeypatch.setattr(delivery, "_materialize_locked", rendezvous)
 
     def consume():
+        """消费者线程：执行批量消费，结束后关闭连接避免泄漏。"""
         from django.db import connections
         try:
             return delivery.consume_batch(limit=32)
@@ -294,6 +300,7 @@ def test_publisher_uses_running_writer_and_restart_drains_pending(monkeypatch):
     actual_consume = delivery.consume_batch
 
     def hold(*args, **kwargs):
+        """占住消费：等待放行后再执行真实消费。"""
         assert release.wait(15)
         return actual_consume(*args, **kwargs)
 
@@ -380,6 +387,7 @@ def test_actual_pg_backend_disconnect_before_receipt_never_acks_and_reconnects(m
     original_bulk_create = AuditDelivery.objects.bulk_create
 
     def interrupted_insert(*args, **kwargs):
+        """中断插入：真实批量插入后记录后端 PID，等待连接被终止再返回。"""
         rows = original_bulk_create(*args, **kwargs)
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_backend_pid()")

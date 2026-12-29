@@ -2,6 +2,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """初始迁移：创建 WorkerExecution 执行记录模型。"""
 
     initial = True
 

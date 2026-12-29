@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为 GPU 告警状态增加进入无法判断时间字段。"""
 
     dependencies = [
         ('node_manager', '0055_nodegpualertstate_nodegpuhealthsnapshot'),

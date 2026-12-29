@@ -468,9 +468,11 @@ class SecretPort(Protocol):
     """宿主提供的密钥存储、认领、解析与删除能力端口。"""
 
     def store(self, request: SecretWriteRequest) -> SecretReference:
+        """存储密钥密文并返回引用（含版本信息）。"""
         ...
 
     def claim(self, request: SecretClaimRequest) -> SecretClaimReference:
+        """认领密钥并返回认领凭据，供后续解析使用。"""
         ...
 
     def claim_from(self, request: SecretClaimRequest, source: SecretLookupRequest) -> SecretClaimReference:
@@ -478,15 +480,19 @@ class SecretPort(Protocol):
         ...
 
     def describe(self, request: SecretLookupRequest) -> SecretReference:
+        """查询密钥元数据，不返回明文。"""
         ...
 
     def resolve(self, request: SecretLookupRequest) -> SecretResolveResult:
+        """解析密钥明文，返回含版本与认领信息的结果。"""
         ...
 
     def delete(self, request: SecretDeleteRequest) -> bool:
+        """删除密钥，返回是否实际删除。"""
         ...
 
     def delete_claim(self, request: SecretCompareDeleteRequest) -> SecretCompareDeleteResult:
+        """按认领比较条件删除密钥并返回比较删除结果。"""
         ...
 
 

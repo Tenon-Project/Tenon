@@ -85,6 +85,7 @@ def test_run_pip_download_and_return_structured_result(tmp_path, monkeypatch) ->
     captured: dict = {}
 
     def fake_run(cmd, **kwargs):
+        """模拟 subprocess.run：记录命令与参数并返回成功完成结果。"""
         captured["cmd"] = cmd
         captured["kwargs"] = kwargs
         return subprocess.CompletedProcess(cmd, returncode=0, stdout="Saved ultralytics...", stderr="")
@@ -156,6 +157,7 @@ def test_find_links_dirs_are_appended_from_env(tmp_path, monkeypatch) -> None:
     captured: dict = {}
 
     def fake_run(cmd, **kwargs):
+        """模拟 subprocess.run：记录命令并返回成功完成结果。"""
         captured["cmd"] = cmd
         return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
 
@@ -174,6 +176,7 @@ def test_find_links_dirs_are_appended_from_env(tmp_path, monkeypatch) -> None:
     calls = []
 
     def partial(cmd, **kwargs):
+        """模拟带 --no-index 的首次尝试失败、去掉后重试成功。"""
         calls.append(cmd)
         if "--no-index" in cmd:
             return subprocess.CompletedProcess(cmd, 1, "", "ERROR: No matching distribution found for six")
@@ -314,6 +317,7 @@ def test_streaming_callback_error_does_not_break_build(tmp_path, monkeypatch) ->
     monkeypatch.setattr(sys, "executable", _fake_executable(tmp_path, "echo done\nexit 0\n"))
 
     def boom(_stream, _text):
+        """模拟抛异常的输出回调，验证日志通道故障不中断构建。"""
         raise RuntimeError("log sink down")
 
     result = adapter.call(
@@ -343,11 +347,13 @@ def test_streaming_timeout_kills_process_and_reports_timeout(tmp_path, monkeypat
         """模拟永不结束的 pip 子进程。"""
 
         def __init__(self, *args, **kwargs):
+            """初始化替身进程：固定 PID 且无输出流。"""
             self.pid = 999999
             self.stdout = None
             self.stderr = None
 
         def poll(self):
+            """永远返回 None，表示进程仍在运行。"""
             return None
 
     monkeypatch.setattr(packages_capability.subprocess, "Popen", _HangingPopen)
@@ -401,6 +407,7 @@ def test_callback_runs_inside_caller_sandbox(tmp_path, settings) -> None:
     outcomes: dict[str, str] = {}
 
     def probe(_stream: str, _text: str) -> None:
+        """探测回调：尝试读宿主文件与执行进程，记录各操作的放行结果。"""
         try:
             open("/etc/hosts").read()
             outcomes["read_host_file"] = "allowed"
@@ -528,6 +535,7 @@ def test_cross_platform_build_runs_pip_through_marker_bootstrap(tmp_path, monkey
     captured: dict = {}
 
     def fake_run(cmd, **kwargs):
+        """模拟 subprocess.run：记录命令并返回成功完成结果。"""
         captured["cmd"] = cmd
         return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
 
@@ -563,6 +571,7 @@ def test_local_arch_build_selects_target_python_markers(tmp_path, monkeypatch) -
     captured: dict = {}
 
     def fake_run(cmd, **kwargs):
+        """模拟 subprocess.run：记录命令并返回成功完成结果。"""
         captured["cmd"] = cmd
         return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
 

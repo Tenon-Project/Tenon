@@ -32,6 +32,7 @@ NEW_SETTING_DEFAULTS = (
 
 
 def restore_core_capability_settings(apps, schema_editor):
+    """正向：将 2FA、验证码与 OAuth2 等核心能力设置从旧插件键恢复为系统设置键。"""
     Settings = apps.get_model("setting", "Settings")
     defaults_by_key = dict(NEW_SETTING_DEFAULTS)
     now = timezone.now()
@@ -70,6 +71,8 @@ def restore_core_capability_settings(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    """把核心能力设置从插件键迁移回系统设置键并删除旧键。"""
+
     dependencies = [
         ("setting", "0012_alter_settings_lastmodifieduser"),
     ]

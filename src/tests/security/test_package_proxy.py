@@ -68,6 +68,7 @@ class PackageProxySecurityMatrixTests(BaseTestCase):
         self.assertIn(resp.status_code, (403, 400))
 
     def test_cache_and_group_match_deny_unprivileged_access(self):
+        """制品下载与组匹配端点拒绝未认证及普通用户访问。"""
         for auth in ("", f"Bearer {self.regular_token}"):
             self.client.credentials(HTTP_AUTHORIZATION=auth)
             self.assertIn(self.client.get(f"{BASE}/artifacts").status_code, (401, 403))

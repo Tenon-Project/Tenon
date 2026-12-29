@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """扩展前端组件类型枚举：仪表盘模块、标签页、菜单项与配置页。"""
 
     dependencies = [
         ('plugin', '0010_plugin_status_desired_state'),

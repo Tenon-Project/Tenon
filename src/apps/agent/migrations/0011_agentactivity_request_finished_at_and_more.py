@@ -5,6 +5,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为 AgentActivity 增加请求完成时间，创建指令文档与子代理档案模型。"""
 
     dependencies = [
         ('agent', '0010_remove_agentapproval_agent_appr_expiry_idx_and_more'),

@@ -50,6 +50,8 @@ def keep_narrowed_grants(apps, schema_editor) -> None:
 
 
 class Migration(migrations.Migration):
+    """收窄管理员 guard 通配授权为精确权限节点。"""
+
     dependencies = [
         ("core_guard", "0003_seed_guard_permission_nodes"),
         ("permission_manager", "0020_userpermissionrevision_permissioncachestate_version_and_more"),

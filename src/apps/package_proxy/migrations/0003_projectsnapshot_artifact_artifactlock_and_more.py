@@ -6,6 +6,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 pip 项目快照、制品与制品锁等包代理模型。"""
 
     dependencies = [
         ('package_proxy', '0002_alter_sourcegroup_is_default_pipsession'),

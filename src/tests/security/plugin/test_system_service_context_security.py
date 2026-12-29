@@ -95,6 +95,7 @@ def test_current_user_profile_exposes_only_the_final_users_role_reference():
 
 @pytest.mark.django_db
 def test_live_permission_discloses_superuser_only_for_authorized_self():
+    """实时权限检查仅向已授权的本人披露超管状态，他人查询不泄漏。"""
     from src.apps.permission_manager.models import PermissionGroup, UserGroupMembership
     from src.apps.user_manager.models import User
     from src.apps.user_manager.plugin_services import USERS_PLUGIN_SERVICE
@@ -114,6 +115,7 @@ def test_live_permission_discloses_superuser_only_for_authorized_self():
     grants = (SystemOperationGrant("users", "permissions.check", "live"),)
 
     def check(uid, codes=("user.manage",)):
+        """对指定用户与权限码发起系统服务权限检查派发。"""
         return dispatcher.dispatch(identity, grants, "users", "permissions.check", UserPermissionCheckRequest(uid, codes))
 
     assert check(actor.id) == UserPermissionCheckResponse(True, True)
@@ -131,6 +133,7 @@ def test_live_permission_discloses_superuser_only_for_authorized_self():
 
 
 def test_write_operation_cannot_opt_out_of_audit():
+    """写操作不得声明为 routine read 以跳出审计。"""
     with pytest.raises(ValueError, match="仅敏感读取"):
         SystemOperationSpec(
             name="update", request_type=dict, response_type=dict,

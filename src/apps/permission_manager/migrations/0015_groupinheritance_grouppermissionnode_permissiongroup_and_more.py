@@ -95,6 +95,7 @@ _FROZEN_0015_LEGACY_TO_LP = {
 
 
 def _map_0015_legacy_code(code: str) -> tuple[str, ...]:
+    """将旧权限码映射为冻结的 LP 权限节点集合；无映射时原样返回。"""
     raw = str(code or "").strip()
     if not raw:
         return ()
@@ -228,6 +229,7 @@ def _migrate_legacy_roles_forward(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    """创建 LP 权限模型（权限组、组节点授权、组继承等）并搬迁旧角色数据。"""
 
     dependencies = [
         ('permission_manager', '0014_case_insensitive_unique_constraints'),

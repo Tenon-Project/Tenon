@@ -90,6 +90,7 @@ def test_authenticated_host_heartbeat_refreshes_liveness_without_changing_identi
 
 @pytest.mark.django_db(transaction=True)
 def test_frequent_heartbeats_coalesce_writes_but_recheck_certificate():
+    """高频心跳合并写入但每次仍复验证书状态。"""
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
     from src.apps.core.runtime_control.heartbeat import RuntimeHostHeartbeatService

@@ -1,4 +1,4 @@
-"""Durable audit outbox and unique materialization receipt."""
+"""持久化审计 outbox 与唯一物化回执。"""
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import migrations, models
@@ -6,6 +6,8 @@ from django.utils import timezone
 
 
 class Migration(migrations.Migration):
+    """创建持久化审计 outbox（AuditDelivery）与审计唯一物化回执约束。"""
+
     dependencies = [("audit", "0012_alter_access_log_user_alter_filechange_log_user")]
     operations = [
         migrations.AddField(

@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为 Playbook 增加审计级别字段。"""
 
     dependencies = [
         ('playbook', '0001_initial'),

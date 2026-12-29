@@ -4,6 +4,7 @@ from django.db import migrations
 
 
 def seed_permission(apps, schema_editor):
+    """正向：创建节点 Docker 管理权限项并授予超级管理员与管理员权限组。"""
     PermissionItem = apps.get_model('permission_manager', 'Permission_Item')
     PermissionGroup = apps.get_model('permission_manager', 'Permission_groups')
 
@@ -26,11 +27,13 @@ def seed_permission(apps, schema_editor):
 
 
 def unseed_permission(apps, schema_editor):
+    """回滚：删除已播种的节点 Docker 管理权限项。"""
     PermissionItem = apps.get_model('permission_manager', 'Permission_Item')
     PermissionItem.objects.filter(permission__in=['manageNodeDocker', 'manageNodeDockerWrite']).delete()
 
 
 class Migration(migrations.Migration):
+    """播种节点 Docker 管理权限项及其权限组授权。"""
 
     dependencies = [
         ('permission_manager', '0004_seed_remote_desktop_permission'),

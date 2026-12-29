@@ -54,12 +54,14 @@ def test_blocked_execution_does_not_stop_other_queues(monkeypatch):
     started, release = threading.Event(), threading.Event()
 
     def run(payload):
+        """模拟任务处理器：block 载荷先挂起等待放行再完成。"""
         if payload["block"]:
             started.set()
             assert release.wait(10)
         return {"done": True}
 
     def consume(queue):
+        """在指定队列上注册处理器并完整走一遍入队、认领与执行。"""
         name = "sample." + uuid4().hex
         lane = queue if queue in {"plugin-execution", "plugin-cleanup"} else ""
         task_queue.register_handler(name, run, owner="sample", lane=lane)
@@ -92,6 +94,7 @@ def test_stall_detected_from_independent_thread(monkeypatch):
     resume = threading.Event()
 
     async def block():
+        """占住事件循环：观察心跳后置位停滞标志并等待恢复。"""
         probe.observe()
         stalled.set()
         assert resume.wait(3)
@@ -124,30 +127,39 @@ async def test_signature_cache_wait_keeps_loop_responsive_and_rejects_replay(mon
     original = cache.add
 
     def delayed_add(*args, **kwargs):
+        """延迟版 cache.add：先挂起等待放行，再执行原始实现。"""
         started.set()
         if not release.wait(4):
             raise TimeoutError
         return original(*args, **kwargs)
 
     async def record(consumer, payload):
+        """记录收到的 action 载荷供断言检查。"""
         events.append(payload)
 
     class Consumer(AsyncBaseConsumer):
+        """验签流程测试替身：仅注册 task:add 一个 action。"""
+
         actions = {"task:add": record}
 
         async def connect(self):
+            """连接钩子不应被触发，触发即断言失败。"""
             raise AssertionError("unexpected connect")
 
         async def disconnect(self, close_code):
+            """断开钩子不应被触发，触发即断言失败。"""
             raise AssertionError("unexpected disconnect")
 
         async def close(self, code):
+            """关闭时把关闭码记入事件列表。"""
             events.append(code)
 
         def _get_signature_secret(self):
+            """返回本测试使用的验签密钥。"""
             return secret
 
         def _signature_nonce_scope(self):
+            """返回 nonce 防重放作用域标识。"""
             return "isolation-test"
 
     consumer = Consumer()
@@ -177,6 +189,7 @@ async def test_busy_auth_fails_closed_and_sse_isolated(monkeypatch):
     gate = threading.Event()
     started = threading.Event()
     def block():
+        """占住执行池线程：置位开始标志后等待闸门放行。"""
         started.set()
         gate.wait(3)
 
@@ -330,6 +343,7 @@ def test_unconfirmed_claim_expires_before_redelivery():
     add = cache.add
 
     def lost(*args, **kwargs):
+        """模拟 add 成功但响应丢失：锁已写入后抛超时。"""
         assert 0 < kwargs["timeout"] < task_queue.CLAIM_LEASE_SECONDS
         assert add(*args, **kwargs)
         raise TimeoutError
@@ -377,6 +391,7 @@ def test_running_duplicate_remains_claimed_and_failed_completion_replays_only_re
                 client = get_redis_client(write=True)
                 execute = client.eval
                 def lost_settlement(script, *args):
+                    """模拟结算脚本响应丢失：成功结算回执丢失后抛连接错误。"""
                     result = execute(script, *args)
                     if script == task_queue._SETTLE_SUCCESS:
                         raise ConnectionError("lost completed settlement reply")
@@ -420,6 +435,7 @@ def test_lost_add_response_recovers_only_same_invocation():
     add = cache.add
 
     def lost(*args, **kwargs):
+        """模拟 add 成功但响应丢失：锁已写入后抛超时。"""
         assert add(*args, **kwargs)
         raise TimeoutError
 

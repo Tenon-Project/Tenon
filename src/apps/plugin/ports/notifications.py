@@ -239,6 +239,7 @@ class NotificationPort(Protocol):
     """通知投递端口契约：由宿主 Port 适配器实现，插件只依赖本接口。"""
 
     def send(self, request: NotificationSendRequest) -> NotificationSendResult:
+        """发送通知并返回投递结果（含送达与跳过计数）。"""
         ...
 
 

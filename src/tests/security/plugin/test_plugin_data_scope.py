@@ -9,6 +9,7 @@ class _QuerySet:
     """假查询集，记录 none() 是否被调用。"""
 
     def __init__(self):
+        """初始化 none() 调用标记。"""
         self.none_called = False
 
     def filter(self, **_kwargs):
@@ -25,6 +26,7 @@ class _Manager:
     """假模型管理器，返回固定查询集。"""
 
     def __init__(self, queryset):
+        """注入固定的假查询集。"""
         self.queryset = queryset
 
     def all(self):

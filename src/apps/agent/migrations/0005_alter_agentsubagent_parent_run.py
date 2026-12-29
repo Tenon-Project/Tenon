@@ -5,6 +5,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """允许 AgentSubAgent 的 parent_run 外键为空。"""
 
     dependencies = [
         ('agent', '0004_agentquestion_metadata'),

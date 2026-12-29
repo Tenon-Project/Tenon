@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """初始迁移：创建访问日志、审计日志等审计模块模型。"""
 
     initial = True
 

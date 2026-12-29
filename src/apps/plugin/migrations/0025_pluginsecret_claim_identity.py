@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为 PluginSecret 增加原子声明令牌、代次与值指纹字段。"""
 
     dependencies = [
         ('plugin', '0024_alter_pluginsettingdefinition_data_type'),

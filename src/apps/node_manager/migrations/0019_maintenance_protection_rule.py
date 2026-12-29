@@ -3,6 +3,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建维护保护规则模型及作用域约束。"""
+
     dependencies = [("node_manager", "0018_node_maintenance_preview")]
     operations = [migrations.CreateModel(name="MaintenanceProtectionRule", fields=[
         ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),

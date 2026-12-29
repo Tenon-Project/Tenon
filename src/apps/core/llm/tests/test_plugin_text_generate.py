@@ -90,7 +90,10 @@ def test_real_gateway_sends_one_bounded_no_tool_http_request():
     """用真实适配器/治理/LLM 客户端对本地协议夹具发起一次有界无工具 HTTP 请求。"""
     captured = []
     class Handler(BaseHTTPRequestHandler):
+        """本地协议夹具：接收 chat/completions 请求并返回合成响应。"""
+
         def do_POST(self):
+            """处理 POST 请求：记录请求内容，按提示词返回合成补全或协议错误。"""
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             captured.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
             if body["messages"][-1]["content"] == "simulate protocol error":
@@ -111,6 +114,7 @@ def test_real_gateway_sends_one_bounded_no_tool_http_request():
             self.end_headers()
             self.wfile.write(raw)
         def log_message(self, *args):
+            """静默请求日志，避免干扰测试输出。"""
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

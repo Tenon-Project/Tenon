@@ -2,6 +2,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为集群执行阶段增加 failed 枚举值。"""
 
     dependencies = [
         ("commandExecution", "0006_rename_cluster_execute_models"),

@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为诊断任务增加上传授权过期时间与清理墓碑字段。"""
 
     dependencies = [
         ("node_manager", "0042_diagnostic_execution_deadlines"),

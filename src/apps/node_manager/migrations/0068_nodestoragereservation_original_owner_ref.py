@@ -22,6 +22,7 @@ def _backfill_original_owner_ref(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    """为存储预留增加原始持有者引用字段并回填未释放行。"""
 
     dependencies = [
         ('node_manager', '0067_remove_nodestoragereservation_uniq_active_storage_resv_and_more'),

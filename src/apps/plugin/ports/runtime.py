@@ -134,20 +134,25 @@ class RuntimeControlPort(Protocol):
         ...
 
     def prepare(self, request: RuntimePrepareRequest) -> Mapping[str, object]:
+        """准备 Runtime 资源并返回准备结果。"""
         ...
 
     def start(self, request: RuntimeStartRequest) -> Mapping[str, object]:
+        """启动 Runtime 实例并返回启动结果。"""
         ...
 
     def renew(self, request: RuntimeRenewRequest) -> Mapping[str, object]:
+        """续租 Runtime 租约并返回续租结果。"""
         ...
 
     def stop(self, request: RuntimeStopRequest) -> Mapping[str, object]:
+        """停止 Runtime 实例并返回停止结果。"""
         ...
 
     def notify_stop_imminent(
         self, request: RuntimeStopNoticeRequest
     ) -> Mapping[str, object]:
+        """通知即将停止，返回确认结果。"""
         ...
 
 

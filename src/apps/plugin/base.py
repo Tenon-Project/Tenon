@@ -239,6 +239,7 @@ class BasePlugin(ABC):
             handler = self._default_event_handler
 
         async def invoke_subscriber(event):
+            """经插件注册表调用本插件事件处理器并返回结果。"""
             return await self.context.registry.invoke_plugin_event(
                 event.source_plugin,
                 self.plugin_id,

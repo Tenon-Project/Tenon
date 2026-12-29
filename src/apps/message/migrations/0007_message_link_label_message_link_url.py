@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为消息增加跳转按钮文案与跳转地址字段。"""
 
     dependencies = [
         ('message', '0006_usermessage_idx_user_message_user_read'),

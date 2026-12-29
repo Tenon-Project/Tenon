@@ -4,6 +4,7 @@ from src.apps.plugin.core.boundary_policy import _is_frozen_historical_contract_
 
 
 def test_only_exact_reviewed_historical_migration_is_recognized(tmp_path):
+    """仅精确审查过的历史迁移文件被识别为冻结契约，改动、改名或错目录均拒绝。"""
     source = Path(__file__).resolve().parents[4]
     migrations = Path('src/apps/plugin/migrations')
     original, = (source / migrations).glob('0037_*.py')

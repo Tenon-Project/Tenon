@@ -4,6 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """为权限组增加名称 i18n 键字段。"""
 
     dependencies = [
         ('permission_manager', '0006_seed_node_file_process_permissions'),

@@ -52,6 +52,8 @@ def remove_legacy_approval_expire_hours(
 
 
 class Migration(migrations.Migration):
+    """移除已退役的审批过期小时数设置。"""
+
     dependencies = [
         ("setting", "0017_convert_editor_assist_ms_to_seconds"),
     ]

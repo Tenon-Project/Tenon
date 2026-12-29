@@ -6,6 +6,7 @@ import uuid
 
 
 class Migration(migrations.Migration):
+    """创建容器镜像 Build Context 及版本模型，并关联构建任务。"""
 
     dependencies = [
         ('container_image', '0008_container_image_build_cancel'),
