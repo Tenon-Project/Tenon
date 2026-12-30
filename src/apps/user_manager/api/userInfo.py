@@ -134,9 +134,14 @@ def getUserInfo(req):
     if error:
         return error
     uid = user.id
-    from src.apps.auth.service import get_permission_snapshot, get_permissions
-    perms = get_permissions(uid) if uid else ()
-    snapshot = get_permission_snapshot(uid) if uid else None
+    from src.apps.auth.service import get_permission_bundle
+    from src.apps.core.contracts.auth import AuthPrincipal
+    principal = req.principal
+    if isinstance(principal, AuthPrincipal) and principal.user_id == uid and principal.permission_snapshot is not None:
+        perms = principal.permission_codes
+        snapshot = principal.permission_snapshot
+    else:
+        snapshot, perms = get_permission_bundle(uid) if uid else (None, ())
     two_factor = get_two_factor_state(user)
     bound = bool(two_factor.get("bound"))
     groups = [

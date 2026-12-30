@@ -625,3 +625,414 @@ class PluginDevtoolsJob(models.Model):
 from src.apps.plugin.core.guarded_object_admission import (  # noqa: E402,F401
     GuardedStorageOwnerQuota, GuardedStorageReservation, GuardedStorageAudit,
 )
+
+
+class GatewayPolicy(models.Model):
+    """插件网关转发策略：服务级入口范围、目标授权、公开许可与失联容错配置。"""
+
+    OUTAGE_MODE_CHOICES = [
+        ("deny", "失联即停"),
+        ("grace", "限时宽限"),
+        ("until_expiry", "延续至授权到期"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner_plugin_id = models.CharField("所属插件ID", max_length=100, db_index=True)
+    service = models.CharField("服务名", max_length=64)
+    version = models.BigIntegerField("策略版本", default=1)
+    entry_rules = models.JSONField("入口规则", default=list)
+    target_rules = models.JSONField("目标规则", default=list)
+    allow_public = models.BooleanField("允许公开访问", default=False)
+    outage_mode = models.CharField(
+        "失联容错模式",
+        max_length=20,
+        choices=OUTAGE_MODE_CHOICES,
+        default="deny",
+    )
+    grace_seconds = models.IntegerField("宽限秒数", null=True, blank=True)
+    enabled = models.BooleanField("启用状态", default=True, db_index=True)
+    approval_ref = models.UUIDField("审批引用", null=True, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "plugin_gateway_policy"
+        db_table_comment = "插件网关转发策略"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner_plugin_id", "service"],
+                name="uniq_gw_policy_plugin_service",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1),
+                name="chk_gw_policy_version_pos",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(outage_mode__in=["deny", "grace", "until_expiry"]),
+                name="chk_gw_policy_outage_mode",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(outage_mode="grace", grace_seconds__gte=1, grace_seconds__lte=3600)
+                    | (~models.Q(outage_mode="grace") & models.Q(grace_seconds__isnull=True))
+                ),
+                name="chk_gw_policy_grace_bounds",
+            ),
+        ]
+
+
+class GatewayNamespace(models.Model):
+    """网关主机入口命名空间：提供主机级路径并发互斥锁与证书绑定引用。"""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    host_ascii = models.CharField("规范化ASCII主机名", max_length=253, unique=True)
+    version = models.BigIntegerField("命名空间版本", default=1)
+    enabled = models.BooleanField("启用状态", default=True, db_index=True)
+    tls_binding = models.CharField("TLS证书绑定名", max_length=128)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "plugin_gateway_namespace"
+        db_table_comment = "插件网关主机命名空间"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1),
+                name="chk_gw_namespace_version_pos",
+            ),
+        ]
+
+
+class GatewayEndpoint(models.Model):
+    """插件网关上游端点绑定：受管实例证明或管理员授权目标的不可变代次记录。"""
+
+    TRANSPORT_CHOICES = [
+        ("direct", "网关直连"),
+        ("node", "节点反向流"),
+    ]
+    PROOF_KIND_CHOICES = [
+        ("managed", "受管启动器证明"),
+        ("grant", "管理员策略授权"),
+    ]
+    READINESS_CHOICES = [
+        ("pending", "待确认"),
+        ("ready", "已就绪"),
+        ("failed", "校验失败"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    policy = models.ForeignKey(
+        GatewayPolicy,
+        on_delete=models.PROTECT,
+        related_name="endpoints",
+    )
+    resource_id = models.CharField("资源标识", max_length=180)
+    binding_name = models.CharField("目标绑定名", max_length=64, default="default")
+    transport = models.CharField("传输方式", max_length=16, choices=TRANSPORT_CHOICES)
+    proof_kind = models.CharField("归属证明类别", max_length=16, choices=PROOF_KIND_CHOICES)
+    node_uuid = models.UUIDField("节点UUID", null=True, blank=True)
+    instance_id = models.CharField("不可变实例标识", max_length=180)
+    generation = models.BigIntegerField("端点代次", default=1)
+    binding_ref = models.UUIDField("绑定引用UUID")
+    scheme = models.CharField("上游协议", max_length=16, default="http")
+    target_host = models.CharField("目标主机或地址", max_length=253, default="127.0.0.1")
+    target_port = models.IntegerField("目标端口")
+    readiness_state = models.CharField(
+        "就绪状态",
+        max_length=16,
+        choices=READINESS_CHOICES,
+        default="ready",
+    )
+    expires_at = models.DateTimeField("失效时间", null=True, blank=True)
+    revoked_at = models.DateTimeField("撤销时间", null=True, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "plugin_gateway_endpoint"
+        db_table_comment = "插件网关上游端点"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["policy", "binding_ref", "generation"],
+                name="uniq_gw_endpoint_policy_binding_gen",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(generation__gte=1),
+                name="chk_gw_endpoint_gen_pos",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(transport__in=["direct", "node"]),
+                name="chk_gw_endpoint_transport",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(proof_kind__in=["managed", "grant"]),
+                name="chk_gw_endpoint_proof_kind",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(scheme__in=["http", "https"]),
+                name="chk_gw_endpoint_scheme",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(readiness_state__in=["pending", "ready", "failed"]),
+                name="chk_gw_endpoint_readiness",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(target_port__gte=1, target_port__lte=65535),
+                name="chk_gw_endpoint_port_range",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(transport="direct")
+                    | (models.Q(transport="node") & models.Q(node_uuid__isnull=False))
+                ),
+                name="chk_gw_endpoint_node_required",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["node_uuid", "instance_id"], name="idx_gw_endpoint_node_inst"),
+        ]
+
+
+class GatewayRoute(models.Model):
+    """插件网关转发路由：规范化入口、访问模式、版本、租约与生命周期状态。"""
+
+    ACCESS_CHOICES = [
+        ("public", "公开访问"),
+        ("login", "登录认证"),
+        ("permission", "权限码校验"),
+        ("resource", "资源级授权"),
+    ]
+    STATE_CHOICES = [
+        ("pending", "待发布"),
+        ("active", "已生效"),
+        ("failed", "发布失败"),
+        ("revoked", "已撤销"),
+        ("expired", "已过期"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    policy = models.ForeignKey(
+        GatewayPolicy,
+        on_delete=models.PROTECT,
+        related_name="routes",
+    )
+    namespace = models.ForeignKey(
+        GatewayNamespace,
+        on_delete=models.PROTECT,
+        related_name="routes",
+    )
+    endpoint = models.ForeignKey(
+        GatewayEndpoint,
+        on_delete=models.PROTECT,
+        related_name="routes",
+    )
+    resource_id = models.CharField("资源标识", max_length=180)
+    path_prefix = models.CharField("规范化路径前缀", max_length=512)
+    access = models.CharField("访问认证模式", max_length=16, choices=ACCESS_CHOICES)
+    protocols = models.JSONField("支持协议列表", default=list)
+    version = models.BigIntegerField("路由版本", default=1)
+    lease_id = models.UUIDField("当前租约ID", null=True, blank=True)
+    expires_at = models.DateTimeField("租约到期时间", null=True, blank=True)
+    state = models.CharField("路由状态", max_length=16, choices=STATE_CHOICES, default="pending")
+    revision = models.BigIntegerField("同步修订号")
+    required_gateways = models.JSONField("发布目标副本集合", default=list)
+    error_code = models.CharField("脱敏错误码", max_length=64, null=True, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "plugin_gateway_route"
+        db_table_comment = "插件网关转发路由"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["policy", "resource_id"],
+                name="uniq_gw_route_policy_resource",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1),
+                name="chk_gw_route_version_pos",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(revision__gte=1),
+                name="chk_gw_route_revision_pos",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(access__in=["public", "login", "permission", "resource"]),
+                name="chk_gw_route_access",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(state__in=["pending", "active", "failed", "revoked", "expired"]),
+                name="chk_gw_route_state",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["state", "expires_at"], name="idx_gw_route_state_exp"),
+        ]
+
+
+class GatewayEntryClaim(models.Model):
+    """有效入口占用表：同一主机命名空间下的活动路径前缀唯一登记，撤销同事务释放。"""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    namespace = models.ForeignKey(
+        GatewayNamespace,
+        on_delete=models.PROTECT,
+        related_name="entry_claims",
+    )
+    normalized_path = models.CharField("规范化路径前缀", max_length=512)
+    route = models.OneToOneField(
+        GatewayRoute,
+        on_delete=models.PROTECT,
+        related_name="entry_claim",
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "plugin_gateway_entry_claim"
+        db_table_comment = "插件网关有效入口占用"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["namespace", "normalized_path"],
+                name="uniq_gw_claim_ns_path",
+            ),
+        ]
+
+
+class GatewayMutation(models.Model):
+    """网关写操作幂等去重记录：保存请求摘要与脱敏原结果引用。"""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner_plugin_id = models.CharField("调用主体标识", max_length=100)
+    operation = models.CharField("操作名", max_length=64)
+    key = models.CharField("幂等请求键", max_length=128)
+    request_digest = models.CharField("请求参数摘要", max_length=64)
+    result_ref = models.UUIDField("结果对象主键")
+    result_version = models.BigIntegerField("结果对象版本", default=1)
+    result_json = models.JSONField("脱敏结果载荷", default=dict)
+    retain_until = models.DateTimeField("保留截止时间", db_index=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "plugin_gateway_mutation"
+        db_table_comment = "插件网关写操作幂等记录"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner_plugin_id", "operation", "key"],
+                name="uniq_gw_mutation_plugin_op_key",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(result_version__gte=1),
+                name="chk_gw_mutation_res_ver_pos",
+            ),
+        ]
+
+
+class GatewayRevision(models.Model):
+    """全局单行同步修订计数器：写事务末尾加锁递增以严格保证提交次序。"""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    current = models.BigIntegerField("当前提交修订号", default=0)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "plugin_gateway_revision"
+        db_table_comment = "插件网关单行修订计数器"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(id=1),
+                name="chk_gw_revision_singleton",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(current__gte=0),
+                name="chk_gw_revision_current_nonneg",
+            ),
+        ]
+
+
+class GatewayChange(models.Model):
+    """网关配置与授权变更事件流：保留撤销墓碑以防旧事件复活路由。"""
+
+    KIND_CHOICES = [
+        ("policy_upserted", "策略新增或更新"),
+        ("policy_disabled", "策略停用"),
+        ("route_upserted", "路由新增或更新"),
+        ("route_revoked", "路由撤销"),
+        ("endpoint_invalidated", "端点失效"),
+        ("grant_revoked", "授权代次递增"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    revision = models.BigIntegerField("全局唯一修订号", unique=True)
+    kind = models.CharField("变更类别", max_length=32, choices=KIND_CHOICES)
+    object_id = models.UUIDField("目标对象ID")
+    object_version = models.BigIntegerField("目标对象版本")
+    payload = models.JSONField("变更同步载荷", default=dict)
+    published_at = models.DateTimeField("通知投递时间", null=True, blank=True)
+    attempts = models.PositiveIntegerField("投递尝试次数", default=0)
+    next_retry_at = models.DateTimeField("下次重试时间")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "plugin_gateway_change"
+        db_table_comment = "插件网关增量同步变更流"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(revision__gte=1),
+                name="chk_gw_change_revision_pos",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(object_version__gte=1),
+                name="chk_gw_change_obj_ver_pos",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    kind__in=[
+                        "policy_upserted",
+                        "policy_disabled",
+                        "route_upserted",
+                        "route_revoked",
+                        "endpoint_invalidated",
+                        "grant_revoked",
+                    ]
+                ),
+                name="chk_gw_change_kind",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["published_at", "next_retry_at"], name="idx_gw_change_pub_retry"),
+        ]
+
+
+class GatewayGrantEpoch(models.Model):
+    """主体或资源级网关访问授权代次：提高代次后旧会话立即失效并断开长连接。"""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    policy = models.ForeignKey(
+        GatewayPolicy,
+        on_delete=models.PROTECT,
+        related_name="grant_epochs",
+    )
+    resource_id = models.CharField("资源标识", max_length=180)
+    subject_key = models.CharField("授权主体键", max_length=128)
+    epoch = models.BigIntegerField("最低有效授权代次", default=1)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "plugin_gateway_grant_epoch"
+        db_table_comment = "插件网关资源授权代次"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["policy", "resource_id", "subject_key"],
+                name="uniq_gw_grant_epoch_scope",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(epoch__gte=1),
+                name="chk_gw_grant_epoch_pos",
+            ),
+        ]
+

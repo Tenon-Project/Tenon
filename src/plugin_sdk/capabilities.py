@@ -22,6 +22,7 @@ CAP_A11Y = "a11y"
 CAP_LIFECYCLE = "lifecycle"
 CAP_S3_INVENTORY = "s3_inventory"
 CAP_HOST_PROCESS_MANAGED = "host.process.managed"
+CAP_GATEWAY = "gateway"
 
 DEFAULT_V2_CAPABILITIES = {
     CAP_REALTIME: ">=1",
@@ -47,12 +48,14 @@ PUBLIC_CAPABILITIES = frozenset({
     CAP_LIFECYCLE,
     CAP_S3_INVENTORY,
     CAP_HOST_PROCESS_MANAGED,
+    CAP_GATEWAY,
 })
 
 __all__ = [
     "CAP_A11Y",
     "CAP_DEVTOOLS",
     "CAP_DOWNLOAD",
+    "CAP_GATEWAY",
     "CAP_HOST_PROCESS_MANAGED",
     "CAP_I18N",
     "CAP_LIFECYCLE",

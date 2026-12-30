@@ -1,0 +1,105 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// ServiceProxy 承载网关向在线节点已核验本地端点发起的受限 HTTP / SSE / WebSocket 双向流代理。
+// 严禁在协议帧中传入任意可拨号的目标主机或端口；节点仅根据本地绑定表与短期授权证明连接受管目标。
+service ServiceProxy {
+  rpc Open(stream Frame) returns (stream Frame) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.service_proxy.open"
+      safe_flag: ""
+      default_timeout_ms: 0
+      audit_category: "node.service_proxy"
+    };
+  }
+}
+
+message Header {
+  string name = 1;
+  bytes value = 2;
+}
+
+message Open {
+  string request_id = 1;
+  string route_id = 2;
+  uint64 route_version = 3;
+  string endpoint_ref = 4;
+  uint64 endpoint_generation = 5;
+  string node_epoch = 6;
+  bytes grant = 7;
+  string method = 8;
+  string relative_uri = 9;
+  repeated Header headers = 10;
+  bool upgrade = 11;
+  uint64 policy_version = 12;
+}
+
+message Ready {
+  uint64 endpoint_generation = 1;
+}
+
+message ResponseHead {
+  uint32 status = 1;
+  repeated Header headers = 2;
+}
+
+message Data {
+  bytes payload = 1;
+}
+
+message Trailers {
+  repeated Header headers = 1;
+}
+
+message HalfClose {}
+
+enum CancelReason {
+  CANCEL_REASON_UNSPECIFIED = 0;
+  CANCEL_REASON_CLIENT_DISCONNECTED = 1;
+  CANCEL_REASON_DEADLINE_EXCEEDED = 2;
+  CANCEL_REASON_ROUTE_REVOKED = 3;
+  CANCEL_REASON_GRANT_REVOKED = 4;
+  CANCEL_REASON_OWNERSHIP_CHANGED = 5;
+  CANCEL_REASON_BACKPRESSURE_OVERFLOW = 6;
+}
+
+message Cancel {
+  CancelReason reason = 1;
+}
+
+enum ProxyErrorCode {
+  PROXY_ERROR_CODE_UNSPECIFIED = 0;
+  PROXY_ERROR_CODE_UNAUTHORIZED_GRANT = 1;
+  PROXY_ERROR_CODE_ENDPOINT_NOT_FOUND = 2;
+  PROXY_ERROR_CODE_STALE_GENERATION = 3;
+  PROXY_ERROR_CODE_QUOTA_EXCEEDED = 4;
+  PROXY_ERROR_CODE_DIAL_TIMEOUT = 5;
+  PROXY_ERROR_CODE_UPSTREAM_UNREACHABLE = 6;
+  PROXY_ERROR_CODE_PROTOCOL_VIOLATION = 7;
+  PROXY_ERROR_CODE_STALE_OWNER = 8;
+  PROXY_ERROR_CODE_UNSUPPORTED_CAPABILITY = 9;
+}
+
+message Error {
+  ProxyErrorCode code = 1;
+  string request_id = 2;
+}
+
+message Frame {
+  oneof kind {
+    Open open = 1;
+    Ready ready = 2;
+    ResponseHead response_head = 3;
+    Data data = 4;
+    HalfClose half_close = 5;
+    Cancel cancel = 6;
+    Error error = 7;
+    Trailers trailers = 8;
+  }
+}

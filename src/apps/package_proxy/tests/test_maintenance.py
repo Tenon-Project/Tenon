@@ -71,8 +71,80 @@ class LockTests(TestCase):
         locks.lock_artifact(artifact, holder_kind="admin", holder_id="u1")
         locks.lock_artifact(artifact, holder_kind="plugin", holder_id="training")
         self.assertEqual(ArtifactLock.objects.filter(artifact=artifact).count(), 2)
-        self.assertTrue(locks.unlock_artifact(artifact, holder_kind="admin", holder_id="u1"))
+        with self.assertRaises(locks.LockError):
+            locks.unlock_artifact(artifact, holder_kind="admin", holder_id="u1")
+        self.assertTrue(locks.unlock_artifact(artifact, holder_kind="plugin", holder_id="training"))
         self.assertEqual(ArtifactLock.objects.filter(artifact=artifact).count(), 1)
+
+    def test_plugin_reinstall_restores_only_own_locks_and_purge_forgets(self):
+        from src.apps.plugin.models import Plugin
+        from src.apps.plugin.core.manager import plugin_manager
+
+        artifact = _ready_artifact()
+        first = Plugin.objects.create(name="owner-one", version="1")
+        Plugin.objects.create(name="owner-two", version="1")
+        for owner in ("owner-one", "owner-one:preheat:abc", "owner-two"):
+            locks.lock_artifact(artifact, holder_kind="plugin", holder_id=owner)
+        first.delete()
+        self.assertEqual(list(artifact.locks.values_list("holder_id", flat=True)), ["owner-two"])
+        self.assertEqual(artifact.plugin_lock_intents.count(), 2)
+        again = Plugin.objects.create(name="owner-one", version="2")
+        self.assertEqual(artifact.locks.count(), 3)
+        self.assertFalse(artifact.plugin_lock_intents.exists())
+        with mock.patch.object(plugin_manager, "_collect_plugin_database_tables", return_value=[]):
+            plugin_manager._delete_plugin_database_tables(again.name, again)
+        again.delete()
+        Plugin.objects.create(name="owner-one", version="3")
+        self.assertEqual(list(artifact.locks.values_list("holder_id", flat=True)), ["owner-two"])
+
+    def test_evicted_plugin_file_only_restores_on_use(self):
+        from src.apps.plugin.models import Plugin
+        from src.apps.package_proxy.models import PreheatJob
+        from src.apps.package_proxy.services.preheat_files import preheat_files
+
+        _over_capacity()
+        artifact = _ready_artifact()
+        artifact.source_url = "https://source.example/demo.whl"
+        artifact.save(update_fields=["source_url"])
+        plugin = Plugin.objects.create(name="owner", version="1")
+        job = PreheatJob.objects.create(requested_by="plugin:owner", plugin_id="owner",
+            status="succeeded", idempotency_key="owner:1", requirements_text="demo==1.0")
+        job.items.create(artifact=artifact, filename=artifact.original_filename, canonical_name="demo",
+                         result="succeeded")
+        locked = preheat_files(job, "lock")
+        plugin.delete()
+        with mock.patch.object(maintenance.storage, "delete_artifact_object", return_value=True):
+            self.assertEqual(maintenance.run_lru_cleanup().evicted, 1)
+        with mock.patch("src.apps.workers.task_queue.TaskQueue.enqueue") as enqueue:
+            with self.captureOnCommitCallbacks(execute=True):
+                Plugin.objects.create(name="owner", version="2")
+            self.assertFalse(artifact.locks.exists())
+            self.assertFalse(artifact.attempts.exists())
+            enqueue.assert_not_called()
+            with self.captureOnCommitCallbacks(execute=True):
+                for _ in range(2):
+                    self.assertEqual(preheat_files(job, "sign")["status"], "restoring")
+            enqueue.assert_called_once()
+        attempt = artifact.attempts.get()
+        artifact.refresh_from_db()
+        catalog.publish_artifact(artifact, generation=attempt.generation, object_key="pip-cache/a.whl",
+                                 sha256="a" * 64, size_bytes=100)
+        self.assertEqual(artifact.locks.count(), 1)
+        with mock.patch("src.util.s3Utils.get_presigned_url", return_value="https://objects.test/file"):
+            self.assertEqual(preheat_files(job, "sign")["sha256"], locked["sha256"])
+
+    def test_failed_uninstall_transaction_restores_locks(self):
+        from django.db import transaction
+        from src.apps.plugin.models import Plugin
+
+        artifact = _ready_artifact()
+        plugin = Plugin.objects.create(name="owner", version="1")
+        locks.lock_artifact(artifact, holder_kind="plugin", holder_id=plugin.name)
+        with self.assertRaises(RuntimeError), transaction.atomic():
+            plugin.delete()
+            raise RuntimeError("rollback")
+        self.assertEqual(artifact.locks.count(), 1)
+        self.assertFalse(artifact.plugin_lock_intents.exists())
 
     def test_cannot_unlock_others(self) -> None:
         """越权解除他人锁拒绝。"""
@@ -158,11 +230,11 @@ class LRUCleanupTests(TestCase):
         """候选选定后新加的锁必须阻止对象删除。"""
         _over_capacity()
         artifact = _ready_artifact(name="race-lock.whl")
-        def lock_during_scan(candidate):
+        def lock_during_scan(batch):
             """桩函数：扫描期间为候选加锁并返回过期的旧检查结果。"""
-            locks.lock_artifact(candidate, holder_kind="admin", holder_id="race-user")
-            return False  # stale result of the initial check
-        with mock.patch.object(maintenance.locks, "has_any_lock", side_effect=lock_during_scan), \
+            locks.lock_artifact(batch[0], holder_kind="admin", holder_id="race-user")
+            return set()  # stale result of the initial check
+        with mock.patch.object(maintenance, "_locked_candidates", side_effect=lock_during_scan), \
              mock.patch.object(maintenance.storage, "delete_artifact_object") as delete:
             outcome = maintenance.run_lru_cleanup()
         self.assertEqual(outcome.locked_skipped, 1)
@@ -175,11 +247,11 @@ class LRUCleanupTests(TestCase):
         """候选选定后下载代数变化时按在用引用跳过删除。"""
         _over_capacity()
         artifact = _ready_artifact(name="race-generation.whl")
-        def generation_changed(candidate):
+        def generation_changed(batch):
             """桩函数：扫描期间递增下载代数并返回过期的旧检查结果。"""
-            Artifact.objects.filter(pk=candidate.pk).update(download_generation=candidate.download_generation + 1)
-            return False
-        with mock.patch.object(maintenance.locks, "has_any_lock", side_effect=generation_changed), \
+            Artifact.objects.filter(pk=batch[0].pk).update(download_generation=batch[0].download_generation + 1)
+            return set()
+        with mock.patch.object(maintenance, "_locked_candidates", side_effect=generation_changed), \
              mock.patch.object(maintenance.storage, "delete_artifact_object") as delete:
             outcome = maintenance.run_lru_cleanup()
         self.assertEqual(outcome.active_skipped, 1)

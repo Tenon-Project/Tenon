@@ -5,6 +5,7 @@ import jwt
 import uuid
 from dataclasses import dataclass
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.conf import settings
 from src.util.logger import Log
 from src.util.cache_keys import CACHE_PREFIX_JWT_BLACKLIST
@@ -353,9 +354,12 @@ def verify_token(token: str, token_type: str = 'access') -> TokenPayload:
             raise
         except TokenBackendUnavailable:
             raise
+        except DatabaseError as exc:
+            Log.error(f"登录设备会话存储不可用: {type(exc).__name__}")
+            raise TokenBackendUnavailable() from exc
         except Exception as e:
-            Log.warning(f"登录设备会话校验失败: {e}")
-            raise TokenInvalid(str(e))
+            Log.warning(f"登录设备会话校验失败: {type(e).__name__}")
+            raise TokenInvalid() from e
 
     return token_payload
 

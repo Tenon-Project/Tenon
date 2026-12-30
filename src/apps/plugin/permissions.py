@@ -18,6 +18,9 @@ PERMISSIONS = (
     PermissionSpec("plugin.read", MODULE_ID, "permission.plugin.read", "permission.plugin.read.desc", "plugins", "read", ("super_admin", "admin")),
     PermissionSpec("plugin.manage", MODULE_ID, "permission.plugin.manage", "permission.plugin.manage.desc", "plugins", "admin", ("super_admin",)),
     PermissionSpec("plugin.develop", MODULE_ID, "permission.plugin.develop", "permission.plugin.develop.desc", "plugins", "admin", ("super_admin",)),
+    PermissionSpec("plugin.gateway.view", MODULE_ID, "permission.plugin.gateway.view", "permission.plugin.gateway.view.desc", "plugins", "read", ("super_admin", "admin", "operator")),
+    PermissionSpec("plugin.gateway.manage", MODULE_ID, "permission.plugin.gateway.manage", "permission.plugin.gateway.manage.desc", "plugins", "admin", ("super_admin", "admin")),
+    PermissionSpec("plugin.gateway.revoke", MODULE_ID, "permission.plugin.gateway.revoke", "permission.plugin.gateway.revoke.desc", "plugins", "danger", ("super_admin", "admin")),
 )
 
 PLUGIN_PERMISSIONS = {
@@ -133,6 +136,8 @@ PLUGIN_PERMISSIONS = {
     "host.sftp.upload": "为插件对象存储前缀签发短期 SFTP 上传凭据（宿主托管 SFTPGo）",
     "host.git.push": "为插件仓库路径签发短期 Git 推送 Token（宿主 Git 数据面）",
     "node.service_proxy": "代理到在线节点认证连接对端的公开 HTTP、WebSocket 或 TCP 服务端口",
+    "gateway.service.declare": "在插件清单中声明受宿主策略约束的网关转发服务入口",
+    "gateway.route.dynamic": "通过宿主 SDK 动态注册、更新、续期和撤销本插件网关路由与授权",
     # —— 集群动作 / Playbook / 漂移 / 联邦 端口权限 ——
     "cluster.action.execute": "执行已注册的集群动作",
     "cluster.action.critical": "执行需要签名的集群动作",
@@ -220,6 +225,7 @@ PERMISSION_RISKS = {
         "worker.handler",
         "plugin.artifact.upload",
         "scm.provider.register",
+        "gateway.service.declare",
     ],
     "high": [
         "node.action.critical",
@@ -261,6 +267,7 @@ PERMISSION_RISKS = {
         "llm.relay.ticket",
         "runtime.event.consume",
         "node.service_proxy",
+        "gateway.route.dynamic",
     ],
     "critical": ["sandbox.disable"],
 }
@@ -334,6 +341,8 @@ RISK_DESCRIPTIONS = {
     "host.sftp.upload": "允许插件为自身对象存储前缀签发短期 SFTP 凭据，由宿主托管的 SFTPGo 以该前缀为根写入。凭据绑定插件、最终用户与显式作用域，宿主只向客户端返回连接信息，S3 凭据不下发前端。",
     "host.git.push": "允许插件为自身仓库路径签发短期 Git 推送 Token，由独立 Git 数据面解析 Smart HTTP 并流式写入对象存储。Token 绑定插件、最终用户、仓库路径与对象 key，S3 凭据不下发前端；数据面不落临时文件、不调用 git 子进程。",
     "node.service_proxy": "允许插件通过宿主代理到在线节点认证 WebSocket 对端上的指定端口；插件不能提供目标主机。HTTP/WebSocket 由宿主限制方法、路径、头和响应大小，TCP relay 使用固定端口范围并随插件生命周期清理。",
+    "gateway.service.declare": "允许插件声明静态或动态网关转发服务模板；实际可开放的域名、路径、公开属性及目标范围均须经管理员策略批准后方可生效。",
+    "gateway.route.dynamic": "允许插件在管理员策略允许的入口与端点范围内动态注册、更新、续期和撤销服务路由及主体级会话授权；插件不能提交任意拨号地址或延长宿主期限。",
     "plugin.preference.read": "允许插件读取当前用户在本插件命名空间下的偏好设置；不得读取其他用户或其他插件数据。",
     "plugin.preference.write": "允许插件写入当前用户在本插件命名空间下的偏好设置；宿主会拒绝敏感值和超大值。",
     "plugin.debug": "允许插件写入脱敏调试事件和源码定位辅助信息；不得记录 Secret、Token、预签名 URL 或明文凭据。",

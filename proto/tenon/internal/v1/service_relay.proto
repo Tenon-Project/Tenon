@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package tenon.internal.v1;
+
+import "tenon/node/v1/service_proxy.proto";
+import "tenon/options/v1/options.proto";
+
+// Go 的 internal 目录可见性限制要求生成目录映射为 internalapi，包别名保持 internalv1。
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/internalapi;internalv1";
+
+// GatewayRelay 供入口网关在目标节点反向连接位于另一台网关副本时执行最多一跳（hop=1）的内部流中继。
+service GatewayRelay {
+  rpc Forward(stream RelayFrame) returns (stream RelayFrame) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "internal.gateway_relay.forward"
+      safe_flag: ""
+      default_timeout_ms: 0
+      audit_category: "gateway.relay"
+    };
+  }
+}
+
+message RelayFrame {
+  string target_gateway_id = 1;
+  string node_uuid = 2;
+  string owner_token = 3;
+  string conn_epoch = 4;
+  uint32 hop = 5;
+  tenon.node.v1.Frame frame = 6;
+}

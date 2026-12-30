@@ -11,7 +11,7 @@ from src.util.async_utils import run_async
 from src.util.datetime_utils import datetime_to_iso8601
 from src.util.permissions import PERM_CLUSTER_TASK, PERM_VIEW_ALL_NODE
 from src.util.requestUtils import get_user_id_from_request
-from src.apps.node_manager.utils.node_cache import get_node_usage
+from src.apps.node_manager.utils.node_cache import get_node_usage_many
 
 
 def _run_async(coro):
@@ -160,8 +160,9 @@ def node_overview_provider(request, config, source):
 
 def node_list_provider(request, config, source):
     """仪表盘节点健康列表。"""
+    from django.db.models import OuterRef, Subquery
     from src.apps.audit.models import Node_Session_Log
-    from src.apps.node_manager.models import Node_BaseInfo, Node_Event
+    from src.apps.node_manager.models import Node_Event
 
     user = _request_user(request)
     limit = int(config.get("limit") or source.get("defaultLimit") or 5)
@@ -173,21 +174,21 @@ def node_list_provider(request, config, source):
         nodes = visible_nodes[offset:offset + limit]
     else:
         nodes = visible_nodes[:limit]
+    nodes = nodes.annotate(
+        latest_ip=Subquery(Node_Session_Log.objects.filter(node=OuterRef("pk")).order_by("-time").values("ip")[:1]),
+        active_warning=Subquery(Node_Event.objects.filter(
+            node=OuterRef("pk"), level__in=["Warning", "Error", "Critical"], end_time__isnull=True,
+        ).order_by("pk").values("level")[:1]),
+    ).select_related("node_baseinfo")
     items = []
     for node in nodes:
-        node_log = Node_Session_Log.objects.filter(node=node).order_by('-time').first()
-        node_base = Node_BaseInfo.objects.filter(node=node).first()
-        node_event = Node_Event.objects.filter(
-            node=node,
-            level__in=['Warning', 'Error', 'Critical'],
-            end_time__isnull=True,
-        ).first()
+        node_base = getattr(node, "node_baseinfo", None)
         items.append({
             'uuid': node.uuid,
             'name': node.name,
-            'auth_ip': node_log.ip if node_log and node_base and node_base.online else False,
+            'auth_ip': node.latest_ip if node.latest_ip is not None and node_base and node_base.online else False,
             'online': node_base.online if node_base else None,
-            'warning': node_event.level if node_event and node_base and node_base.online else False,
+            'warning': node.active_warning if node.active_warning and node_base and node_base.online else False,
         })
     return {"items": items, "summary": {"total": len(items)}}
 
@@ -197,8 +198,9 @@ def node_performance_provider(request, config, source):
     user = _request_user(request)
     nodes = _visible_nodes(user).filter(node_baseinfo__online=True).select_related('node_baseinfo')[:10]
     items = []
+    snapshots = get_node_usage_many(node.uuid for node in nodes)
     for node in nodes:
-        usage = get_node_usage(str(node.uuid)) or {}
+        usage = snapshots.get(str(node.uuid)) or {}
         items.append({
             'name': node.name,
             'uuid': str(node.uuid),

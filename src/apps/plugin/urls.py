@@ -2,6 +2,8 @@
 
 from django.urls import path, re_path
 from src.apps.plugin import views
+from src.apps.plugin.api import gateway as gateway_views
+from src.apps.plugin.api import gateway_sync as gateway_sync_views
 from src.apps.plugin.realtime_stream import PluginStreamSSEView
 
 urlpatterns = [
@@ -25,6 +27,17 @@ urlpatterns = [
     path('devtools/analyze', views.PluginDevtoolsAnalyzeAPIView.as_view(), name='plugin-devtools-analyze'),
     path('devtools/profile', views.PluginDevtoolsProfileAPIView.as_view(), name='plugin-devtools-profile'),
     path('devtools/jobs/<uuid:job_id>', views.PluginDevtoolsJobAPIView.as_view(), name='plugin-devtools-job'),
+    # 插件网关管理面、票据签发与内部副本同步（固定路径必须位于动态 <str:plugin_id> 路由之前）
+    path('gateway/policies', gateway_views.PolicyListView.as_view(), name='plugin-gateway-policies'),
+    path('gateway/policies/<uuid:policy_id>', gateway_views.PolicyDetailView.as_view(), name='plugin-gateway-policy-detail'),
+    path('gateway/routes', gateway_views.RouteListView.as_view(), name='plugin-gateway-routes'),
+    path('gateway/routes/<uuid:route_id>', gateway_views.RouteDetailView.as_view(), name='plugin-gateway-route-detail'),
+    path('gateway/routes/<uuid:route_id>/revoke', gateway_views.RevokeView.as_view(), name='plugin-gateway-route-revoke'),
+    path('gateway/routes/<uuid:route_id>/ticket', gateway_views.TicketView.as_view(), name='plugin-gateway-route-ticket'),
+    path('gateway/internal/snapshot', gateway_sync_views.GatewaySnapshotView.as_view(), name='plugin-gateway-internal-snapshot'),
+    path('gateway/internal/changes', gateway_sync_views.GatewayChangesView.as_view(), name='plugin-gateway-internal-changes'),
+    path('gateway/internal/ack', gateway_sync_views.GatewayAckView.as_view(), name='plugin-gateway-internal-ack'),
+    path('gateway/internal/endpoints/report', gateway_sync_views.GatewayEndpointReportView.as_view(), name='plugin-gateway-internal-endpoints-report'),
     path('<str:plugin_id>/devtools/trace-sessions', views.PluginTraceSessionsAPIView.as_view(), name='plugin-devtools-trace-sessions'),
     path('<str:plugin_id>/devtools/trace-sessions/<uuid:session_id>', views.PluginTraceSessionDetailAPIView.as_view(), name='plugin-devtools-trace-session-detail'),
     path('<str:plugin_id>/devtools/traces', views.PluginTraceEventsAPIView.as_view(), name='plugin-devtools-traces'),

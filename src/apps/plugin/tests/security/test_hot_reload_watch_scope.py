@@ -7,6 +7,47 @@ import pytest
 from src.apps.plugin.core.hot_reload import PluginHotReloadMonitor
 
 
+def test_transient_reload_backoff(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from src.apps.plugin.core import hot_reload
+
+    manager = MagicMock()
+    manager.reconcile_runtime_state.return_value = {}
+    monitor = PluginHotReloadMonitor(manager)
+    monkeypatch.setattr(monitor, "_enabled_plugin_rows", lambda: [("demo", str(tmp_path))])
+    monkeypatch.setattr(monitor, "_can_reload", lambda plugin: True)
+    monkeypatch.setattr(hot_reload, "time", SimpleNamespace(monotonic=lambda: now))
+    manager.reload_plugin.side_effect = [OSError(), OSError(), None]
+    monitor.scan_once()
+    (tmp_path / "backend.py").write_text("value = 1")
+    for now in (0, 1, 4, 5, 6, 14):
+        assert monitor.scan_once() == []
+    assert manager.reload_plugin.call_count == 2
+    now = 15
+    assert monitor.scan_once() == ["demo"]
+    assert monitor.scan_once() == []
+
+
+def test_pending_permission_waits_for_approval(monkeypatch, tmp_path):
+    from src.apps.plugin.core.manager import PermissionNotApprovedError
+
+    manager = MagicMock()
+    manager.reconcile_runtime_state.return_value = {}
+    monitor = PluginHotReloadMonitor(manager)
+    monkeypatch.setattr(monitor, "_enabled_plugin_rows", lambda: [("demo", str(tmp_path))])
+    monkeypatch.setattr(monitor, "_can_reload", lambda plugin: True)
+    monitor.scan_once()
+    (tmp_path / "backend.py").write_text("value = 1")
+    manager.reload_plugin.side_effect = PermissionNotApprovedError("demo", ["data:write"])
+    for _ in range(20):
+        assert monitor.scan_once() == []
+    manager.reload_plugin.assert_called_once()
+    monitor._approvals["demo"] = frozenset({"data:write"})
+    manager.reload_plugin.side_effect = None
+    assert monitor.scan_once() == ["demo"]
+    assert monitor.scan_once() == []
+
+
 def test_only_exact_test_directory_is_excluded(tmp_path: Path) -> None:
     """验证仅精确的 tests 目录被忽略，同名前缀目录仍参与签名。"""
     monitor = PluginHotReloadMonitor(MagicMock())

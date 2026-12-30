@@ -27,6 +27,7 @@ from src.plugin_sdk.errors import (
 from src.plugin_sdk.events import EventSubscription, PluginEvent
 from src.plugin_sdk.cache_namespace import CacheClient
 from src.plugin_sdk.data import DataClient
+from src.plugin_sdk.gateway import GatewayClient
 from src.plugin_sdk.git_push import (
     GitPushIssueRequest,
     GitPushStatusRequest,
@@ -1230,6 +1231,9 @@ class _PackagesApi:
         """查询预热任务详情与逐文件进度。"""
         return self._gateway.call("packages.preheat_status", job_id, **kwargs)
 
+    def preheat_files(self, job_id: str, *, operation: str):
+        return self._gateway.call("packages.preheat_files", job_id, operation)
+
     def preheat_cancel(self, job_id: str, **kwargs):
         """请求取消预热任务（幂等；终态拒绝）。"""
         return self._gateway.call("packages.preheat_cancel", job_id, **kwargs)
@@ -1628,6 +1632,7 @@ class PluginContext:
         self.host_process = _HostProcessApi(gateway)
         self.sftp = _SftpApi(gateway)
         self.git_push = _GitPushApi(gateway)
+        self.gateway = GatewayClient(gateway)
         self.plugin_dir = str(gateway.plugin_dir or "")
         self.data = DataClient(gateway)
         from src.plugin_sdk.system.approval_execution import ApprovalExecutionClient

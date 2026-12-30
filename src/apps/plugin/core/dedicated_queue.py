@@ -3,7 +3,7 @@ from __future__ import annotations
 
 # 实际的 worker 运行时配置预留了这些队列。即使授权表为空或数据库
 # 不可用，也保持固定预留集合不变。
-SHARED_PLUGIN_LANES = frozenset({"plugin-execution", "plugin-cleanup"})
+SHARED_PLUGIN_LANES = frozenset({"plugin-execution", "plugin-cleanup", "plugin-materialization"})
 DEDICATED_LANES = frozenset({
     "workspace-renewals", "workspace-preview-operations",
     "workspace-preview-renewals", "workspace-previews",

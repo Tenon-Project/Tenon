@@ -4,9 +4,11 @@ from __future__ import annotations
 import io
 import os
 import signal
+import socket
 import subprocess
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Callable
@@ -102,6 +104,9 @@ class _SupervisedRuntime:
     error: str = ""
     stop_timeout_seconds: float = 5.0
     pump_threads: list[threading.Thread] = field(default_factory=list)
+    prebound_socket: socket.socket | None = None
+    gateway_instance_id: str = ""
+    gateway_binding_ref: str = ""
 
 
 class HostProcessSupervisor:
@@ -118,6 +123,8 @@ class HostProcessSupervisor:
         leader_retry_interval: float = 5.0,
         clock: Callable[[], float] | None = None,
         require_env_flag: bool = True,
+        endpoint_binder: Callable[[object], object] | None = None,
+        endpoint_invalidator: Callable[[str, int], object] | None = None,
     ) -> None:
         """初始化监管器，注入运行时根目录、leader 锁、进程工厂与各类间隔。
 
@@ -142,6 +149,8 @@ class HostProcessSupervisor:
         self._leader_retry_interval = min(60.0, max(0.1, float(leader_retry_interval)))
         self._clock = clock or time.monotonic
         self._require_env_flag = bool(require_env_flag)
+        self._endpoint_binder = endpoint_binder
+        self._endpoint_invalidator = endpoint_invalidator
 
         self._runtimes: dict[tuple[str, str], _SupervisedRuntime] = {}
         self._state_lock = threading.RLock()
@@ -392,6 +401,7 @@ class HostProcessSupervisor:
         for pump in runtime.pump_threads:
             pump.join(timeout=0.5)
         runtime.pump_threads.clear()
+        self._invalidate_and_release_prebound_endpoint(runtime)
         runtime.process = None
         runtime.pgid = None
         runtime.last_exit_code = int(returncode)
@@ -466,6 +476,7 @@ class HostProcessSupervisor:
             return
 
         cmd = [str(exe_path), *(str(item) for item in (proc.args or ()))]
+        prebound_sock, gw_instance_id, gw_binding_ref, prebound_port = self._prepare_prebound_socket(proc, env)
         popen_kwargs: dict[str, object] = {
             "cwd": str(working_dir),
             "env": env,
@@ -476,6 +487,8 @@ class HostProcessSupervisor:
             "shell": False,
             "start_new_session": True,
         }
+        if prebound_sock is not None:
+            popen_kwargs["pass_fds"] = (prebound_sock.fileno(),)
         if drop_privs is not None:
             uid, gid = drop_privs
             popen_kwargs["user"] = uid
@@ -484,6 +497,11 @@ class HostProcessSupervisor:
         try:
             child = self._popen_factory(cmd, **popen_kwargs)
         except Exception as exc:
+            if prebound_sock is not None:
+                try:
+                    prebound_sock.close()
+                except OSError:
+                    pass
             runtime.crash_count += 1
             runtime.observed_generation = int(proc.desired_generation)
             runtime.observed_state = "failed"
@@ -523,16 +541,139 @@ class HostProcessSupervisor:
         runtime.started_at = now_wall
         runtime.error = ""
         runtime.pump_threads = pumps
+        runtime.prebound_socket = prebound_sock
+        runtime.gateway_instance_id = gw_instance_id
+        runtime.gateway_binding_ref = gw_binding_ref
+        if prebound_sock is not None and prebound_port > 0:
+            self._register_prebound_endpoint(proc, runtime, prebound_port)
         Log.info(
             f"[host_process] 已启动托管子进程 {proc.plugin_id}/{proc.process_name} "
             f"pid={child.pid} pgid={pgid}"
         )
 
+    def _prepare_prebound_socket(
+        self,
+        proc: HostManagedProcess,
+        child_env: dict[str, str],
+    ) -> tuple[socket.socket | None, str, str, int]:
+        """当托管进程配置了网关预绑定监听参数时，由监管器预绑定本地句柄并注入继承描述符。"""
+        raw_proc_env = proc.env if isinstance(proc.env, dict) else {}
+        gw_service = str(raw_proc_env.get("TENON_GATEWAY_SERVICE") or "").strip()
+        gw_binding = str(raw_proc_env.get("TENON_GATEWAY_BINDING") or "").strip()
+        gw_port_name = str(raw_proc_env.get("TENON_GATEWAY_PORT_NAME") or "http").strip()
+        if not gw_service or not gw_binding:
+            return None, "", "", 0
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(128)
+        os.set_inheritable(sock.fileno(), True)
+        bound_port = int(sock.getsockname()[1])
+        launch_nonce = uuid.uuid4().hex[:12]
+        instance_id = f"host-process:{proc.plugin_id}:{proc.process_name}:{proc.desired_generation}:{launch_nonce}"
+        binding_ref = str(
+            uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"host-process:{proc.plugin_id}:{proc.process_name}:{gw_port_name}",
+            )
+        )
+        child_env["TENON_PREBOUND_FD"] = str(sock.fileno())
+        child_env["TENON_PREBOUND_PORT"] = str(bound_port)
+        child_env["TENON_PREBOUND_PORT_NAME"] = gw_port_name
+        child_env["TENON_GATEWAY_INSTANCE_ID"] = instance_id
+        return sock, instance_id, binding_ref, bound_port
+
+    def _register_prebound_endpoint(
+        self,
+        proc: HostManagedProcess,
+        runtime: _SupervisedRuntime,
+        bound_port: int,
+    ) -> None:
+        """向网关端点服务上报受监管器预绑定句柄保护的托管进程端点。"""
+        raw_proc_env = proc.env if isinstance(proc.env, dict) else {}
+        gw_service = str(raw_proc_env.get("TENON_GATEWAY_SERVICE") or "").strip()
+        gw_binding = str(raw_proc_env.get("TENON_GATEWAY_BINDING") or "").strip()
+        gw_resource = str(raw_proc_env.get("TENON_GATEWAY_RESOURCE_ID") or proc.process_name).strip()
+        gw_port_name = str(raw_proc_env.get("TENON_GATEWAY_PORT_NAME") or "http").strip()
+        if not gw_service or not gw_binding or not runtime.gateway_instance_id:
+            return
+        try:
+            from src.apps.plugin.ports.gateway import EndpointAttestation
+
+            attestation = EndpointAttestation(
+                owner_plugin_id=proc.plugin_id,
+                service=gw_service,
+                resource_id=gw_resource,
+                binding=gw_binding,
+                transport="direct",
+                instance_id=runtime.gateway_instance_id,
+                generation=int(runtime.observed_generation),
+                binding_ref=runtime.gateway_binding_ref,
+                scheme="http",
+                target_host="127.0.0.1",
+                target_port=int(bound_port),
+                port_name=gw_port_name,
+            )
+            binder = self._endpoint_binder
+            if binder is None:
+                from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+
+                binder = default_gateway_port_adapter().bind_endpoint
+            binder(attestation)
+        except Exception as exc:
+            Log.warning(
+                f"[host_process] 登记托管子进程网关端点失败 {proc.plugin_id}/{proc.process_name}: {exc}"
+            )
+
+    def _invalidate_and_release_prebound_endpoint(self, runtime: _SupervisedRuntime) -> None:
+        """按契约顺序：先使网关端点绑定失效并断开活动流，再关闭并释放预绑定监听端口。"""
+        instance_id = runtime.gateway_instance_id
+        generation = int(runtime.observed_generation)
+        sock = runtime.prebound_socket
+        runtime.gateway_instance_id = ""
+        runtime.gateway_binding_ref = ""
+        runtime.prebound_socket = None
+        if instance_id:
+            try:
+                invalidator = self._endpoint_invalidator
+                if invalidator is None:
+                    from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+
+                    invalidator = default_gateway_port_adapter().invalidate_endpoint
+                invalidator(instance_id, generation)
+            except Exception as exc:
+                Log.warning(
+                    f"[host_process] 撤销托管子进程网关端点失败 {runtime.plugin_id}/{runtime.process_name}: {exc}"
+                )
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
     def _terminate_runtime(self, runtime: _SupervisedRuntime) -> None:
-        """优雅终止整个进程组（SIGTERM → 超时 → SIGKILL）。"""
+        """先撤销网关端点绑定，再优雅终止整个进程组（SIGTERM → 超时 → SIGKILL）并释放端口句柄。"""
         child = runtime.process
         if child is None:
+            self._invalidate_and_release_prebound_endpoint(runtime)
             return
+        if runtime.gateway_instance_id:
+            # 停止顺序：先标记端点不可用并取消活动流，再终止进程与释放监听句柄
+            instance_id = runtime.gateway_instance_id
+            generation = int(runtime.observed_generation)
+            runtime.gateway_instance_id = ""
+            try:
+                invalidator = self._endpoint_invalidator
+                if invalidator is None:
+                    from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+
+                    invalidator = default_gateway_port_adapter().invalidate_endpoint
+                invalidator(instance_id, generation)
+            except Exception as exc:
+                Log.warning(
+                    f"[host_process] 停止前撤销托管子进程网关端点失败 {runtime.plugin_id}/{runtime.process_name}: {exc}"
+                )
         if child.poll() is None:
             pgid = runtime.pgid
             try:
@@ -566,6 +707,7 @@ class HostProcessSupervisor:
         for pump in runtime.pump_threads:
             pump.join(timeout=0.5)
         runtime.pump_threads.clear()
+        self._invalidate_and_release_prebound_endpoint(runtime)
         runtime.last_exit_code = child.poll()
         runtime.process = None
         runtime.pgid = None

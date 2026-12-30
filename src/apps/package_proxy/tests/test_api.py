@@ -78,8 +78,14 @@ class PackageProxyAPITests(BaseTestCase):
         self.assertEqual(self.client.post(url, {"holder_kind": "admin"}, format="json").status_code, 200)
         data = self.client.get(f"{BASE}/artifacts?q=vision").json()["data"]
         self.assertTrue(data[0]["locked"])
+        artifact.locks.create(holder_kind="plugin", holder_id="demo:preheat:one")
+        artifact.locks.create(holder_kind="plugin", holder_id="demo:preheat:two")
+        self.assertEqual(self.client.delete(url).status_code, 400)
+        row = self.client.get(f"{BASE}/artifacts?q=vision").json()["data"][0]
+        self.assertTrue(row["locked"])
+        self.assertEqual(row["locked_by_plugins"], ["demo"])
+        artifact.locks.filter(holder_kind="plugin").delete()
         self.assertEqual(self.client.delete(url).status_code, 200)
-        self.assertFalse(self.client.get(f"{BASE}/artifacts?q=vision").json()["data"][0]["locked"])
 
     def test_admin_group_crud(self) -> None:
         """管理员创建→更新（乐观版本）→删除源组，DB 副作用核对。"""
@@ -411,7 +417,7 @@ class PackageProxyAPITests(BaseTestCase):
         locks_svc.lock_artifact(artifact, holder_kind="plugin", holder_id="demo-worker")
         resp = self.client.delete(f"{BASE}/artifacts/{artifact.id}/locks")
         self.assertEqual(resp.status_code, 400)
-        self.assertIn("其他持有者", str(resp.json()))
+        self.assertIn("插件锁定", str(resp.json()))
         # 他人锁原样保留
         self.assertEqual(ArtifactLock.objects.filter(artifact=artifact).count(), 1)
 

@@ -24,6 +24,7 @@ from collections import OrderedDict
 from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextvars import ContextVar, copy_context
+from time import monotonic
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from django.db import close_old_connections
@@ -131,6 +132,8 @@ SAFE_BUSINESS_IMPORTS = {
 
 INTERNAL_IMPORT_PERMISSIONS = SAFE_BUSINESS_IMPORTS
 
+_sync_depth = ContextVar("plugin_sync_depth", default=0)
+_sync_deadline = ContextVar("plugin_sync_deadline", default=None)
 _plugin_context: ContextVar = ContextVar('plugin_context', default=None)
 _runtime_guard_active: ContextVar = ContextVar('runtime_guard_active', default=False)
 _policy_path_resolution: ContextVar = ContextVar('policy_path_resolution', default=False)
@@ -1485,6 +1488,11 @@ class PluginSandbox:
                 if cls._instance is None:
                     instance = super().__new__(cls)
                     instance._executor_lock = threading.Lock()
+                    instance._nested_executors = {}
+                    instance._nested_slots = {
+                        depth: threading.BoundedSemaphore(PLUGIN_SYNC_WORKERS)
+                        for depth in (1, 2, 3)
+                    }
                     instance._execution_timeouts: Dict[str, int] = {}
                     instance._default_timeout = 30
                     instance._sync_executor = ThreadPoolExecutor(
@@ -1525,9 +1533,25 @@ class PluginSandbox:
             )
             return self._sync_executor
 
+    def _execution_pool(self, depth, dedicated):
+        if not depth and not dedicated:
+            return self._ensure_sync_executor()
+        with self._executor_lock:
+            pool = self._nested_executors.get(depth)
+            if pool is None:
+                pool = ThreadPoolExecutor(
+                    max_workers=4 if depth else 2,
+                    thread_name_prefix=f"plugin-sandbox-{depth}",
+                )
+                self._nested_executors[depth] = pool
+            return pool
+
     def _shutdown_sync_executor(self) -> None:
         """关闭当前同步执行器并置空，后续由 ``_ensure_sync_executor`` 惰性重建。"""
         with self._executor_lock:
+            for pool in self._nested_executors.values():
+                pool.shutdown(wait=False, cancel_futures=True)
+            self._nested_executors.clear()
             executor = self._sync_executor
             if executor is None:
                 return
@@ -1689,10 +1713,15 @@ class PluginSandbox:
             PluginExecutionError: 执行超时或出错时。
         """
         timeout = self._resolve_timeout(plugin_id, timeout)
+        deadline = monotonic() + timeout
+        if _sync_deadline.get() is not None:
+            deadline = min(deadline, _sync_deadline.get())
+        budget = max(0.0, deadline - monotonic())
         future = self._submit_sync(plugin_id, func, args, kwargs, permissions, plugin_dir,
-                                   sandbox_disabled, route_slots, PLUGIN_SYNC_QUEUE_TIMEOUT_SECONDS)
+                                   sandbox_disabled, route_slots, min(PLUGIN_SYNC_QUEUE_TIMEOUT_SECONDS, budget),
+                                   deadline=deadline)
         try:
-            return future.result(timeout=timeout)
+            return future.result(timeout=max(0.0, deadline - monotonic()))
         except FutureTimeoutError as error:
             # Python 线程不能安全地强制终止。槽位直到任务真实退出才释放，
             # 因此卡死插件最多占满有界执行器，而不会无限占用请求线程或创建线程。
@@ -1736,7 +1765,7 @@ class PluginSandbox:
             ) from (None if sensitive else error)
 
     def _submit_sync(self, plugin_id, func, args, kwargs, permissions, plugin_dir,
-                     sandbox_disabled, route_slots, queue_timeout):
+                     sandbox_disabled, route_slots, queue_timeout, *, deadline=None):
         """提交插件函数到同步执行器，带并发槽位与排队超时背压。
 
         Args:
@@ -1756,7 +1785,13 @@ class PluginSandbox:
         Raises:
             PluginExecutionError: 并发槽位或专用路由槽位耗尽时。
         """
+        depth = _sync_depth.get()
+        if depth and depth not in self._nested_slots:
+            raise PluginExecutionError(plugin_id, "插件嵌套调用过深", "ExecutionDepthError")
         caller_context = copy_context()
+        caller_context.run(_sync_depth.set, depth + 1)
+        if deadline is not None:
+            caller_context.run(_sync_deadline.set, deadline)
 
         def run_with_context():
             """在调用方上下文副本中执行插件调用，前后关闭过期数据库连接。"""
@@ -1820,6 +1855,8 @@ class PluginSandbox:
             with host_runtime_context():
                 _close_worker_connections()
             try:
+                if deadline is not None and monotonic() >= deadline:
+                    raise PluginExecutionError(plugin_id, "插件排队超时", "TimeoutError", retryable=True)
                 return caller_context.run(invoke)
             finally:
                 with host_runtime_context():
@@ -1830,7 +1867,7 @@ class PluginSandbox:
                 plugin_id, "日志导出并发已满", PLUGIN_SYNC_CAPACITY_ERROR_TYPE,
                 retryable=True, retry_after=PLUGIN_SYNC_CAPACITY_RETRY_AFTER,
             )
-        slots = self._sync_execution_slots
+        slots = self._nested_slots[depth] if depth else self._sync_execution_slots
         if not slots.acquire(timeout=queue_timeout):
             if route_slots is not None:
                 route_slots.release()
@@ -1846,7 +1883,7 @@ class PluginSandbox:
                 retry_after=PLUGIN_SYNC_CAPACITY_RETRY_AFTER,
             )
         try:
-            future = self._ensure_sync_executor().submit(run_with_context)
+            future = self._execution_pool(depth, route_slots is not None).submit(run_with_context)
         except Exception:
             slots.release()
             if route_slots is not None:
@@ -1901,7 +1938,9 @@ class PluginSandbox:
                 if asyncio.iscoroutinefunction(func):
                     return await func(*args, **kwargs)
                 future = self._submit_sync(plugin_id, func, args, kwargs, permissions, plugin_dir,
-                                           sandbox_disabled, None, 0)
+                                           sandbox_disabled, None, 0, deadline=min(
+                                               monotonic() + timeout, _sync_deadline.get() or float("inf"),
+                                           ))
                 result = await asyncio.wrap_future(future)
                 if inspect.isawaitable(result):
                     return await result

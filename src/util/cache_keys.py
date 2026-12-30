@@ -414,3 +414,26 @@ CACHE_PREFIX_NODE_ENROLL_RATE = "sm:pki:enroll_rate:"
 CACHE_TTL_NODE_ENROLL_RATE = 60
 CACHE_PREFIX_PROTO_SIGNING_NONCE = "sm:proto:nonce:"
 CACHE_TTL_PROTO_SIGNING_NONCE = 330
+
+# 插件注册式服务网关（owner=apps.plugin.services.gateway / Go serviceproxy）。
+# - CACHE_PREFIX_GW_SVC_INTENT: 浏览器首次访问受保护入口的短期跳转意图（TTL 120s，丢失容忍——浏览器重新发起访问）
+# - CACHE_PREFIX_GW_SVC_TICKET: 面板签发的一次性 POST 兑换票据（TTL 30s，丢失容忍——浏览器重新申请票据）
+# - CACHE_PREFIX_GW_SVC_SESSION: Go 网关主机级受限会话状态（最长 TTL 900s，丢失容忍——触发重新授权跳转）
+# - CACHE_PREFIX_GW_SVC_ACK: 网关副本当前启动实例已应用修订水位（TTL 15s，丢失容忍——网关 5s 周期重报并重新同步）
+# - CACHE_PREFIX_GW_SVC_BOOT: 网关副本单调启动会话登记（TTL 60s，防止旧进程延迟 ack 覆盖新启动实例）
+# - CACHE_CHANNEL_GW_SVC_NOTIFY: 修订发布 Pub/Sub 唤醒频道（即发即弃，丢失由网关 5s 周期轮询兜底）
+# - CACHE_PREFIX_GW_SVC_AUTH_RATE: 网关内部同步与票据端点固定窗口限流（TTL 60s，丢失容忍——窗口重计）
+CACHE_PREFIX_GW_SVC_INTENT = "sm:gw:svc:intent:"
+CACHE_TTL_GW_SVC_INTENT = 120
+CACHE_PREFIX_GW_SVC_TICKET = "sm:gw:svc:ticket:"
+CACHE_TTL_GW_SVC_TICKET = 30
+CACHE_PREFIX_GW_SVC_SESSION = "sm:gw:svc:session:"
+CACHE_TTL_GW_SVC_SESSION = 900
+CACHE_PREFIX_GW_SVC_ACK = "sm:gw:svc:ack:"
+CACHE_TTL_GW_SVC_ACK = 15
+CACHE_PREFIX_GW_SVC_BOOT = "sm:gw:svc:boot:"
+CACHE_TTL_GW_SVC_BOOT = 60
+CACHE_CHANNEL_GW_SVC_NOTIFY = "sm:gw:svc:notify"
+CACHE_PREFIX_GW_SVC_AUTH_RATE = "sm:gw:svc:rate:"
+CACHE_TTL_GW_SVC_AUTH_RATE = 60
+

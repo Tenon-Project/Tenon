@@ -30,6 +30,34 @@ def secret_plugin(db):
 
 
 @pytest.mark.django_db
+def test_reconcile_loaded_plugins_omits_manifest(secret_plugin, django_assert_num_queries, monkeypatch):
+    from src.apps.plugin.core.manager import plugin_manager
+    from src.apps.plugin.models import Plugin
+
+    loaded = set(Plugin.objects.filter(status="enabled").values_list("name", flat=True))
+    monkeypatch.setattr(plugin_manager.registry, "get_all_plugins", lambda: loaded)
+    monkeypatch.setattr(plugin_manager, "_restore_failures", {})
+    with django_assert_num_queries(1) as queries:
+        assert plugin_manager.reconcile_runtime_state() == {"loaded": [], "unloaded": []}
+    assert "manifest" not in queries[0]["sql"].lower()
+
+
+@pytest.mark.django_db
+def test_setting_projection(secret_plugin, django_assert_num_queries):
+    from src.apps.plugin.core.definitions import read_plugin_setting
+    from src.apps.plugin.core.hot_reload import _poll_settings
+
+    with django_assert_num_queries(1) as queries:
+        assert read_plugin_setting(secret_plugin.name, "password", permissions=["setting.read"]) == ""
+    assert "manifest" not in queries[0]["sql"].lower()
+    with django_assert_num_queries(1):
+        _poll_settings()
+    secret_plugin.status = "error"
+    secret_plugin.save(update_fields=["status"])
+    assert read_plugin_setting(secret_plugin.name, "password", permissions=["setting.read"]) is None
+
+
+@pytest.mark.django_db
 def test_secret_setting_persists_reference_and_never_returns_value_to_settings_schema(secret_plugin, monkeypatch):
     """secret 值以引用落库，schema 与读取接口不返回明文。"""
     from src.apps.plugin.core import definitions

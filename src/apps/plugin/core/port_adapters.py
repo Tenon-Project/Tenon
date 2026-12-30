@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, IO, Iterator, List, Optional, Protocol, TYPE_CHECKING
@@ -2746,6 +2747,7 @@ class SchedulerPortAdapter:
         self._task_queue_cls = task_queue_cls
         self._jobs: dict[str, SchedulerJobSpec] = {}
         self._job_lanes: dict[str, str | None] = {}
+        self._last_dispatch: dict[tuple[str, str, str], float] = {}
         SchedulerPortAdapter._default = self
 
     @classmethod
@@ -2775,8 +2777,18 @@ class SchedulerPortAdapter:
         tick_ts = int(time.time())
         if dedicated is not None and self._queue_grant_resolver(spec) != dedicated:
             raise PermissionError("Dedicated scheduler queue grant changed")
+        key = (spec.plugin_id, spec.job_id, spec.task_type)
+        eligible = dedicated is None and not spec.payload and isinstance(spec.schedule, IntervalSchedule) and spec.schedule.seconds == 1
+        if eligible:
+            from src.plugin_sdk.schedule_demand import MAX_IDLE_SECONDS
+            from .schedule_demand import verified_idle
+            now = time.monotonic()
+            previous = self._last_dispatch.get(key)
+            if (previous is not None and 0 <= now - previous < MAX_IDLE_SECONDS
+                    and verified_idle(spec.plugin_id, spec.job_id, now_ms=int(time.time() * 1000))):
+                return
         options = ({"coalesce_key": f"sched:{spec.plugin_id}:{spec.job_id}"}
-                   if dedicated and spec.single_instance else {})
+                   if (dedicated or eligible) and spec.single_instance else {})
         self._task_queue_cls.enqueue(
             queue=dedicated or self.PLUGIN_SCHEDULER_QUEUE,
             task_type=spec.task_type,
@@ -2784,6 +2796,8 @@ class SchedulerPortAdapter:
             idempotency_key=self._idempotency_key(spec, tick_ts),
             **options,
         )
+        if eligible:
+            self._last_dispatch[key] = now
 
     def start(self) -> bool:
         """启动内部调度器（驱动已注册的 interval/cron 任务）。
@@ -2856,6 +2870,7 @@ class SchedulerPortAdapter:
             raise
         self._jobs[namespaced] = spec
         self._job_lanes[namespaced] = dedicated
+        self._last_dispatch.pop((spec.plugin_id, spec.job_id, spec.task_type), None)
 
     def _restore_job(self, spec: SchedulerJobSpec, namespaced: str, dedicated: str | None) -> None:
         """把先前被替换掉的 job 定义重新挂到 runner 上（尽力而为）。"""
@@ -2895,7 +2910,8 @@ class SchedulerPortAdapter:
                 raise PermissionError("无权注销其他插件的调度任务")
             return
         self._runner.remove_job(namespaced)
-        self._jobs.pop(namespaced, None)
+        spec = self._jobs.pop(namespaced)
+        self._last_dispatch.pop((spec.plugin_id, spec.job_id, spec.task_type), None)
         self._job_lanes.pop(namespaced, None)
 
     def unregister_plugin_jobs(self, plugin_id: str) -> tuple[str, ...]:
@@ -2908,7 +2924,8 @@ class SchedulerPortAdapter:
         )
         for namespaced in namespaced_ids:
             self._runner.remove_job(namespaced)
-            self._jobs.pop(namespaced, None)
+            spec = self._jobs.pop(namespaced)
+            self._last_dispatch.pop((spec.plugin_id, spec.job_id, spec.task_type), None)
             self._job_lanes.pop(namespaced, None)
         return namespaced_ids
 
@@ -3955,6 +3972,9 @@ class _SdkClientFacade:
             size=stat.size, etag=stat.etag, content_type=stat.content_type, last_modified=last_modified,
         )
 
+    def namespace_usage_bytes(self, prefix: str) -> int:
+        return sum(item.size for item in self._client.list_objects(self._bucket_name(), prefix=prefix, recursive=True))
+
     def list_s3_objects(self, prefix: str, *, recursive: bool = False, max_objects: int = 1000):
         """列举对象并适配为门面条目字典列表（限量截断）。"""
         entries = []
@@ -4315,11 +4335,9 @@ class StoragePortAdapter:
     def _namespace_usage_bytes(self, plugin_id: str) -> int:
         """统计插件命名空间下全部对象的字节总量。"""
         prefix = build_plugin_namespace(self._clean_plugin_id(plugin_id))
-        total = 0
-        s3Utils = self._s3()
-
-        for item in s3Utils.list_s3_objects(prefix, recursive=True) or ():
-            total += int(item.get("size") or 0)
+        total = self._s3().namespace_usage_bytes(prefix)
+        if type(total) is not int or total < 0:
+            raise StorageQuotaExceededError("插件存储用量不可用")
         return total
 
     def remaining_bucket_bytes(self, plugin_id: str) -> int:
@@ -4333,7 +4351,39 @@ class StoragePortAdapter:
         """
         plugin_id = self._assert_plugin_scope(plugin_id)
         quota = self._quota()
-        return max(0, int(quota.bucket_quota_bytes) - self._namespace_usage_bytes(plugin_id))
+        from django.utils import timezone
+        from src.apps.s3_storage.reservations import outstanding, scope_id
+
+        scope = scope_id(self._bucket_name(), build_plugin_namespace(plugin_id))
+        observed_at = timezone.now()
+        used = self._namespace_usage_bytes(plugin_id)
+        return max(0, quota.bucket_quota_bytes - used - outstanding(scope, observed_at))
+
+    @contextmanager
+    def _reserve_upload(self, plugin_id: str, entries: tuple[tuple[str, int], ...], lifetime: int):
+        from django.utils import timezone
+        from src.apps.s3_storage.reservations import AdmissionDenied, measure_once, reserve_uploads, scope_id
+
+        scope = scope_id(self._bucket_name(), build_plugin_namespace(plugin_id))
+        if self._s3_facade is None and self._s3_client_factory is None:
+            from src.util.s3Utils import _batch_presign_config_identity
+            identity = _batch_presign_config_identity()
+            observed_at, used = measure_once((scope, identity), lambda: self._namespace_usage_bytes(plugin_id))
+            if identity != _batch_presign_config_identity():
+                raise StorageQuotaExceededError("存储配置已变化")
+        else:
+            observed_at = timezone.now()
+            used = self._namespace_usage_bytes(plugin_id)
+        try:
+            deadline = reserve_uploads(
+                scope=scope, entries=entries, observed_at=observed_at, used=used,
+                limit=self._quota().bucket_quota_bytes, lifetime=lifetime,
+            )
+        except AdmissionDenied as exc:
+            raise StorageQuotaExceededError(str(exc)) from exc
+        yield
+        if timezone.now() > deadline:
+            raise StorageQuotaExceededError("上传凭证签发超时")
 
     def presigned_put_url(
         self,
@@ -4351,10 +4401,9 @@ class StoragePortAdapter:
             max_size_bytes=max_size_bytes,
         )
         expires_seconds = self._validate_expires_seconds(expires_seconds)
-        if self._namespace_usage_bytes(plugin_id) + int(max_size_bytes) > self._quota().bucket_quota_bytes:
-            raise PermissionError("插件存储配额不足")
         object_key = self._normalize_object_key(plugin_id, key)
-        return self._presigned_put_result(object_key, expires_seconds, content_type, max_size_bytes)
+        with self._reserve_upload(plugin_id, ((object_key, max_size_bytes),), expires_seconds):
+            return self._presigned_put_result(object_key, expires_seconds, content_type, max_size_bytes)
 
     def presigned_put_urls(self, plugin_id: str, specifications: tuple[PresignedPutSpec, ...], *, expires_seconds: int) -> tuple[PresignedPutResult, ...]:
         """批量签发预签名上传 URL（1-128 个，路径不可重复）。"""
@@ -4370,10 +4419,19 @@ class StoragePortAdapter:
             normalized.append((self._normalize_object_key(plugin_id, spec.key), content_type, size))
         if len({item[0] for item in normalized}) != len(normalized):
             raise ValueError('批量上传对象路径不能重复')
-        if self._namespace_usage_bytes(plugin_id) + sum(item[2] for item in normalized) > self._quota().bucket_quota_bytes:
-            raise StorageQuotaExceededError('插件存储配额不足')
-        return tuple(self._presigned_put_result(key, expires_seconds, content_type, size)
-            for key, content_type, size in normalized)
+        entries = tuple((key, size) for key, _, size in normalized)
+        with self._reserve_upload(plugin_id, entries, expires_seconds):
+            facade = self._s3()
+            batch_sign = getattr(facade, "get_presigned_put_urls", None)
+            if not callable(batch_sign):
+                # 测试注入的旧门面保持兼容。真实宿主统一使用批签发入口。
+                return tuple(self._presigned_put_result(key, expires_seconds, content_type, size)
+                    for key, content_type, size in normalized)
+            urls = batch_sign(tuple((key, size) for key, _, size in normalized), expires=expires_seconds)
+            if type(urls) is not tuple or len(urls) != len(normalized) or any(type(url) is not str or not url for url in urls):
+                raise RuntimeError("批量上传凭证结果无效")
+            return tuple(self._presigned_put_result_from_url(key, expires_seconds, content_type, size, url)
+                for (key, content_type, size), url in zip(normalized, urls))
 
     def _presigned_put_result(self, object_key: str, expires_seconds: int, content_type: str, max_size_bytes: int) -> PresignedPutResult:
         """签发上传 URL：S3 模式走预签名，本地模式走 Panel 票据代理 URL。
@@ -4385,6 +4443,10 @@ class StoragePortAdapter:
         s3Utils = self._s3()
 
         url = s3Utils.get_presigned_put_url(object_key, expires=expires_seconds, max_size=max_size_bytes)
+        return self._presigned_put_result_from_url(object_key, expires_seconds, content_type, max_size_bytes, url)
+
+    def _presigned_put_result_from_url(self, object_key, expires_seconds, content_type, max_size_bytes, url):
+        """沿用原本地票据 TTL 与逐 key 元数据契约。"""
         if url and url.startswith('/'):
             from src.apps.s3_storage.tickets import MAX_TICKET_TTL
 
@@ -4415,10 +4477,7 @@ class StoragePortAdapter:
             content_type=content_type,
             max_size_bytes=max_size_bytes,
         )
-        _ = content_type
         expires_seconds = self._validate_expires_seconds(expires_seconds)
-        if self._namespace_usage_bytes(plugin_id) + int(max_size_bytes) > self._quota().bucket_quota_bytes:
-            raise PermissionError("插件存储配额不足")
 
         object_prefix = self._normalize_object_prefix(plugin_id, prefix)
         bucket = self._bucket_name()
@@ -4471,7 +4530,13 @@ class StoragePortAdapter:
             "Statement": statements,
         }
         from src.util.s3Utils import get_s3_public_base_url, get_s3_sts_credentials
-        credentials = get_s3_sts_credentials(json.dumps(policy, separators=(",", ":")), expires=expires_seconds)
+        encoded_policy = json.dumps(policy, separators=(",", ":"))
+        if "s3:PutObject" in selected_actions:
+            binding = f"sts:{object_prefix}:{uuid.uuid4()}"
+            with self._reserve_upload(plugin_id, ((binding, max_size_bytes),), max(3600, expires_seconds)):
+                credentials = get_s3_sts_credentials(encoded_policy, expires=expires_seconds)
+        else:
+            credentials = get_s3_sts_credentials(encoded_policy, expires=expires_seconds)
         if not credentials:
             raise RuntimeError("S3 STS 临时凭据签发失败")
         endpoint = get_s3_public_base_url() or ""
@@ -6346,3 +6411,69 @@ class SecretPortAdapter:
             replayed=False,
             stale=False,
         )
+
+
+class GatewayPortAdapter:
+    """插件网关转发宿主端口适配器：桥接 SDK 命令与 ``services.gateway`` 事务服务。"""
+
+    def bind_endpoint(self, attestation):
+        """登记来自可信启动器的受管端点证明。"""
+        from src.apps.plugin.services.gateway.endpoints import bind_endpoint
+
+        return bind_endpoint(attestation)
+
+    def invalidate_endpoint(self, instance_id: str, generation: int | None = None, *, node_uuid: str | None = None) -> int:
+        """使指定实例与代次的受管端点立即失效并撤销关联路由。"""
+        from src.apps.plugin.services.gateway.endpoints import invalidate_endpoint
+
+        return invalidate_endpoint(instance_id, generation, node_uuid=node_uuid)
+
+    def resolve_endpoint(self, command):
+        """为插件解析受管实例或策略授权端点引用。"""
+        from src.apps.plugin.services.gateway.endpoints import resolve_endpoint
+
+        return resolve_endpoint(command)
+
+    def register(self, command):
+        """注册新的动态路由实例。"""
+        from src.apps.plugin.services.gateway.routes import register_route
+
+        return register_route(command)
+
+    def update(self, command):
+        """按期望版本切换路由端点并换发租约。"""
+        from src.apps.plugin.services.gateway.routes import update_route
+
+        return update_route(command)
+
+    def renew(self, command):
+        """按期望版本与租约 ID 延长路由有效期。"""
+        from src.apps.plugin.services.gateway.routes import renew_route
+
+        return renew_route(command)
+
+    def revoke(self, command):
+        """按期望版本撤销路由并释放入口占用。"""
+        from src.apps.plugin.services.gateway.routes import revoke_route
+
+        return revoke_route(command)
+
+    def get_status(self, query):
+        """查询本插件路由的发布状态、副本确认水位与可用性。"""
+        from src.apps.plugin.services.gateway.routes import get_route_status
+
+        return get_route_status(query)
+
+    def revoke_access(self, command):
+        """提高本插件指定资源与主体的授权代次以使既有会话断连。"""
+        from src.apps.plugin.services.gateway.routes import revoke_resource_access
+
+        return revoke_resource_access(command)
+
+
+_DEFAULT_GATEWAY_PORT_ADAPTER = GatewayPortAdapter()
+
+
+def default_gateway_port_adapter() -> GatewayPortAdapter:
+    """返回默认的插件网关端口适配器单例。"""
+    return _DEFAULT_GATEWAY_PORT_ADAPTER

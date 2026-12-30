@@ -814,11 +814,13 @@ async def enroll_virtual_node(
     base = panel_url.rstrip("/")
     async with session.post(f"{base}/api/auth/node/enroll", json=enroll_body) as resp:
         body = await resp.json()
-        if resp.status >= 400 or not body.get("data", {}).get("cert_pem"):
-            raise RuntimeError(f"Enroll {spec.node_uuid} failed ({resp.status}): {body}")
-        data = body["data"]
-        spec.cert_pem = str(data["cert_pem"])
-        spec.ca_pem = str(data.get("ca_pem") or default_ca_pem)
+        data = body.get("data") or {}
+        if resp.status != 200 or body.get("status") != 1 or not data.get("client_cert_pem"):
+            raise RuntimeError(f"Enroll {spec.node_uuid} failed ({resp.status})")
+        spec.cert_pem = str(data["client_cert_pem"])
+        spec.ca_pem = str(data.get("ca_chain_pem") or default_ca_pem)
+        if default_ca_pem and spec.ca_pem.strip() != default_ca_pem.strip():
+            raise RuntimeError("Enrollment CA differs from configured node CA")
         spec.key_pem = key_pem.decode("utf-8")
         if data.get("gateway_grpc_endpoint") and not spec.gateway_endpoint:
             spec.gateway_endpoint = str(data["gateway_grpc_endpoint"])
@@ -876,6 +878,7 @@ async def run_virtual_node(
     check_hostname: bool,
     insecure_skip_verify: bool,
     server_hostname: str,
+    telemetry_only: bool = False,
 ) -> None:
     """运行单个虚拟节点的上行与反向 HTTP/2 mTLS 隧道直至停止或断开。
 
@@ -924,8 +927,8 @@ async def run_virtual_node(
             node_name=spec.node_name,
             protocol_version=PROTOCOL_VERSION,
             agent_version="bench-1.0.0",
-            capabilities=["grpc_reverse_tunnel", "connect_terminal", "file_manager"],
-            safe_flags={"connect_terminal": True, "file_manager": True},
+            capabilities=["grpc_reverse_tunnel"] if telemetry_only else ["grpc_reverse_tunnel", "connect_terminal", "file_manager"],
+            safe_flags={} if telemetry_only else {"connect_terminal": True, "file_manager": True},
             timestamp_ms=int(time.time() * 1000),
         )
         async with lifecycle_stub.Handshake.open() as hs_stream:
@@ -940,13 +943,10 @@ async def run_virtual_node(
         if not conn_epoch:
             conn_epoch = str(hs_resp.code or f"epoch-{int(time.time() * 1000)}")
 
-        grpc_server = grpclib.server.Server(
-            [
-                BenchLifecycleControlHandler(),
-                BenchFileHandler(),
-                BenchTerminalHandler(),
-            ]
-        )
+        handlers = [BenchLifecycleControlHandler()]
+        if not telemetry_only:
+            handlers.extend((BenchFileHandler(), BenchTerminalHandler()))
+        grpc_server = grpclib.server.Server(handlers)
         sni = server_hostname or (host if effective_check_hostname else None)
         conn_kwargs: dict[str, Any] = {"ssl": ssl_ctx}
         if sni:

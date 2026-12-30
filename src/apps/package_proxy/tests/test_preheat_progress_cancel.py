@@ -167,11 +167,12 @@ class PreheatProgressCancelTests(TransactionTestCase):
         now = timezone.now()
         preheats.update_progress(self.job, stage="fetch_file", package="demo", filename="demo.whl",
                                  downloaded_bytes=1024, total_bytes=8192, shared=True,
-                                 transfer={"received_bytes": 4096, "download_bps": 2048, "sampled_at": now.isoformat()})
+                                 transfer={"received_bytes": 4096, "download_bps": 2048, "sampled_at": now.isoformat(), "download_workers": 4})
         row = job_summary(summary_query().get(pk=self.job.pk), detail=True)
         self.assertEqual(row["progress"]["downloaded_bytes"], 1024)
         self.assertEqual(row["progress"]["received_bytes"], 4096)
         self.assertEqual(row["progress"]["download_bps"], 2048)
+        self.assertEqual(row["progress"]["download_workers"], 4)
         preheats.update_progress(self.job, stage="fetch_file", downloaded_bytes=1024, total_bytes=8192,
                                  transfer={"received_bytes": 4096, "download_bps": 2048,
                                            "sampled_at": (now - timedelta(seconds=5)).isoformat()})
@@ -182,6 +183,53 @@ class PreheatProgressCancelTests(TransactionTestCase):
         row = job_summary(summary_query().get(pk=self.job.pk), detail=True)
         self.assertEqual(row["progress"]["stage"], "read_cache")
         self.assertNotIn("received_bytes", row["progress"])
+
+    def test_two_preheats_share_first_progress_and_one_download(self):
+        second = PreheatJob.objects.create(requested_by="second", group=self.group,
+            requirements_text="demo==1.0", idempotency_key="second")
+        preheats.begin_attempt(second, stage=PreheatJob.STATUS_RESOLVING)
+        artifact = catalog.ensure_artifact(catalog.ensure_snapshot(self.group, "demo"),
+            kind=Artifact.KIND_WHEEL, original_filename="demo-1-py3-none-any.whl",
+            source_url="https://source.example/demo.whl")
+        started = Event()
+        observed = {self.job.pk: Event(), second.pk: Event()}
+        original = preheats.update_progress
+
+        def record(job, **values):
+            original(job, **values)
+            if values.get("downloaded_bytes") == 1024:
+                observed[job.pk].set()
+
+        def enqueue(queue, task, payload, **kwargs):
+            DownloadAttempt.objects.filter(pk=payload["attempt_id"]).update(reserved_bytes=4096, available_bytes=1024)
+            started.set()
+
+        def join(job):
+            try:
+                return fetch_or_join(Artifact.objects.get(pk=artifact.pk), job, Event(), monotonic() + 10)
+            finally:
+                connections.close_all()
+
+        with patch("src.apps.workers.task_queue.TaskQueue.enqueue", side_effect=enqueue) as dispatch, \
+             patch("src.apps.package_proxy.services.preheat_index.update_progress", side_effect=record), \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(join, self.job)
+            self.assertTrue(started.wait(3) and observed[self.job.pk].wait(3))
+            later = pool.submit(join, second)
+            self.assertTrue(observed[second.pk].wait(3))
+            self.job.refresh_from_db()
+            second.refresh_from_db()
+            for job in (self.job, second):
+                self.assertTrue(job.progress_json["shared"])
+                self.assertEqual((job.progress_json["downloaded_bytes"], job.progress_json["total_bytes"]), (1024, 4096))
+            dispatch.assert_called_once()
+            attempt = artifact.attempts.get()
+            preheats.request_cancel(second)
+            with self.assertRaises(preheats.PreheatError):
+                later.result(timeout=4)
+            catalog.publish_artifact(artifact, generation=attempt.generation, object_key="pip-cache/demo.whl",
+                                     sha256="a" * 64, size_bytes=4096)
+            self.assertEqual(first.result(timeout=4).status, Artifact.STATUS_READY)
 
     def test_shared_attempt_sample_is_projected_while_worker_waits(self):
         """共享尝试采样在 Worker 等待期间被投影。"""

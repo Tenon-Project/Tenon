@@ -19,7 +19,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from src.apps.package_proxy.models import Artifact, ArtifactLock, CachePolicy, PreheatJob
-from src.apps.package_proxy.services import locks, storage
+from src.apps.package_proxy.services import storage
 
 CLEANUP_BATCH_SIZE = 200
 """单次清理分批上限（短任务语义，重复调度不重复清理）。"""
@@ -71,6 +71,12 @@ def ensure_capacity_for(extra_bytes: int) -> None:
         )
 
 
+def _locked_candidates(batch):
+    return set(ArtifactLock.objects.filter(
+        artifact_id__in=[item.pk for item in batch]
+    ).values_list("artifact_id", flat=True))
+
+
 def run_lru_cleanup(*, target_free_bytes: int = 0) -> CleanupOutcome:
     """LRU 清理一批最久未使用对象（重复调度幂等）。
 
@@ -101,10 +107,12 @@ def run_lru_cleanup(*, target_free_bytes: int = 0) -> CleanupOutcome:
     )
     if not policy.preheat_evictable:
         candidates = candidates.exclude(preheat_items__result__in=("succeeded", "skipped"))
-    for artifact in candidates[: CLEANUP_BATCH_SIZE * 4]:
+    batch = list(candidates[: CLEANUP_BATCH_SIZE * 4])
+    locked = _locked_candidates(batch)
+    for artifact in batch:
         scanned += 1
         # 删除前重新检查：锁定 / 在用 / 代次进行中
-        if locks.has_any_lock(artifact):
+        if artifact.pk in locked:
             locked_skipped += 1
             continue
         if artifact.status != Artifact.STATUS_READY:
@@ -129,7 +137,8 @@ def run_lru_cleanup(*, target_free_bytes: int = 0) -> CleanupOutcome:
             Artifact.objects.filter(pk=artifact.pk).update(status=Artifact.STATUS_READY)
             failed_skipped += 1
             continue
-        if artifact.source_url or artifact.attempts.filter(cleaned_at=None).exists():
+        if (artifact.source_url or artifact.attempts.filter(cleaned_at=None).exists()
+                or artifact.plugin_lock_intents.exists()):
             Artifact.objects.filter(pk=artifact.pk).update(status=Artifact.STATUS_MISSING, object_key="", size_bytes=0)
         else:
             Artifact.objects.filter(pk=artifact.pk).delete()

@@ -172,6 +172,7 @@ class PluginDataRepository:
         grant = self._grant(repository)
         operations = {
             "get": self._get,
+            "get_for_update": self._get_for_update,
             "list": self._list,
             "path_page": self._path_page,
             "create_many": self._create_many,
@@ -180,8 +181,10 @@ class PluginDataRepository:
             "create": self._create,
             "update": self._update,
             "delete": self._delete,
+            "delete_many": self._delete_many,
             "upsert": self._upsert,
             "query_named": self._query_named,
+            "query_grouped": self._query_grouped,
             "atomic_update": self._atomic_update,
         }
         handler = operations.get(operation)
@@ -521,7 +524,7 @@ class PluginDataRepository:
         """对查询集分页并组装 PageDTO，按需展开关联。"""
         total = queryset.count()
         start = (query.page - 1) * query.page_size
-        rows = list(queryset[start:start + query.page_size])
+        rows = list(self._project(queryset, grant, query.select)[start:start + query.page_size])
         records = [self._record(grant, row, select=query.select) for row in rows]
         if include and records:
             records = self._expand_relations(records, grant, include, _ExpansionBudget())
@@ -633,12 +636,36 @@ class PluginDataRepository:
             decorated = rebuilt
         return decorated
 
-    def _get(self, grant: PluginModelGrant, request: object) -> RecordDTO | None:
+    def _project(self, queryset, grant, select):
+        if not select:
+            return queryset
+        fields = set(select)
+        if not fields <= grant.readable_fields:
+            raise PluginPermissionError("投影字段未在 readable_fields 中声明")
+        fields.discard("id")
+        if grant.concurrency.version_field:
+            fields.add(grant.concurrency.version_field)
+        model = queryset.model
+        return queryset.only(model._meta.pk.name, *(self._field(model, name).name for name in fields))
+
+    def _get_for_update(self, grant, request):
+        from .data_transactions import assert_data_transaction_owner, is_plugin_data_transaction_active
+
+        self._require_operation(grant, "update")
+        if not is_plugin_data_transaction_active():
+            raise PluginValidationError("锁定读取需要活动数据事务")
+        assert_data_transaction_owner(self._plugin_id, self._identity)
+        return self._get(grant, request, lock=True)
+
+    def _get(self, grant: PluginModelGrant, request: object, *, lock=False) -> RecordDTO | None:
         """按主键读取单条记录，可选展开关联；不存在时返回 None。"""
         self._require_operation(grant, "get")
         if not isinstance(request, _RecordOperation) or request.payload is not None:
             raise PluginValidationError("读取记录请求无效")
-        row = self._visible_queryset(grant).filter(pk=request.key.id).first()
+        queryset = self._project(self._visible_queryset(grant), grant, request.select)
+        if lock:
+            queryset = queryset.select_for_update()
+        row = queryset.filter(pk=request.key.id).first()
         if row is None:
             return None
         record = self._record(grant, row, select=request.select)
@@ -996,6 +1023,23 @@ class PluginDataRepository:
         _LOG.info("plugin data write plugin=%s model=%s operation=update", self._plugin_id, grant.name)
         return self._record(grant, row, select=request.select)
 
+    def _delete_many(self, grant: PluginModelGrant, request: object) -> None:
+        self._require_operation(grant, "delete")
+        if (grant.concurrency.version_field or type(request) is not tuple
+                or not 1 <= len(request) <= 500 or any(type(key) is not RecordKey for key in request)):
+            raise PluginValidationError("批量删除仅支持 1 至 500 条无版本记录")
+        ids = tuple(key.id for key in request)
+        with transaction.atomic():
+            rows = self._visible_queryset(grant).filter(pk__in=ids)
+            locked = tuple(rows.order_by("pk").select_for_update().values_list("pk", flat=True))
+            if len(locked) != len(ids):
+                raise PluginNotFoundError()
+            _, counts = rows.delete()
+            if counts.get(self._model(grant)._meta.label, 0) != len(ids):
+                raise PluginConflictError("批量删除记录数不一致")
+        _LOG.info("plugin data write plugin=%s model=%s operation=delete_many count=%s",
+                  self._plugin_id, grant.name, len(ids))
+
     def _delete(self, grant: PluginModelGrant, request: object) -> None:
         """删除一条记录，删除前校验期望版本。"""
         self._require_operation(grant, "delete")
@@ -1188,6 +1232,40 @@ class PluginDataRepository:
             self._restricted_count_audit(grant, definition, outcome="denied", resource_id=resource_id,
                                          owner_id=owner_id, scope_id=scope_id)
             raise
+
+    def _query_grouped(self, grant: PluginModelGrant, requests: object) -> PageDTO:
+        self._require_operation(grant, "list")
+        if type(requests) is not tuple or not 1 <= len(requests) <= 16 or any(
+            type(item) is not NamedQueryRequest or type(item.name) is not str
+            or item.parameters or item.related_filters for item in requests
+        ):
+            raise PluginValidationError("分组统计请求无效")
+        definitions = {item.name: item for item in grant.named_queries}
+        first = definitions.get(requests[0].name)
+        aggregates = {}
+        classes = {"count": Count, "min": Min, "max": Max, "sum": Sum}
+        for item in requests:
+            definition = definitions.get(item.name)
+            if (definition is None or definition.restricted_count is not None
+                    or definition.result != "scalar" or not definition.group_fields
+                    or definition.group_fields != first.group_fields or definition.filters != first.filters
+                    or definition.max_groups != first.max_groups or item.filters != requests[0].filters
+                    or item.name in first.group_fields or item.name in aggregates):
+                raise PluginPermissionError("分组统计必须使用同一范围的已授权查询")
+            aggregates[item.name] = classes[definition.aggregate](definition.field)
+        query = DataQuery(predicate=requests[0].filters)
+        queryset = self._apply_query(
+            self._visible_queryset(grant), grant, query,
+            allowed_filters=dict(first.filters), allowed_ordering=frozenset(),
+        )
+        rows = list(queryset.order_by().values(*first.group_fields).annotate(**aggregates)[:first.max_groups + 1])
+        if len(rows) > first.max_groups:
+            raise PluginQuotaError("命名查询分组数超过声明上限")
+        records = tuple(
+            RecordDTO(key=RecordKey(str(i)), fields={key: _safe_value(value) for key, value in row.items()})
+            for i, row in enumerate(rows, start=1)
+        )
+        return PageDTO(records=records, total=len(records), page=1, page_size=first.max_groups)
 
     def _query_named(self, grant: PluginModelGrant, request: object) -> ScalarResultDTO | PageDTO:
         """执行清单声明的命名查询，返回标量结果或分页结果。

@@ -529,6 +529,19 @@ class ArtifactLock(models.Model):
         return f"lock:{self.artifact_id}:{self.holder_kind}:{self.holder_id}"
 
 
+class PluginLockIntent(models.Model):
+    plugin_id = models.CharField(max_length=100, db_index=True)
+    holder_id = models.CharField(max_length=128, db_index=True)
+    artifact = models.ForeignKey(Artifact, on_delete=models.PROTECT, related_name="plugin_lock_intents")
+    sha256 = models.CharField(max_length=64)
+    requested = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["artifact", "holder_id"], name="uniq_pip_plugin_lock_intent"),
+        ]
+
+
 class PreheatJob(models.Model):
     """预热任务：管理员/获授权插件为目标环境备齐安装文件（T09）。
 

@@ -44,6 +44,24 @@ def _host(count):
     return host
 
 
+def test_due_endpoints_exclude_future_inactive_and_bound_reads():
+    from datetime import datetime, timedelta, timezone
+    from plugins.site_watch.backend import _due_endpoints
+
+    now = datetime.now(timezone.utc)
+    host = _host(1100)
+    ctx = host.context()
+    for row in host.gateway.declared_v3_models["Endpoint"].rows:
+        row["next_check_at"] = now + timedelta(days=1)
+        if row["id"] in (1, 3):
+            row["next_check_at"] = None
+        elif row["id"] == 2:
+            row["next_check_at"] = now
+    with bind_context(ctx):
+        assert [int(endpoint.key.id) for endpoint in _due_endpoints(ctx, now)] == [1, 2]
+    assert sum(name == "data:Endpoint:list" for name, *_ in host.gateway.calls) == 2
+
+
 def test_sites_batch_matches_individual_queries_and_bounds_large_site():
     """批量取端点的结果必须与逐站点查询一致，且单站点端点数受分页上限约束。"""
     for count, budget in ((40, 1), (205, 2)):

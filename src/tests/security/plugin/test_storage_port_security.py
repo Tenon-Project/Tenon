@@ -18,6 +18,9 @@ from src.apps.plugin.ports.storage import (
 )
 
 
+pytestmark = pytest.mark.django_db
+
+
 class _FakeStatObject:
     """模拟 S3 对象元数据，用于配额与类型校验测试。"""
 
@@ -134,6 +137,114 @@ DEFAULT_QUOTA = StorageQuotaConfig(
     allowed_content_types=("application/octet-stream", "application/gzip"),
     retention_days=30,
 )
+
+
+@pytest.mark.django_db
+def test_namespace_usage_merges_pending_and_migrated_files(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from src.apps.s3_storage import local_backend
+    from src.apps.s3_storage.models import S3FallbackObject
+    from src.util import s3Utils
+
+    monkeypatch.setattr(local_backend, "local_root", lambda: tmp_path)
+    monkeypatch.setattr(s3Utils, "get_s3_bucket", lambda: "bucket")
+    mode = SimpleNamespace(configured=False)
+    monkeypatch.setattr(s3Utils, "_s3_mode", lambda: mode)
+    prefix = "plugin/my-plugin/"
+    for key, size in (("pending", 11), ("migrated", 17), ("nested/new", 7)):
+        local_backend.put_bytes("bucket", prefix + key, b"x" * size)
+    local_backend.put_bytes("bucket", "plugin/my-plugin-two/private", b"secret")
+    assert s3Utils.namespace_usage_bytes(prefix) == 35
+    for key, status in (("pending", "pending"), ("migrated", "migrated")):
+        S3FallbackObject.objects.create(bucket="bucket", object_key=prefix + key, status=status)
+    mode.configured = True
+    objects = [SimpleNamespace(object_name=prefix + key, size=size)
+               for key, size in (("pending", 5), ("migrated", 19), ("remote", 23))]
+    client = SimpleNamespace(list_objects=lambda *args, **kwargs: iter(objects))
+    monkeypatch.setattr(s3Utils, "get_s3_client", lambda: client)
+    assert s3Utils.namespace_usage_bytes(prefix) == 11 + 7 + 19 + 23
+    objects[-1].size = None
+    with pytest.raises(ValueError):
+        s3Utils.namespace_usage_bytes(prefix)
+
+
+def test_namespace_usage_does_not_stop_at_one_thousand(adapter, fake_client):
+    fake_client.objects.update({f"plugin/my-plugin/{i}": _FakeStatObject(size=11) for i in range(12005)})
+    fake_client.objects["plugin/another-plugin/private"] = _FakeStatObject(size=500)
+    assert adapter.remaining_bucket_bytes("my-plugin") == DEFAULT_QUOTA.bucket_quota_bytes - 12005 * 11
+
+
+def test_measurement_is_shared_only_while_running():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from unittest.mock import patch
+    from src.apps.s3_storage import reservations
+
+    started, joined = Event(), Event()
+    def scan():
+        started.set()
+        assert joined.wait(4)
+        return 50
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(reservations.measure_once, "one", scan)
+        assert started.wait(4)
+        pending = reservations._scans["one"]
+        original = pending.result
+        def wait_for_scan(timeout):
+            joined.set()
+            return original(timeout)
+        with patch.object(pending, "result", wait_for_scan):
+            assert reservations.measure_once("one", lambda: 0) == first.result()
+    assert reservations.measure_once("one", lambda: 80)[1] == 80
+
+
+def test_upload_reservation_replay_expiry_and_rollback(adapter):
+    from django.utils import timezone
+    from src.apps.s3_storage.models import StorageUploadReservation
+
+    adapter._quota_config = StorageQuotaConfig(100, 100, ("application/octet-stream",), 30)
+    def sign(key, size):
+        return adapter.presigned_put_url("my-plugin", key, expires_seconds=300,
+                                         content_type="application/octet-stream", max_size_bytes=size)
+    sign("a", 70)
+    sign("a", 40)
+    assert adapter.remaining_bucket_bytes("my-plugin") == 30
+    with pytest.raises(PermissionError):
+        adapter.presigned_put_urls("my-plugin", tuple(
+            PresignedPutSpec(key, "application/octet-stream", 20) for key in ("b", "c")
+        ), expires_seconds=300)
+    assert StorageUploadReservation.objects.count() == 1
+    StorageUploadReservation.objects.update(expires_at=timezone.now())
+    sign("b", 90)
+    assert adapter.remaining_bucket_bytes("my-plugin") == 10
+    assert StorageUploadReservation.objects.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_upload_reservations_are_atomic():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from django.db import connections
+    from django.utils import timezone
+    from src.apps.s3_storage.reservations import AdmissionDenied, outstanding, reserve_uploads
+
+    if connections["default"].vendor != "postgresql":
+        pytest.skip("需要 PostgreSQL 行锁")
+    barrier = Barrier(12)
+    def attempt(i):
+        observed = timezone.now()
+        barrier.wait(timeout=10)
+        try:
+            reserve_uploads(scope="a" * 64, entries=((str(i), 20),), used=20, limit=100,
+                            observed_at=observed, lifetime=100)
+            return True
+        except AdmissionDenied:
+            return False
+        finally:
+            connections.close_all()
+    with ThreadPoolExecutor(12) as pool:
+        assert sum(pool.map(attempt, range(12))) == 4
+    assert outstanding("a" * 64, timezone.now()) == 80
 
 
 def test_batch_presign_scans_usage_once_and_preserves_owner(adapter, monkeypatch):

@@ -11,6 +11,7 @@ from src.apps.node_manager.models import Node_BaseInfo, Node_TerminalRecord, Nod
 from src.apps.node_manager.utils.node_cache import (
     delete_node_usage,
     get_node_usage,
+    get_node_usage_many,
     sync_node_alarm_rule_cache,
     sync_node_init_config_cache,
 )
@@ -36,6 +37,41 @@ from src.tests.base import BaseTestCase
 )
 class NodeCacheAndGatewayWorkersTests(BaseTestCase):
     """验证 node_cache 工具与网关 Redis Stream 消费者的行为。"""
+
+    def test_dashboard_reads_latest_session_and_first_open_warning_in_one_query(self):
+        from src.apps.node_manager import dashboard
+        from src.apps.node_manager.models import Node
+        from src.apps.audit.models import Node_Session_Log
+
+        node = self.create_node("health-online")
+        self.create_node("health-missing")
+        Node_BaseInfo.objects.create(node=node, online=True)
+        Node_Session_Log.objects.create(node=node, action=1, ip="192.0.2.1")
+        Node_Session_Log.objects.create(node=node, action=1, ip="192.0.2.2")
+        self.create_node_event(node, level="Warning", description="CPU")
+        self.create_node_event(node, level="Error", description="Memory")
+        with patch.object(dashboard, "_request_user", return_value=self.admin_user), patch.object(
+            dashboard, "_visible_nodes", return_value=Node.objects.filter(name__startswith="health-")
+        ), patch.object(dashboard.authz, "check_user_permission", return_value=False), self.assertNumQueries(1):
+            rows = {row["name"]: row for row in dashboard.node_list_provider(None, {}, {})["items"]}
+        self.assertEqual(rows["health-online"]["auth_ip"], "192.0.2.2")
+        self.assertEqual(rows["health-online"]["warning"], "Warning")
+        self.assertIsNone(rows["health-missing"]["online"])
+
+    def test_usage_batches_preserve_raw_precedence_and_misses(self):
+        redis = MagicMock()
+        redis.mget.side_effect = lambda keys: [
+            b'{"cpu":1}' if key.endswith("_abc") else b"invalid" for key in keys
+        ]
+        with patch("src.apps.node_manager.utils.node_cache._raw_redis", return_value=redis), patch(
+            "src.apps.node_manager.utils.node_cache.cache.get_many",
+            side_effect=lambda keys: {key: {"cpu": 2} for key in keys if key.endswith("_1")},
+        ) as fallback:
+            values = get_node_usage_many(["ABC", "ABC", "", *map(str, range(299))])
+            self.assertEqual(values, {"ABC": {"cpu": 1}, "1": {"cpu": 2}})
+            self.assertEqual(redis.mget.call_count, 2)
+            self.assertEqual(fallback.call_count, 2)
+            redis.get.assert_not_called()
 
     def test_node_usage_and_config_sync_with_raw_redis(self):
         """节点用量缓存读写删除及告警规则、初始化配置缓存同步。"""

@@ -1426,37 +1426,23 @@ def _site_name(ctx, endpoint):
 def _due_endpoints(ctx, now):
     """读取到期需要探测的端点。"""
     repository = ctx.data.repository("Endpoint")
-    due = []
-    page = 1
-    while len(due) < MAX_CYCLE_ENDPOINTS:
-        result = repository.list(
-            DataQuery(
-                filters=(DataFilter("active", "eq", True),),
+    due = {}
+    for condition in (DataFilter("next_check_at", "is_null", True), DataFilter("next_check_at", "lte", now)):
+        page = 1
+        while len(due) < MAX_CYCLE_ENDPOINTS:
+            result = repository.list(DataQuery(
+                filters=(DataFilter("active", "eq", True), condition),
                 ordering=(DataSort("next_check_at", "asc"), DataSort("id", "asc")),
-                page=page,
-                page_size=100,
-            )
-        )
-        if not result.records:
-            break
-        for endpoint in result.records:
-            next_check = _field(endpoint, "next_check_at")
-            if next_check is None:
-                due.append(endpoint)
-                continue
-            parsed = next_check
-            if not isinstance(parsed, datetime):
-                try:
-                    parsed = datetime.fromisoformat(str(parsed).replace("Z", "+00:00"))
-                except ValueError:
-                    due.append(endpoint)
-                    continue
-            if ensure_aware_datetime(parsed) <= now:
-                due.append(endpoint)
-        if page * 100 >= result.total:
-            break
-        page += 1
-    return due[:MAX_CYCLE_ENDPOINTS]
+                page=page, page_size=100,
+            ))
+            for endpoint in result.records:
+                due[endpoint.key.id] = endpoint
+                if len(due) == MAX_CYCLE_ENDPOINTS:
+                    break
+            if not result.records or page * result.page_size >= result.total:
+                break
+            page += 1
+    return list(due.values())
 
 
 def _maintenance_active(ctx, endpoint):

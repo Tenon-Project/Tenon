@@ -565,6 +565,7 @@ database_models:
       active:
       - eq
       next_check_at:
+      - is_null
       - lte
       - gte
       name:

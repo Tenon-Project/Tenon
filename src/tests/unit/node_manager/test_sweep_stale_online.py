@@ -204,6 +204,21 @@ class SweepSelfHealOnlineTests(TestCase):
         """清空缓存，避免影响其他测试。"""
         cache.clear()
 
+    def test_tunnel_only_route_recovery_skips_bundle_distribution(self):
+        node = _make_node(name="healed-tunnel", online=False)
+        node.capabilities = ["grpc_reverse_tunnel"]
+        node.safe_flags = {}
+        node.save(update_fields=["capabilities", "safe_flags"])
+        cache.set(_route_key(node), {"gateway_id": "gw-1"}, timeout=120)
+        with (
+            patch("src.apps.plugin.core.event_bus.EventBus"),
+            patch("src.apps.plugin.core.manager.plugin_manager") as manager,
+            patch("src.apps.screen.utils.screenUtil.node_go_online"),
+        ):
+            self.assertEqual(tasks().sweep_stale_online_nodes(), 1)
+        manager.sync_enabled_node_plugins_for_node.assert_not_called()
+        manager.sync_disabled_plugins_for_node.assert_called_once_with(str(node.uuid))
+
     def test_offline_node_with_live_route_self_heals_to_online(self):
         """路由存在 + online=False → 置回 online，发布 node.online 并恢复副作用"""
         from src.apps.node_manager.models import Node_Event

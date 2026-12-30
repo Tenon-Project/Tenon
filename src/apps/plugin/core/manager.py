@@ -609,6 +609,13 @@ class PluginManager:
                     self._cache_runtime_capabilities(plugin_id, plugin.context.capability_set)
                     self._registry.register_plugin(plugin, plugin.context)
                     self._clear_plugin_error(plugin_id)
+                    if manifest.get('gateway_services'):
+                        try:
+                            from src.apps.plugin.services.gateway.lifecycle import reconcile_plugin_gateway_services
+
+                            reconcile_plugin_gateway_services(plugin_id, manifest)
+                        except Exception as gw_exc:
+                            Log.warning(f"[PluginManager] 启动对账插件 {plugin_id} 网关静态服务失败: {gw_exc}")
                 except Exception as e:
                     Log.error(f"[PluginManager] 加载插件 {dir_name} 失败: {e}")
                     self._mark_plugin_error(dir_name, str(e))
@@ -663,8 +670,6 @@ class PluginManager:
             for db_plugin in PluginModel.objects.only(
                 'name',
                 'status',
-                'directory_name',
-                'manifest',
             ).order_by('name')
         }
         with self._lifecycle_lock:
@@ -692,10 +697,9 @@ class PluginManager:
         for plugin_id in set(self._restore_failures) - (enabled_plugin_ids - loaded_plugin_ids):
             del self._restore_failures[plugin_id]
         missing_entries = []
-        for plugin_id in sorted(enabled_plugin_ids):
-            db_plugin = db_plugins[plugin_id]
-            if db_plugin.name in loaded_plugin_ids:
-                continue
+        for db_plugin in PluginModel.objects.filter(
+            name__in=enabled_plugin_ids - loaded_plugin_ids, status='enabled',
+        ).only('name', 'directory_name', 'manifest').order_by('name'):
             manifest = db_plugin.manifest or {'id': db_plugin.name}
             dependencies = normalize_plugin_dependencies(
                 manifest.get('id', db_plugin.name),
@@ -953,6 +957,12 @@ class PluginManager:
             self._assert_no_enabled_dependents(plugin_id)
         from src.apps.workers.execution import pause_plugin_workers
         with pause_plugin_workers(plugin_id):
+            try:
+                from src.apps.plugin.services.gateway.lifecycle import revoke_all_routes_for_plugin
+
+                revoke_all_routes_for_plugin(plugin_id, reason='plugin_unloaded')
+            except Exception as gw_exc:
+                Log.warning(f"[PluginManager] 卸载插件 {plugin_id} 时撤销网关路由失败: {gw_exc}")
             self._unload_runtime_plugin(plugin_id)
             self._update_plugin_status(plugin_id, 'disabled')
         # 定义表可能被禁用链路的治理动作修改，清掉进程内同步缓存，
@@ -1182,6 +1192,13 @@ class PluginManager:
                 status='enabled',
             )
             self._clear_plugin_error(plugin_id)
+            if manifest and manifest.get('gateway_services'):
+                try:
+                    from src.apps.plugin.services.gateway.lifecycle import reconcile_plugin_gateway_services
+
+                    reconcile_plugin_gateway_services(plugin_id, manifest)
+                except Exception as gw_exc:
+                    Log.warning(f"[PluginManager] 启用插件 {plugin_id} 同步网关静态服务失败: {gw_exc}")
             if _restore_dependents:
                 self._restore_enabled_dependents(
                     plugin_id,
@@ -1205,9 +1222,15 @@ class PluginManager:
 
     @_serialize_plugin_lifecycle
     def disable_plugin(self, plugin_id: str):
-        """禁用插件：卸载运行时、停止托管子进程并通知节点。"""
+        """禁用插件：先撤销网关入口与释放占用，再卸载运行时、停止托管子进程并通知节点。"""
         lifecycle_run = self._record_lifecycle_run(plugin_id, 'pre_disable', 'running')
         try:
+            try:
+                from src.apps.plugin.services.gateway.lifecycle import revoke_all_routes_for_plugin
+
+                revoke_all_routes_for_plugin(plugin_id, reason='plugin_disabled')
+            except Exception as gw_exc:
+                Log.warning(f"[PluginManager] 禁用插件 {plugin_id} 时撤销网关路由失败: {gw_exc}")
             self.unload_plugin(plugin_id)
             try:
                 from src.apps.core.host_process.services import HostProcessService
@@ -4041,7 +4064,17 @@ class PluginManager:
             if cleanup_options['registered_data'] and db_plugin:
                 task['current_step'] = 'registered_data'
                 self._save_purge_task(plugin_id, task)
-                summary['registered_data'] = self._delete_plugin_database_tables(plugin_id, db_plugin)
+                try:
+                    from src.apps.plugin.services.gateway.lifecycle import purge_plugin_gateway_data
+
+                    gateway_purge = purge_plugin_gateway_data(plugin_id)
+                except Exception as gw_exc:
+                    Log.warning(f"[PluginManager] 清理插件 {plugin_id} 网关运行数据失败: {gw_exc}")
+                    gateway_purge = {'error': str(gw_exc)}
+                reg_summary = self._delete_plugin_database_tables(plugin_id, db_plugin)
+                if isinstance(reg_summary, dict):
+                    reg_summary['gateway'] = gateway_purge
+                summary['registered_data'] = reg_summary
                 _advance('registered_data')
 
             if cleanup_options['object_storage']:
@@ -4214,6 +4247,8 @@ class PluginManager:
                 else:
                     cursor.execute(f'DROP TABLE IF EXISTS {quoted_table_name}')
                 deleted_tables.append(table_name)
+        from src.apps.package_proxy.services.plugin_locks import forget_plugin
+        forget_plugin(plugin_id)
         return {
             'requested': True,
             'deleted_tables': deleted_tables,

@@ -401,6 +401,9 @@ class RepositoryClient:
         """按主键读取单条记录；不存在时返回 ``None``。"""
         return self._dispatch("get", _RecordOperation(key=key, include=tuple(include), select=select))
 
+    def get_for_update(self, *, key: RecordKey, select: tuple[str, ...] = ()) -> RecordDTO | None:
+        return self._dispatch("get_for_update", _RecordOperation(key=key, select=select))
+
     def list(self, query: DataQuery) -> PageDTO:
         """按受限查询分页读取记录。"""
         if not isinstance(query, DataQuery):
@@ -455,6 +458,10 @@ class RepositoryClient:
             raise TypeError("更新请求无效")
         return self._dispatch("update", _RecordOperation(key=key, payload=record, expected_version=expected_version, select=select))
 
+    def delete_many(self, keys: tuple[RecordKey, ...]) -> None:
+        """按主键原子删除最多 500 条无版本记录，需具备删除权限。"""
+        self._dispatch("delete_many", keys)
+
     def delete(self, key: RecordKey, *, expected_version: int | None = None) -> None:
         """按主键删除记录；可带期望版本做乐观并发控制。"""
         if not isinstance(key, RecordKey):
@@ -476,6 +483,13 @@ class RepositoryClient:
         if not isinstance(request, NamedQueryRequest):
             raise TypeError("request 必须是 NamedQueryRequest")
         return self._dispatch("query_named", request)
+
+    def query_grouped(self, requests: tuple[NamedQueryRequest, ...]) -> PageDTO:
+        if type(requests) is not tuple or not 1 <= len(requests) <= 16 or any(
+            type(item) is not NamedQueryRequest for item in requests
+        ):
+            raise ValueError("分组统计需要 1 至 16 项命名查询")
+        return self._dispatch("query_grouped", requests)
 
     def atomic_update(self, key: RecordKey, request: AtomicUpdate, *, expected_version: int | None = None, select: tuple[str, ...] = ()) -> RecordDTO:
         """对记录执行命名原子更新（如计数器增减）。"""

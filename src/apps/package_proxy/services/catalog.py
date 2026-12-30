@@ -137,6 +137,8 @@ def publish_artifact(
     )
     if not updated:
         return False
+    from .plugin_locks import restore_requested
+    restore_requested(artifact.pk, sha256)
     DownloadAttempt.objects.filter(artifact=artifact, generation=generation).update(
         result=DownloadAttempt.RESULT_SUCCEEDED, finished_at=now
     )

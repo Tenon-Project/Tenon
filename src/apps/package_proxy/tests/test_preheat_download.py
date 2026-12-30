@@ -82,6 +82,77 @@ def _outcome(products: dict[str, bytes]) -> ResolveOutcome:
 class RunPreheatJobTests(TestCase):
     """执行链编排。"""
 
+    def test_signed_preheat_download_from_real_s3(self):
+        import os
+        from uuid import uuid4
+        from urllib.request import urlopen
+        from minio import Minio
+        from src.apps.package_proxy.services.preheat_files import preheat_files
+
+        endpoint = os.getenv("TENON_RANGE_TEST_S3")
+        if not endpoint:
+            self.skipTest("isolated real S3 test endpoint not configured")
+        client = Minio(endpoint, access_key="fixture-access", secret_key="fixture-password", secure=False)
+        bucket = "preheat-" + uuid4().hex
+        client.make_bucket(bucket)
+        group = _group()
+        job, _ = preheats.create_preheat_job(
+            requested_by="plugin:sample", plugin_id="sample", idempotency_key="signed",
+            requirements_text="requests==2.31.0\n", group_id=group.group_id,
+            target={"architecture": "x86_64", "python_version": "3.11"},
+        )
+        name = "requests-2.31.0-py3-none-any.whl"
+        body = b"test-preheat-file"
+        try:
+            with mock.patch("src.apps.package_proxy.services.preheat_download.resolve_target_files",
+                            return_value=_outcome({name: body})), mock.patch.multiple(
+                "src.util.s3Utils", get_s3_client=lambda: client, get_s3_presign_client=lambda: client,
+                get_s3_bucket=lambda: bucket, _prefer_local_write=lambda key: False,
+            ):
+                result = run_preheat_job(str(job.pk))
+                job.refresh_from_db()
+                self.assertEqual(result, "succeeded", (job.failure_reason, list(job.items.values_list("failure_reason", flat=True))))
+                locked = preheat_files(job, "lock")
+                signed = preheat_files(job, "sign")
+                self.assertEqual(signed["sha256"], locked["sha256"])
+                with urlopen(signed["files"][0]["presigned_url"], timeout=5) as response:
+                    self.assertEqual(response.read(), body)
+                self.assertEqual(signed["files"][0]["sha256"], hashlib.sha256(body).hexdigest())
+                preheat_files(job, "release")
+        finally:
+            for item in client.list_objects(bucket, recursive=True):
+                client.remove_object(bucket, item.object_name)
+            client.remove_bucket(bucket)
+
+    def test_shared_preheat_publishes_once_and_releases_per_job(self):
+        from src.apps.package_proxy.services.preheat_files import preheat_files
+
+        group = _group()
+        jobs = []
+        name = "requests-2.31.0-py3-none-any.whl"
+        with mock.patch("src.apps.package_proxy.services.storage.publish_bytes",
+                        side_effect=self._fake_publish) as publish:
+            for key in ("env-a", "env-b"):
+                job, _ = preheats.create_preheat_job(
+                    requested_by="plugin:sample", plugin_id="sample", idempotency_key=key,
+                    requirements_text="requests==2.31.0\n", group_id=group.group_id,
+                    target={"architecture": "x86_64", "python_version": "3.11"},
+                )
+                with mock.patch("src.apps.package_proxy.services.preheat_download.resolve_target_files",
+                                return_value=_outcome({name: b"same-wheel"})):
+                    self.assertEqual(run_preheat_job(str(job.pk)), "succeeded")
+                job.refresh_from_db()
+                jobs.append(job)
+                self.assertEqual(preheat_files(job, "lock")["size_bytes"], 10)
+            self.assertEqual(publish.call_count, 1)
+        artifact = jobs[0].items.get().artifact
+        self.assertEqual(artifact.pk, jobs[1].items.get().artifact_id)
+        self.assertEqual(artifact.locks.count(), 2)
+        preheat_files(jobs[0], "release")
+        self.assertEqual(artifact.locks.count(), 1)
+        preheat_files(jobs[1], "release")
+        self.assertFalse(artifact.locks.exists())
+
     def test_full_success_flow(self) -> None:
         """解析→物化→本地产物发布→条目成功→succeeded。"""
         job = _job("t10-ok")

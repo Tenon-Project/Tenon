@@ -107,8 +107,27 @@ def _progress(job: PreheatJob) -> dict:
             progress["received_bytes"] = min(received, progress["total_bytes"]) if progress["total_bytes"] else received
         if sampled_at and timezone.is_aware(sampled_at) and 0 <= (timezone.now() - sampled_at).total_seconds() <= 3 and type(bps) in (int, float) and 0 <= bps < 2**40:
             progress.update(download_bps=bps, sampled_at=sampled_at.isoformat())
+            workers = raw.get("download_workers")
+            if type(workers) is int and 1 <= workers <= 32:
+                progress["download_workers"] = workers
         progress["shared"] = bool(raw.get("shared"))
     return progress
+
+
+def plugin_progress(job: PreheatJob) -> dict:
+    progress = _progress(job)
+    error = failure_code(job.failure_reason) if job.failure_reason else ""
+    items = [
+        {"canonical_name": i.canonical_name if _SAFE_PACKAGE.fullmatch(i.canonical_name) else "",
+         "filename": i.filename if _SAFE_FILENAME.fullmatch(i.filename) else "",
+         "result": i.result, "failure_code": failure_code(i.failure_reason)}
+        for i in job.items.only("canonical_name", "filename", "result", "failure_reason").order_by("filename")
+    ]
+    return {
+        "progress": {k: v for k, v in progress.items() if k not in {"source", "group"}},
+        "failure_code": error, "items": items,
+        **_failure_details(job.progress_json, job.status in {"failed", "partial"}),
+    }
 
 
 def requester_names(jobs: list[PreheatJob]) -> dict[str, str]:
@@ -142,14 +161,7 @@ def job_summary(job: PreheatJob, *, detail: bool = False, requester_name: str = 
         "can_retry": job.status in ("failed", "partial"),
     }
     if detail:
-        diagnostic = raw_progress.get("diagnostic")
-        if error and isinstance(diagnostic, dict) and diagnostic.get("kind") in ("missing_distribution", "dependency_conflict", "resolver_failed"):
-            data["failure_kind"] = diagnostic["kind"]
-            terms = diagnostic.get("terms", [])
-            if isinstance(terms, list):
-                data["failure_detail"] = "\n".join(term for term in terms[:6] if isinstance(term, str) and len(term) <= 400 and re.fullmatch(r"[A-Za-z0-9._+!\[\],=<>~* →-]+", term))
-            if type(diagnostic.get("exit_code")) is int and -255 <= diagnostic["exit_code"] <= 255:
-                data["failure_exit_code"] = diagnostic["exit_code"]
+        data.update(_failure_details(raw_progress, bool(error)))
         data["items"] = [
             {"id": str(item.pk), "canonical_name": item.canonical_name,
              "filename": item.filename, "result": item.result,
@@ -158,4 +170,20 @@ def job_summary(job: PreheatJob, *, detail: bool = False, requester_name: str = 
              "source": source_host(item.artifact.source_url) if item.artifact else ""}
             for item in job.items.select_related("artifact").order_by("canonical_name", "filename")
         ]
+    return data
+
+
+def _failure_details(progress, failed):
+    diagnostic = progress.get("diagnostic") if isinstance(progress, dict) else None
+    if not failed or not isinstance(diagnostic, dict) or diagnostic.get("kind") not in (
+        "missing_distribution", "dependency_conflict", "resolver_failed",
+    ):
+        return {}
+    data = {"failure_kind": diagnostic["kind"]}
+    terms = diagnostic.get("terms", [])
+    if isinstance(terms, list):
+        data["failure_detail"] = "\n".join(term for term in terms[:6] if isinstance(term, str)
+            and len(term) <= 400 and re.fullmatch(r"[A-Za-z0-9._+!\[\],=<>~* →-]+", term))
+    if type(diagnostic.get("exit_code")) is int and -255 <= diagnostic["exit_code"] <= 255:
+        data["failure_exit_code"] = diagnostic["exit_code"]
     return data

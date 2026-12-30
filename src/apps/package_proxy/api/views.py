@@ -662,9 +662,16 @@ class ArtifactsView(APIView):
         query = request.query_params.get("q", "").strip()
         if query:
             rows = rows.filter(original_filename__icontains=query[:400])
+        page = list(_page(rows, request))
+        holders = {}
+        for artifact_id, owner in ArtifactLock.objects.filter(
+                artifact_id__in=[a.pk for a in page], holder_kind="plugin"
+        ).values_list("artifact_id", "holder_id"):
+            holders.setdefault(artifact_id, set()).add(owner.partition(":preheat:")[0])
         return api_success(data=[
-            {"id": str(a.pk), "filename": a.original_filename, "size": a.size_bytes, "locked": a.mine}
-            for a in _page(rows, request)
+            {"id": str(a.pk), "filename": a.original_filename, "size": a.size_bytes,
+             "locked": a.mine, "locked_by_plugins": sorted(holders.get(a.pk, ()))}
+            for a in page
         ])
 
 
@@ -678,7 +685,7 @@ class UsageView(APIView):
         policy = CachePolicy.load()
         ready_count = Artifact.objects.filter(status=Artifact.STATUS_READY).count()
         fetching_count = Artifact.objects.filter(status=Artifact.STATUS_FETCHING).count()
-        locked_count = ArtifactLock.objects.count()
+        locked_count = ArtifactLock.objects.values("artifact_id").distinct().count()
         return api_success(data={
             "used_bytes": total,
             "max_cache_bytes": policy.max_cache_bytes,

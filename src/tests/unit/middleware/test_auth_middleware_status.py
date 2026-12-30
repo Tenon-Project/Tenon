@@ -33,6 +33,24 @@ class TokenStatusContractTests(SimpleTestCase):
         ):
             return AuthMiddleware(lambda req: None).process_request(request)
 
+    def test_session_database_outage_returns_503(self):
+        from django.db import OperationalError
+        from src.util.jwtUtils import generate_access_token
+
+        request = RequestFactory().get("/api/dashboard/statistics")
+        token = generate_access_token(7, "member", session_id="55a285ac-1432-4935-9480-e0fa9fb2998a")
+        request.META["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        with (
+            patch.object(AuthMiddleware, "_is_public_plugin_route", return_value=False),
+            patch("src.util.jwtUtils.cache.get", return_value=None),
+            patch("src.apps.auth.services.login_devices.validate_token_session",
+                  side_effect=OperationalError("private connection details")),
+        ):
+            response = AuthMiddleware(lambda req: None).process_request(request)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn(b"AUTH_BACKEND_UNAVAILABLE", response.content)
+        self.assertNotIn(b"private connection details", response.content)
+
     def test_missing_token_is_401(self):
         """完全不带 Authorization 头时返回 401。"""
         request = RequestFactory().get("/api/dashboard/statistics")

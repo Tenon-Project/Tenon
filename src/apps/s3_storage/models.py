@@ -48,3 +48,23 @@ class S3FallbackObject(models.Model):
         indexes = [
             models.Index(fields=["status", "created_at"], name="s3_fb_status_created"),
         ]
+
+
+class StorageQuotaScope(models.Model):
+    scope = models.CharField(max_length=64, primary_key=True)
+    swept_through = models.DateTimeField(null=True)
+
+
+class StorageUploadReservation(models.Model):
+    scope = models.ForeignKey(StorageQuotaScope, on_delete=models.PROTECT)
+    binding = models.CharField(max_length=64)
+    size = models.PositiveBigIntegerField()
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["scope", "binding"], name="s3_unique_upload_binding"),
+        ]
+        indexes = [
+            models.Index(fields=["scope", "expires_at"], name="s3_upload_expiry"),
+        ]

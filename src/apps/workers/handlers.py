@@ -289,9 +289,18 @@ def handle_plugin_node_bundle_sync(payload: dict[str, object]) -> dict[str, obje
     from src.apps.plugin.core.node_bundle import parse_node_plugin_bundle_sync_task
 
     task = parse_node_plugin_bundle_sync_task(payload)
+    from src.apps.node_manager.models import Node
+
+    targets = tuple(
+        str(node_uuid) for node_uuid, capabilities, flags in
+        Node.objects.filter(pk__in=task.node_uuids).values_list("uuid", "capabilities", "safe_flags")
+        if capabilities != ["grpc_reverse_tunnel"] or flags.get("load_plugins") is True
+    )
+    if not targets:
+        return {"published": False, "sent_nodes": 0}
     return plugin_manager.perform_node_plugin_sync(
         plugin_id=task.plugin_id,
-        node_uuids=task.node_uuids,
+        node_uuids=targets,
     )
 
 

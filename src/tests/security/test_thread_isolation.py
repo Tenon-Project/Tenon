@@ -39,8 +39,8 @@ def test_embedded_old_limit_preserves_consumers(monkeypatch):
     monkeypatch.setenv("TENON_EMBEDDED_WORKER_QUEUES", "default,plugin-scheduler,other")
     monkeypatch.setenv("TENON_EMBEDDED_WORKER_MAX_CONCURRENT", "2")
     snapshot = get_worker_runtime_snapshot()
-    assert snapshot["embedded_queues"] == ["default", "plugin-scheduler", "plugin-execution", "plugin-cleanup"]
-    assert snapshot["embedded_max_concurrent"] == 4
+    assert snapshot["embedded_queues"] == ["default", "plugin-scheduler", "plugin-execution", "plugin-cleanup", "plugin-materialization"]
+    assert snapshot["embedded_max_concurrent"] == 5
 
 
 @pytest.mark.django_db(transaction=True)
@@ -63,7 +63,7 @@ def test_blocked_execution_does_not_stop_other_queues(monkeypatch):
     def consume(queue):
         """在指定队列上注册处理器并完整走一遍入队、认领与执行。"""
         name = "sample." + uuid4().hex
-        lane = queue if queue in {"plugin-execution", "plugin-cleanup"} else ""
+        lane = queue if queue in {"plugin-execution", "plugin-cleanup", "plugin-materialization"} else ""
         task_queue.register_handler(name, run, owner="sample", lane=lane)
         try:
             task_id = task_queue.TaskQueue.enqueue(queue, name, {"block": queue == "plugin-execution"})
@@ -78,7 +78,7 @@ def test_blocked_execution_does_not_stop_other_queues(monkeypatch):
         slow = pool.submit(consume, "plugin-execution")
         try:
             assert started.wait(3)
-            for queue in ("default", "plugin-scheduler", "plugin-cleanup"):
+            for queue in ("default", "plugin-scheduler", "plugin-cleanup", "plugin-materialization"):
                 pool.submit(consume, queue).result(2)
             assert not slow.done()
         finally:
@@ -233,7 +233,7 @@ def test_cold_plugin_request_does_not_load_or_grant_public_access(monkeypatch):
     load.assert_not_called()
 
 
-@pytest.mark.parametrize("queue", ["plugin-execution", "plugin-cleanup"])
+@pytest.mark.parametrize("queue", ["plugin-execution", "plugin-cleanup", "plugin-materialization"])
 def test_worker_lane_ownership(queue):
     """插件专用 lane 的处理器只允许所属插件访问，跨插件或跨 lane 访问被拒绝。"""
     assert queue in DEFAULT_STANDALONE_QUEUES and queue in DEFAULT_EMBEDDED_QUEUES

@@ -79,12 +79,19 @@ def api_users(ctx, _request, **_kwargs):
         统一响应信封：含用户 id、用户名、真实姓名与头像；不可见时返回错误。
     """
     try:
-        response = ctx.users.list_visible(page=1, page_size=500)
+        users = []
+        page = 1
+        while True:
+            response = ctx.users.list_visible(page=page, page_size=500)
+            users.extend(response.users)
+            if not response.users or len(users) >= response.total:
+                break
+            page += 1
     except Exception:
         return _identity_error()
     return api_success(data=[
         {"id": user.user_id, "userName": user.username, "realName": user.real_name, "avatar": user.avatar}
-        for user in response.users
+        for user in users
     ])
 
 
@@ -117,16 +124,25 @@ def api_get_duty(ctx, request, **_kwargs):
     ]
     if not can_manage:
         filters.append(DataFilter("target_user_id", "eq", actor["id"]))
-    records = ctx.data.repository("Record").list(DataQuery(
-        filters=tuple(filters), ordering=(DataSort("start_time", "asc"),), page_size=100,
-    ))
+    records = []
+    page = 1
+    repository = ctx.data.repository("Record")
+    while True:
+        batch = repository.list(DataQuery(
+            filters=tuple(filters), ordering=(DataSort("start_time", "asc"), DataSort("id", "asc")),
+            page=page, page_size=100,
+        ))
+        records.extend(batch.records)
+        if not batch.records or len(records) >= batch.total:
+            break
+        page += 1
     counts: dict[tuple[object, object, object], int] = {}
-    for record in records.records:
+    for record in records:
         key = (_record_field(record, "start_time"), _record_field(record, "end_time"), _record_field(record, "target_user_id"))
         counts[key] = counts.get(key, 0) + 1
-    summaries = _summaries(ctx, tuple(_record_field(record, "target_user_id") for record in records.records))
+    summaries = _summaries(ctx, tuple(_record_field(record, "target_user_id") for record in records))
     result = []
-    for record in records.records:
+    for record in records:
         target_id = _record_field(record, "target_user_id")
         key = (_record_field(record, "start_time"), _record_field(record, "end_time"), target_id)
         if counts[key] > 15:
@@ -292,12 +308,15 @@ def _summaries(ctx, user_ids):
     if not ids:
         return {}
     try:
-        response = ctx.users.get_summaries(user_ids=ids)
+        users = [
+            user for offset in range(0, len(ids), 100)
+            for user in ctx.users.get_summaries(user_ids=ids[offset:offset + 100]).users
+        ]
     except Exception:
         return {}
     return {
         user.user_id: {"userName": user.username, "realName": user.real_name, "avatar": user.avatar}
-        for user in response.users
+        for user in users
     }
 
 

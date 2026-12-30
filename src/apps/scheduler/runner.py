@@ -11,7 +11,7 @@ from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from django.db import connection
+from django.db import close_old_connections
 
 from src.apps.scheduler.locks import SchedulerLock, JobLock
 from src.apps.scheduler.registry import SchedulerJob, SchedulerRegistry
@@ -195,15 +195,12 @@ class SchedulerRunner:
                     Log.info(f"Scheduler: job {job_id} already running, skipping")
                     return
                 try:
-                    connection.close_if_unusable_or_obsolete()
-                    if connection.connection is None:
-                        connection.ensure_connection()
-                except Exception as exc:
-                    Log.warning(f"Scheduler: DB connection check failed before job {job_id}: {exc}")
-                try:
+                    close_old_connections()
                     func()
                 except Exception as e:
                     Log.error(f"Scheduler: job {job_id} failed: {e}")
+                finally:
+                    close_old_connections()
         return wrapper
 
     def start(self, *, install_signal_handlers: bool = True) -> bool:

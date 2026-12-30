@@ -25,6 +25,7 @@ from src.plugin_sdk.data import (
 )
 from src.plugin_sdk.errors import (
     PluginConflictError,
+    PluginNotFoundError,
     PluginPermissionError,
     PluginQuotaError,
     PluginValidationError,
@@ -187,6 +188,7 @@ class FakeHostGateway:
         "theme": "1",
         "a11y": "1",
         "lifecycle": "1",
+        "gateway": "1",
     })
     current_user: dict[str, Any] = field(default_factory=lambda: {"id": 1, "username": "tester", "permissions": []})
     settings: dict[str, Any] = field(default_factory=dict)
@@ -219,6 +221,11 @@ class FakeHostGateway:
     v3_cache_expires_at: dict[tuple[str, tuple[tuple[str, JsonValue], ...]], int] = field(default_factory=dict)
     project_ids: tuple[str, ...] = ()
     v3_transaction_snapshots: list[tuple[dict[str, _DeclaredV3Model], dict[tuple[str, tuple[tuple[str, JsonValue], ...]], JsonValue], dict[tuple[str, tuple[tuple[str, JsonValue], ...]], int]]] = field(default_factory=list)
+    gateway_endpoints: dict[str, dict[str, Any]] = field(default_factory=dict)
+    gateway_routes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    gateway_grant_epochs: dict[tuple[str, str, str], int] = field(default_factory=dict)
+    gateway_mutations: dict[tuple[str, str], tuple[str, dict[str, Any]]] = field(default_factory=dict)
+    gateway_revision: int = 0
 
     def has_permission(self, permission: str) -> bool:
         """检查当前 Fake Host 或当前用户是否拥有权限。"""
@@ -305,6 +312,13 @@ class FakeHostGateway:
             "debug.event": lambda event_type, data=None: {"event_type": event_type, "data": data or {}},
             "debug.source_index_for_exception": self._source_index_for_exception,
             "lifecycle.record": lambda lifecycle, status, **kw: {"lifecycle": lifecycle, "status": status, **kw},
+            "gateway.routes.resolve_endpoint": self._gateway_resolve_endpoint,
+            "gateway.routes.register": self._gateway_register,
+            "gateway.routes.update": self._gateway_update,
+            "gateway.routes.renew": self._gateway_renew,
+            "gateway.routes.revoke": self._gateway_revoke,
+            "gateway.routes.get_status": self._gateway_get_status,
+            "gateway.routes.revoke_access": self._gateway_revoke_access,
             "log.debug": lambda message, fields=None: None,
             "log.info": lambda message, fields=None: None,
             "log.warning": lambda message, fields=None: None,
@@ -323,6 +337,218 @@ class FakeHostGateway:
         if user_id != current_user_id:
             raise PluginPermissionError("只能读取当前用户的二次验证状态")
         return self.current_user.get("has_two_factor") is True
+
+    def _require_gateway_dynamic_permission(self) -> None:
+        """校验 FakeHost 插件具备动态网关路由权限。"""
+        if not ("*" in self.permissions or "gateway.*" in self.permissions or "gateway.route.dynamic" in self.permissions):
+            raise PluginPermissionError("缺少 gateway.route.dynamic 权限")
+
+    def _gateway_next_uuid(self) -> str:
+        """生成确定性的测试 UUID。"""
+        self.uuid_counter += 1
+        return str(uuid.UUID(int=self.uuid_counter))
+
+    def _gateway_replay_or_store(
+        self,
+        operation: str,
+        key: str,
+        digest_payload: dict[str, Any],
+        compute: Any,
+    ) -> dict[str, Any]:
+        """在 FakeHost 中模拟按 (operation, idempotency_key) 去重与参数冲突检测。"""
+        import json
+
+        digest = hashlib.sha256(
+            json.dumps(digest_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        existing = self.gateway_mutations.get((operation, key))
+        if existing is not None:
+            saved_digest, saved_result = existing
+            if saved_digest != digest:
+                raise PluginConflictError("idempotency_conflict")
+            return deepcopy(saved_result)
+        result = compute()
+        self.gateway_mutations[(operation, key)] = (digest, deepcopy(result))
+        return result
+
+    def _gateway_resolve_endpoint(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """模拟宿主端点解析。"""
+        self._require_gateway_dynamic_permission()
+        key = str(payload["idempotency_key"])
+        digest_payload = {k: v for k, v in payload.items() if k != "idempotency_key"}
+
+        def _build() -> dict[str, Any]:
+            endpoint_id = self._gateway_next_uuid()
+            record = {
+                "id": endpoint_id,
+                "generation": 1,
+                "expires_at": None,
+                "status": "ready",
+            }
+            self.gateway_endpoints[endpoint_id] = dict(record, service=payload["service"], resource_id=payload["resource_id"])
+            return record
+
+        return self._gateway_replay_or_store("resolve_endpoint", key, digest_payload, _build)
+
+    def _gateway_register(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """模拟宿主动态路由注册。"""
+        self._require_gateway_dynamic_permission()
+        key = str(payload["idempotency_key"])
+        digest_payload = {k: v for k, v in payload.items() if k != "idempotency_key"}
+
+        def _build() -> dict[str, Any]:
+            endpoint = self.gateway_endpoints.get(str(payload["endpoint_ref"]))
+            if endpoint is None:
+                raise PluginNotFoundError("endpoint_not_found")
+            if endpoint.get("status") != "ready":
+                raise PluginConflictError("endpoint_not_ready")
+            for existing_route in self.gateway_routes.values():
+                if (
+                    existing_route["service"] == payload["service"]
+                    and existing_route["resource_id"] == payload["resource_id"]
+                    and existing_route["status"] in {"pending", "active"}
+                ):
+                    raise PluginConflictError("binding_exists")
+            route_id = self._gateway_next_uuid()
+            lease_id = self._gateway_next_uuid()
+            self.gateway_revision += 1
+            expires_ts = self.fixed_time + int(payload["ttl_seconds"])
+            expires_iso = datetime.fromtimestamp(expires_ts, tz=timezone.utc).isoformat()
+            result = {
+                "id": route_id,
+                "version": 1,
+                "lease_id": lease_id,
+                "expires_at": expires_iso,
+                "url": f"https://{route_id}.apps.example.test/",
+                "status": "pending",
+                "revision": self.gateway_revision,
+            }
+            self.gateway_routes[route_id] = dict(
+                result,
+                service=payload["service"],
+                resource_id=payload["resource_id"],
+                endpoint_ref=payload["endpoint_ref"],
+            )
+            return result
+
+        return self._gateway_replay_or_store("register", key, digest_payload, _build)
+
+    def _gateway_update(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """模拟宿主路由端点更新与换代。"""
+        self._require_gateway_dynamic_permission()
+        key = str(payload["idempotency_key"])
+        digest_payload = {k: v for k, v in payload.items() if k != "idempotency_key"}
+
+        def _build() -> dict[str, Any]:
+            route = self.gateway_routes.get(str(payload["route_id"]))
+            if route is None:
+                raise PluginNotFoundError("route_not_found")
+            if int(route["version"]) != int(payload["expected_version"]):
+                raise PluginConflictError("stale_version")
+            if str(payload["endpoint_ref"]) not in self.gateway_endpoints:
+                raise PluginNotFoundError("endpoint_not_found")
+            self.gateway_revision += 1
+            route["version"] = int(route["version"]) + 1
+            route["lease_id"] = self._gateway_next_uuid()
+            route["endpoint_ref"] = payload["endpoint_ref"]
+            route["status"] = "pending"
+            route["revision"] = self.gateway_revision
+            return {
+                k: route[k]
+                for k in ("id", "version", "lease_id", "expires_at", "url", "status", "revision")
+            }
+
+        return self._gateway_replay_or_store("update", key, digest_payload, _build)
+
+    def _gateway_renew(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """模拟宿主路由租约续期。"""
+        self._require_gateway_dynamic_permission()
+        key = str(payload["idempotency_key"])
+        digest_payload = {k: v for k, v in payload.items() if k != "idempotency_key"}
+
+        def _build() -> dict[str, Any]:
+            route = self.gateway_routes.get(str(payload["route_id"]))
+            if route is None:
+                raise PluginNotFoundError("route_not_found")
+            if route["status"] in {"revoked", "expired"}:
+                raise PluginConflictError("lease_expired")
+            if int(route["version"]) != int(payload["expected_version"]) or route["lease_id"] != payload["lease_id"]:
+                raise PluginConflictError("stale_version")
+            self.gateway_revision += 1
+            expires_ts = self.fixed_time + int(payload["ttl_seconds"])
+            route["expires_at"] = datetime.fromtimestamp(expires_ts, tz=timezone.utc).isoformat()
+            route["revision"] = self.gateway_revision
+            return {
+                k: route[k]
+                for k in ("id", "version", "lease_id", "expires_at", "url", "status", "revision")
+            }
+
+        return self._gateway_replay_or_store("renew", key, digest_payload, _build)
+
+    def _gateway_revoke(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """模拟宿主路由撤销。"""
+        self._require_gateway_dynamic_permission()
+        key = str(payload["idempotency_key"])
+        digest_payload = {k: v for k, v in payload.items() if k != "idempotency_key"}
+
+        def _build() -> dict[str, Any]:
+            route = self.gateway_routes.get(str(payload["route_id"]))
+            if route is None:
+                raise PluginNotFoundError("route_not_found")
+            if int(route["version"]) != int(payload["expected_version"]):
+                raise PluginConflictError("stale_version")
+            if route["status"] != "revoked":
+                self.gateway_revision += 1
+                route["status"] = "revoked"
+                route["revision"] = self.gateway_revision
+            return {
+                k: route[k]
+                for k in ("id", "version", "lease_id", "expires_at", "url", "status", "revision")
+            }
+
+        return self._gateway_replay_or_store("revoke", key, digest_payload, _build)
+
+    def _gateway_get_status(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """模拟宿主路由状态查询。"""
+        self._require_gateway_dynamic_permission()
+        route = self.gateway_routes.get(str(payload["route_id"]))
+        if route is None:
+            raise PluginNotFoundError("route_not_found")
+        status = str(route["status"])
+        return {
+            "id": route["id"],
+            "version": route["version"],
+            "lease_id": route["lease_id"],
+            "expires_at": route["expires_at"],
+            "url": route["url"],
+            "status": status,
+            "revision": route["revision"],
+            "applied_replicas": 1 if status == "active" else 0,
+            "required_replicas": 1,
+            "availability": "ready" if status == "active" else ("syncing" if status == "pending" else "unavailable"),
+            "error_code": None,
+        }
+
+    def _gateway_revoke_access(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """模拟宿主资源主体级撤权。"""
+        self._require_gateway_dynamic_permission()
+        key = str(payload["idempotency_key"])
+        digest_payload = {k: v for k, v in payload.items() if k != "idempotency_key"}
+
+        def _build() -> dict[str, Any]:
+            epoch_key = (str(payload["service"]), str(payload["resource_id"]), str(payload["subject_id"]))
+            next_epoch = self.gateway_grant_epochs.get(epoch_key, 1) + 1
+            self.gateway_grant_epochs[epoch_key] = next_epoch
+            self.gateway_revision += 1
+            return {
+                "service": payload["service"],
+                "resource_id": payload["resource_id"],
+                "subject_id": payload["subject_id"],
+                "epoch": next_epoch,
+                "revision": self.gateway_revision,
+            }
+
+        return self._gateway_replay_or_store("revoke_access", key, digest_payload, _build)
 
     def call_system(self, service: str, operation: str, request: object):
         """为 v3 固定系统客户端提供最小、类型化的测试响应。"""
@@ -418,11 +644,38 @@ class FakeHostGateway:
             if "get" not in model.operations:
                 raise PluginPermissionError("FakeHost 数据仓储或操作未声明")
             return self._v3_related(repository, model, request)
+        if operation == "query_grouped":
+            if "list" not in model.operations:
+                raise PluginPermissionError("FakeHost 数据仓储或操作未声明")
+            if type(request) is not tuple or not 1 <= len(request) <= 16 or any(
+                type(item) is not NamedQueryRequest or item.parameters or item.related_filters for item in request
+            ):
+                raise PluginValidationError("FakeHost 分组统计请求无效")
+            first = model.named_queries.get(request[0].name)
+            fields = {}
+            for item in request:
+                definition = model.named_queries.get(item.name)
+                if (definition is None or not definition.group_fields or definition.group_fields != first.group_fields
+                        or definition.filters != first.filters or definition.max_groups != first.max_groups
+                        or item.filters != request[0].filters or item.name in first.group_fields or item.name in fields):
+                    raise PluginPermissionError("FakeHost 分组统计范围无效")
+                fields[item.name] = self._v3_query_named(repository, model, item).records
+            records = tuple(RecordDTO(key=row.key, fields={
+                **{name: row.fields[name] for name in first.group_fields},
+                **{name: rows[i].fields["value"] for name, rows in fields.items()},
+            }) for i, row in enumerate(fields[first.name]))
+            return PageDTO(records, len(records), 1, first.max_groups)
         if operation == "query_named":
             if "list" not in model.operations:
                 raise PluginPermissionError("FakeHost 数据仓储或操作未声明")
             return self._v3_query_named(repository, model, request)
-        required_operation = "update" if operation == "atomic_update" else operation
+        if operation == "get_for_update":
+            if "update" not in model.operations:
+                raise PluginPermissionError("锁定读取需要更新权限")
+            if not self.v3_transaction_snapshots:
+                raise PluginValidationError("锁定读取需要活动数据事务")
+            operation = "get"
+        required_operation = {"atomic_update": "update", "delete_many": "delete"}.get(operation, operation)
         if required_operation not in model.operations:
             raise PluginPermissionError("FakeHost 数据仓储或操作未声明")
         if operation == "create":
@@ -437,6 +690,16 @@ class FakeHostGateway:
             return self._v3_update(repository, model, request)
         if operation == "delete":
             return self._v3_delete(repository, model, request)
+        if operation == "delete_many":
+            if (model.version_field or type(request) is not tuple or not 1 <= len(request) <= 500
+                    or any(type(key) is not RecordKey for key in request)):
+                raise PluginValidationError("批量删除请求无效")
+            ids = {key.id for key in request}
+            if len(ids) != len(request) or not ids.issubset({row["id"] for row in self._v3_visible_rows(model)}):
+                raise PluginNotFoundError()
+            for key in request:
+                self._v3_delete(repository, model, _RecordOperation(key=key))
+            return None
         if operation == "upsert":
             return self._v3_upsert(repository, model, request)
         if operation == "atomic_update":

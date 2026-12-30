@@ -55,6 +55,13 @@ BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
         description="关闭长期未再评估的 GPU 告警事件",
     ),
     BuiltinJobDescriptor(
+        job_id="plugin.gateway.sweep_expired",
+        owner="plugin",
+        kind="interval",
+        schedule="every 30s",
+        description="清理已过期的插件网关路由",
+    ),
+    BuiltinJobDescriptor(
         job_id="node_manager.sweep_stale_online_nodes",
         owner="node_manager",
         kind="interval",

@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -132,8 +132,10 @@ class RangeStreamTests(TransactionTestCase):
 
     def test_range_out_of_order_uses_bounded_threads_and_reconstructs(self):
         """乱序 Range 使用有界线程并重组数据。"""
+        progress = Mock()
         with origin(self.data, delay=True) as state:
-            chunks = list(streams._read_file(self.artifact))
+            chunks = list(streams._read_file(self.artifact, progress=progress))
+        progress.set_workers.assert_called_once_with(streams.RANGE_WORKERS)
         self.assertEqual(chunks[0], len(self.data))
         self.assertEqual(b"".join(chunks[1:]), self.data)
         self.assertGreaterEqual(state["peak"], 2)
@@ -153,8 +155,10 @@ class RangeStreamTests(TransactionTestCase):
 
     def test_tiny_range_supported_but_full_range_not_supported_falls_back(self):
         """小 Range 支持但整文件 Range 不支持时回退。"""
+        progress = Mock()
         with origin(self.data, mode="large_ignore") as state:
-            chunks = list(streams._read_file(self.artifact))
+            chunks = list(streams._read_file(self.artifact, progress=progress))
+        progress.reset.assert_called_once()
         self.assertEqual(b"".join(chunks[1:]), self.data)
         self.assertIn((0, 0), state["ranges"])
         self.assertGreater(len(state["ranges"]), 1)
@@ -226,6 +230,48 @@ class RangeStreamTests(TransactionTestCase):
         bucket = "range-" + uuid4().hex
         client.make_bucket(bucket)
         return client, bucket
+
+    def test_real_s3_reinstall_defers_recovery_until_first_use(self):
+        from src.apps.plugin.models import Plugin
+        from src.apps.package_proxy.models import PreheatJob
+        from src.apps.package_proxy.services import maintenance
+        from src.apps.package_proxy.services.preheat_files import preheat_files
+        from src.apps.package_proxy.tasks import handle_stream
+
+        client, bucket = self._storage()
+        plugin = Plugin.objects.create(name="sample-owner", version="1")
+        job = PreheatJob.objects.create(requested_by="plugin:sample-owner", plugin_id=plugin.name,
+            status="succeeded", idempotency_key="sample-owner-1", requirements_text="torch")
+        job.items.create(artifact=self.artifact, filename=self.artifact.original_filename, canonical_name="torch",
+                         result="succeeded")
+        with origin(self.data), patch.object(streams, "get_s3_client", return_value=client), \
+             patch.object(streams, "get_s3_bucket", return_value=bucket), patch.multiple(
+                 "src.util.s3Utils", get_s3_client=lambda: client, get_s3_presign_client=lambda: client,
+                 get_s3_bucket=lambda: bucket, _prefer_local_write=lambda key: False,
+             ):
+            streams.download(catalog.claim_download(self.artifact, holder="worker"))
+            locked = preheat_files(job, "lock")
+            self.assertEqual(maintenance.run_lru_cleanup(target_free_bytes=1).evicted, 0)
+            plugin.delete()
+            self.assertEqual(maintenance.run_lru_cleanup(target_free_bytes=1).evicted, 1)
+            with patch("src.apps.workers.task_queue.TaskQueue.enqueue") as enqueue:
+                Plugin.objects.create(name="sample-owner", version="2")
+                self.artifact.refresh_from_db()
+                self.assertEqual(self.artifact.status, "missing")
+                enqueue.assert_not_called()
+                self.assertEqual(preheat_files(job, "sign")["status"], "restoring")
+                self.assertEqual(preheat_files(job, "sign")["status"], "restoring")
+                enqueue.assert_called_once()
+                self.assertTrue(handle_stream(enqueue.call_args.args[2])["claimed"])
+            signed = preheat_files(job, "sign")
+            self.assertEqual(signed["sha256"], locked["sha256"])
+            self.assertEqual(self.artifact.locks.count(), 1)
+            with httpx.stream("GET", signed["files"][0]["presigned_url"], trust_env=False) as response:
+                response.raise_for_status()
+                digest = hashlib.sha256()
+                for chunk in response.iter_bytes():
+                    digest.update(chunk)
+                self.assertEqual(digest.hexdigest(), self.digest)
 
     def test_real_s3_cursor_speed_and_digest(self):
         """真实 S3 游标速度与摘要。"""

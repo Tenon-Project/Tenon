@@ -185,7 +185,7 @@ def update_progress(job: PreheatJob, *, stage: str, package: str = "", filename:
     if stage == "fetch_file":
         value["shared"] = shared
         value.update({key: val for key, val in (transfer or {}).items()
-                      if key in {"received_bytes", "download_bps", "sampled_at"}})
+                      if key in {"received_bytes", "download_bps", "sampled_at", "download_workers"}})
     PreheatJob.objects.filter(pk=job.pk, attempt_count=job.attempt_count,
         status__in=(PreheatJob.STATUS_RESOLVING, PreheatJob.STATUS_DOWNLOADING)).update(progress_json=value, updated_at=timezone.now())
 

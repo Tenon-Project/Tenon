@@ -360,6 +360,19 @@ class PluginService:
             self._sdk_definition = definition
         return definition
 
+    def gateway_authorizer(self, name: str | Callable | None = None):
+        """注册网关资源级访问授权处理器（委托给底层 ``Plugin`` 定义）。"""
+        return self._definition().gateway_authorizer(name)
+
+    def get_gateway_authorizer(self, name: str):
+        """按名称读取已注册的网关资源授权处理器。"""
+        return self._definition().get_gateway_authorizer(name)
+
+    @property
+    def gateway_authorizers(self):
+        """返回本服务已注册网关资源授权处理器的只读映射。"""
+        return self._definition().gateway_authorizers
+
     def _wrap_lifecycle_handler(self, phase: str, handler):
         """包装卸载/禁用阶段的生命周期回调，确保其结束时执行清理。"""
         if phase not in {"unload", "disable"}:

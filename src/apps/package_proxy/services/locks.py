@@ -42,6 +42,7 @@ def lock_artifact(artifact: Artifact, *, holder_kind: str, holder_id: str) -> Ar
     return lock
 
 
+@transaction.atomic
 def unlock_artifact(artifact: Artifact, *, holder_kind: str, holder_id: str) -> bool:
     """解锁：只能解除自己的锁（主体不符拒绝，不影响其他持有者）。
 
@@ -51,6 +52,12 @@ def unlock_artifact(artifact: Artifact, *, holder_kind: str, holder_id: str) -> 
     Raises:
         LockError: 文件存在其他主体的锁但自己未持锁——不能越权解除。
     """
+    artifact = Artifact.objects.select_for_update().get(pk=artifact.pk)
+    if holder_kind == "admin" and artifact.locks.filter(holder_kind="plugin").exists():
+        raise LockError("文件正被插件锁定，无法手动解锁")
+    if holder_kind == "plugin":
+        if artifact.plugin_lock_intents.filter(holder_id=holder_id).delete()[0]:
+            return True
     mine = ArtifactLock.objects.filter(
         artifact=artifact, holder_kind=holder_kind, holder_id=holder_id
     ).first()

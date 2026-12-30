@@ -52,6 +52,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": [
             "未认证与普通用户拒绝访问LP管理与排查端点",
             "禁用用户在HTTP鉴权与排查器全部拒绝",
+            "仅同请求同令牌复用已验证用户，换令牌或跨请求不得复用权限",
             "非超管受权重天花板与通配符展开上限双重约束",
             "禁止修改内置组与自身继承链上的空祖先组以防自提权",
             "严格序列化拒绝未知字段、非法节点表达式、非法上下文键与过去过期时间",
@@ -63,6 +64,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
             "组与用户写入口共享图锁顺序并递增修订，旧版本与显式空版本拒绝提交",
             "管理CLI撤权后旧Web草稿冲突，用户级联删除不重新建立修订外键",
             "插件清单仅移除权限也推进目录代次，回滚保留原目录",
+            "插件分组查询逐项校验声明和作用域，空闲调度凭据不得跨插件或跨任务复用",
             "未来多段继承到期继续校验权限天花板，状态组合超限时拒绝授权",
             "成员与父边按实际上下文及最短有效期校验，跨域或延长授权失败完整回滚",
             "旧权限带数据迁移保留外键且不复活停用授权，迁移链随源码交付",
@@ -333,6 +335,27 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": ["内置插件禁止卸载且提示改用禁用", "DB标志缺失时目录解析兜底拒绝", "卸载完成阶段不删除内置源码目录", "上传安装与内置插件重名在写盘写库前拒绝", "Git安装与升级与内置插件重名拒绝", "禁用与启用操作对内置插件仍然放行", "外置插件拒绝数据清理入口并引导卸载", "数据清理自动先禁用再按三开关执行", "清理不删除源码目录与插件行且结论落生命周期", "清理API强制二次确认与审计", "本地数据清理保留目录本身"],
     },
     {
+        "id": "plugin_lifecycle.hot_reload_approval",
+        "area": "plugin_lifecycle",
+        "surface": "hot reload permission changes and transient failures",
+        "required_permissions": [],
+        "must_cover": ["待审批的同一版本不重复加载", "审批变化后重新校验", "瞬时错误退避且不更新成功签名"],
+    },
+    {
+        "id": "plugin_data.locked_read",
+        "area": "plugin_data",
+        "surface": "transactional row locking and field projection",
+        "required_permissions": [],
+        "must_cover": ["事务归属", "读取和更新权限", "行作用域", "拒绝未授权字段", "保留版本及主键"],
+    },
+    {
+        "id": "plugin_data.batch_delete",
+        "area": "plugin_data",
+        "surface": "bounded atomic deletion by visible primary keys",
+        "required_permissions": [],
+        "must_cover": ["删除权限", "拒绝版本化记录", "最多500条", "跨作用域整批回滚"],
+    },
+    {
         "id": "plugin_data.related_named_queries",
         "area": "plugin_data",
         "surface": "declared relation predicates before bounded named-query aggregation",
@@ -351,7 +374,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "plugin_storage",
         "surface": "owner-scoped batch presigned upload capabilities",
         "required_permissions": ["plugin.storage.write"],
-        "must_cover": ["批量写入校验读写权限、命名空间、摘要与总字节数", "整批大小加现有用量不得超过配额", "配额只扫描一次且不使用过期缓存", "单对象限制与内容类型逐项验证", "跨插件路径及重复路径在签发前拒绝", "最多128个对象", "未知字段与宽松类型拒绝", "权限不足不访问存储", "数据事务内禁止外部IO", "存储连接按进程与配置隔离复用", "哈希流式校验大小并释放失败连接", "上传请求不附加未签名的 S3 元数据头"],
+        "must_cover": ["批量写入校验读写权限、命名空间、摘要与总字节数", "现有用量与未过期预留合计不得超额", "同一对象重签取上限，过期回收与并发整批准入", "配额只扫描一次且不使用过期缓存", "单对象限制与内容类型逐项验证", "跨插件路径及重复路径在签发前拒绝", "最多128个对象", "未知字段与宽松类型拒绝", "权限不足不访问存储", "数据事务内禁止外部IO", "存储连接按进程与配置隔离复用", "哈希流式校验大小并释放失败连接", "上传请求不附加未签名的 S3 元数据头"],
     },
     {
         "id": "plugin_storage.git_smart_http_push",
@@ -752,6 +775,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "required_permissions": ["authenticated"],
         "must_cover": [
             "Redis outage never bypasses blacklist or login-device session validation",
+            "Login-device database errors return 503 without exposing connection details",
             "protected HTTP and refresh/status/logout return a bounded 503 response instead of HTML 500",
             "WebSocket authentication closes with retryable code 1013 during backend outage",
             "backend outage remains distinct from expired, invalid and revoked token errors",
@@ -873,7 +897,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
     {
         "id": "node_transport.multi_channel_reconnect",
         "area": "node_transport",
-        "surface": "authenticated control and secondary WebSocket channel recovery",
+        "surface": "authenticated control, secondary WebSocket recovery and tunnel-only bundle exclusion",
         "required_permissions": ["node.jwt", "node.action"],
         "must_cover": ["非节点身份仍以 4001 拒绝", "control 会话未就绪时次通道使用可恢复关闭码", "次通道重连不得触发全局重认证", "control 恢复不被 telemetry 竞态取消", "access token 到期前回到节点 HMAC 认证", "重连退避包含随机抖动", "Django 容器替换后 Nginx 重新解析 upstream", "重连后在线状态和心跳继续刷新"],
     },
@@ -1216,6 +1240,9 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "surface": "源组/镜像/规则/直链/预热/锁定/清理管理 API、受控 pip 执行、网关只读索引入口",
         "required_permissions": ["package_proxy.read", "package_proxy.configure", "package_proxy.preheat", "package_proxy.lock", "package_proxy.cleanup"],
         "must_cover": [
+            "同包并发加入同一下载，插件锁阻止人工解锁，卸载释放、重装仅恢复现存文件、清空数据后不可复活",
+            "插件预热清单限同插件、用户和项目，仅可签发已锁定且摘要一致的文件，跨任务解锁隔离",
+            "清理候选按批读取锁，删除前再次检查新锁和下载代次",
             "下载与预热共享回源，分片读取验证会话、源组和文件身份，摘要不符禁止发布",
             "五权限按对象与动作分离；普通成员与无凭证请求全端点拒绝",
             "管理 API 未知字段默认拒绝；https 与无凭证 URL 校验",
@@ -1288,6 +1315,16 @@ GROUP_OPERATIONS_MATRIX = [
             "普通用户无 collectNodeInventory 时采集被拒绝",
             "同一幂等键重复提交返回相同请求号且不产生重复快照",
             "GPU 告警事件关闭不依赖是否成功通知，长期未评估事件被清理",
+        ],
+    },
+    {
+        "id": "node_output.delta_frames",
+        "area": "node_manager",
+        "surface": "Authenticated reliable output frames",
+        "required_permissions": [],
+        "must_cover": [
+            "增量帧只传新增正文与摘要，拒绝混合字段、身份不匹配及密文篡改",
+            "旧帧可重放，序号与流偏移连续，持久化失败不得确认",
         ],
     },
     {
@@ -1678,6 +1715,7 @@ SYSTEM_MAINTENANCE_MATRIX = [
         "surface": "frozen cluster targets, approved rolling batches, health gates and recovery",
         "required_permissions": ["viewClusterMaintenance", "executeClusterMaintenance", "releaseClusterMaintenance"],
         "must_cover": [
+            "健康检查按冻结批次读取在线、版本与时间状态，各节点独立执行检查",
             "节点范围和运行详情按每个节点再次授权，跨节点 IDOR 拒绝",
             "未知 action 快照和健康策略字段拒绝，幂等键冲突不可改变既有任务",
             "审批只恢复绑定的集群运行，卷删除维持升级审批等级",

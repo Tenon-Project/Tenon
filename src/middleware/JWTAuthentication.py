@@ -1,4 +1,6 @@
 from rest_framework.authentication import BaseAuthentication
+from rest_framework.request import Request
+from src.middleware.AuthMiddleware import VerifiedBearer
 from rest_framework.exceptions import APIException, AuthenticationFailed
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
 from src.util.jwtUtils import TokenBackendUnavailable, verify_token, SimpleUser, TokenExpired, TokenBlacklisted, TokenInvalid, TokenTypeMismatch
@@ -34,6 +36,15 @@ class JWTAuthentication(BaseAuthentication):
         token = auth_header.split(' ', 1)[1].strip()
         if not token:
             return None
+
+        raw_request = request._request if isinstance(request, Request) else request
+        verified = vars(raw_request).get("_verified_bearer")
+        if isinstance(verified, VerifiedBearer):
+            if not verified.matches(raw_request, token):
+                raise AuthenticationFailed('令牌无效')
+            request.principal = verified.principal
+            request.jwt_payload = verified.payload
+            return SimpleUser.from_payload(verified.payload), token
 
         try:
             payload = verify_token(token, token_type='access')

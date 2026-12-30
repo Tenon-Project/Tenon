@@ -288,6 +288,8 @@ def _read_file(artifact, *, cancelled=None, progress=None):
                         # 尚未释放任何文件字节。
                         pass
                     else:
+                        if progress:
+                            progress.set_workers(min(RANGE_WORKERS, (total + PART_SIZE - 1) // PART_SIZE))
                         ranged = _range_chunks(target, url, auth, total, etag, deadline,
                                                cancelled=cancelled, progress=progress)
                         try:

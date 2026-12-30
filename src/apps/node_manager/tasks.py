@@ -262,7 +262,8 @@ class tasks:
             _publish_plugin_event("node.online", {"uuid": node_uuid, "name": base_info.node.name})
             try:
                 from src.apps.plugin.core.manager import plugin_manager
-                plugin_manager.sync_enabled_node_plugins_for_node(node_uuid)
+                if base_info.node.capabilities != ["grpc_reverse_tunnel"] or base_info.node.safe_flags.get("load_plugins") is True:
+                    plugin_manager.sync_enabled_node_plugins_for_node(node_uuid)
                 plugin_manager.sync_disabled_plugins_for_node(node_uuid)
             except Exception as exc:
                 Log.warning(f"[NodeSweep] 同步节点插件状态失败 node={node_uuid}: {exc}")

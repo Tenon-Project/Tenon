@@ -292,6 +292,41 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(gate.manual_released_by, self.admin_user)
         self.assertEqual(run.status, ClusterMaintenanceRun.Status.WAITING_HEALTH_GATE)
 
+    def test_cluster_health_gate_batches_one_thousand_nodes(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from src.apps.node_manager.models import (
+            ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun,
+            HealthGateResult, Node, NodeInventorySnapshot, NodePackageSnapshot, Node_BaseInfo,
+        )
+        from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService
+
+        nodes = Node.objects.bulk_create([
+            Node(name=f"gate-{i}", token_hash=uuid.uuid4().hex, token_salt=uuid.uuid4().hex)
+            for i in range(1000)
+        ])
+        Node_BaseInfo.objects.bulk_create([Node_BaseInfo(node=node, online=True) for node in nodes])
+        run = ClusterMaintenanceRun.objects.create(
+            requested_by=self.admin_user, idempotency_key="gate-batch", action_type="system_maintenance",
+            action_snapshot={}, target_snapshot=[],
+            batch_policy={"health_policy": {"minimum_agent_version": "1.2.0", "require_time_synchronized": True, "max_attempts": 1}},
+            status=ClusterMaintenanceRun.Status.WAITING_HEALTH_GATE, deadline_at=timezone.now() + timedelta(hours=1),
+        )
+        batch = ClusterMaintenanceBatch.objects.create(
+            run=run, ordinal=1, target_snapshot=[], status=ClusterMaintenanceBatch.Status.WAITING_HEALTH_GATE)
+        ClusterMaintenanceNodeRun.objects.bulk_create([
+            ClusterMaintenanceNodeRun(run=run, batch=batch, node=node,
+                status=ClusterMaintenanceNodeRun.Status.WAITING_HEALTH_GATE) for node in nodes
+        ])
+        gate = HealthGateResult.objects.create(run=run, batch=batch, check_name="node_online", deadline_at=run.deadline_at)
+        with self.captureOnCommitCallbacks(execute=False), CaptureQueriesContext(connection) as queries:
+            ClusterMaintenanceService.evaluate_health_gate(str(batch.batch_id))
+        for model in (Node_BaseInfo, NodeInventorySnapshot, NodePackageSnapshot):
+            self.assertEqual(sum(model._meta.db_table in q["sql"] for q in queries), 5)
+        gate.refresh_from_db()
+        self.assertEqual(gate.status, HealthGateResult.Status.FAILED)
+        self.assertEqual(len(gate.result["failures"]), 2000)
+
     def test_cluster_health_gate_enforces_frozen_agent_and_time_policy(self):
         """验证健康门控按冻结策略校验 Agent 最低版本与时间同步状态，失败时暂停批次。"""
         from src.apps.node_manager.models import (

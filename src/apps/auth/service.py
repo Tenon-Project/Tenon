@@ -923,6 +923,19 @@ def get_permissions(
     Returns:
         有效权限码元组。
     """
+    return _permission_codes(user_id, context=context, versions=versions, snapshot=None)
+
+
+def get_permission_bundle(user_id: int) -> tuple[UserPermissionSnapshot, tuple[str, ...]]:
+    versions = _pinned_versions(user_id) if user_id and not _in_atomic_block() else None
+    snapshot = get_permission_snapshot(user_id, versions=versions)
+    return snapshot, _permission_codes(user_id, context=None, versions=versions, snapshot=snapshot)
+
+
+def _permission_codes(
+    user_id: int, *, context: Mapping[str, str] | None,
+    versions: tuple[str, str] | None, snapshot: UserPermissionSnapshot | None,
+) -> tuple[str, ...]:
     if not user_id:
         return ()
     uid = int(user_id)
@@ -942,9 +955,11 @@ def get_permissions(
                 exp = cached_codes.get("earliest_expiry_ts")
                 if exp is None or float(exp) > time.time():
                     return tuple(str(c) for c in (cached_codes.get("codes") or ()))
+        else:
             pinned = None
 
-    snapshot = get_permission_snapshot(uid, versions=versions)
+    if snapshot is None:
+        snapshot = get_permission_snapshot(uid, versions=pinned)
     try:
         catalog_codes = get_active_permission_codes(generation=pinned[0] if pinned is not None else (versions[0] if versions is not None else None))
     except Exception as exc:
@@ -1050,9 +1065,7 @@ def build_principal_from_payload(payload: TokenPayload) -> AuthPrincipal:
     if payload.is_node:
         return AuthPrincipal.from_node(node_uuid=payload.node_uuid or "")
 
-    pinned = _pinned_versions(payload.user_id)
-    snapshot = get_permission_snapshot(payload.user_id, versions=pinned)
-    perms = get_permissions(payload.user_id, versions=pinned)
+    snapshot, perms = get_permission_bundle(payload.user_id)
 
     return AuthPrincipal.from_user(
         user_id=payload.user_id,

@@ -5,7 +5,7 @@ from src.apps.screen.entity.ScreenCacheKey import ScreenCacheKey
 from src.apps.screen.utils.CacheUtil import CacheUtil
 from src.apps.user_manager.models import User
 from django.utils import timezone
-from src.apps.node_manager.utils.node_cache import get_node_usage
+from src.apps.node_manager.utils.node_cache import get_node_usage_many
 from src.util.logger import Log
 
 cache = CacheUtil()
@@ -277,9 +277,10 @@ def pack_node_data(allowed_node_uuids: set[str] | None = None):
     cpu: list = []
     disk: list = []
     alarm_trend: dict = {}
+    snapshots = get_node_usage_many(node_online_info)
     for node_uuid in node_online_info:
         node_name = node_online_info.get(node_uuid).get('name')
-        node_use: dict = get_node_usage(str(node_uuid))
+        node_use: dict = snapshots.get(str(node_uuid))
         if node_use is None:
             continue
         node_info: dict = node_online_info.get(node_uuid)

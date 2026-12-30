@@ -28,7 +28,7 @@ def read_sample(attempt):
         return {}
     if not sample or time.time() - sample["epoch"] > SAMPLE_TTL:
         return {}
-    return {key: sample[key] for key in ("received_bytes", "download_bps", "sampled_at")}
+    return {key: sample[key] for key in ("received_bytes", "download_bps", "sampled_at", "download_workers") if key in sample}
 
 
 class TransferProgress:
@@ -45,8 +45,15 @@ class TransferProgress:
         """开始新来源的观测；被丢弃的字节不计入进度。"""
         with self._lock:
             self.received = 0
+            self.download_workers = 1
             self._last_bytes = 0
             self._last_time = time.monotonic()
+            self._save(0)
+
+    def set_workers(self, workers):
+        """记录已选择的下载方式；分片线程共享同一个速率采样器。"""
+        with self._lock:
+            self.download_workers = workers
             self._save(0)
 
     def add(self, size):
@@ -69,6 +76,7 @@ class TransferProgress:
         sample = {
             "received_bytes": self.received,
             "download_bps": speed,
+            "download_workers": self.download_workers,
             "sampled_at": datetime.fromtimestamp(epoch, timezone.utc).isoformat(),
             "epoch": epoch,
         }

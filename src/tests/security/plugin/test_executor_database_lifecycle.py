@@ -54,3 +54,41 @@ def test_threaded_plugin_calls_release_database_connections_outside_plugin_conte
     assert events[0][1] != caller_thread
     assert events[0][2] is None and events[-1][2] is None
     assert events[1][2] == 'sample-plugin'
+
+
+@pytest.mark.parametrize("requests", [1, 16, 32])
+def test_nested_sandbox_calls_do_not_starve_outer_pool(requests):
+    instance = sandbox.PluginSandbox()
+    gate = threading.Barrier(min(requests, 16), timeout=4)
+
+    def invoke(depth):
+        identity = sandbox._plugin_context.get()["plugin_id"]
+        if depth == 0:
+            gate.wait()
+        if depth == 2:
+            return (identity,)
+        with sandbox.host_runtime_context():
+            result = instance.execute_safe(f"nested-{depth + 1}", invoke, depth + 1, timeout=2)
+        assert sandbox._plugin_context.get()["plugin_id"] == identity
+        return (identity, *result)
+
+    with ThreadPoolExecutor(max_workers=requests) as pool:
+        results = list(pool.map(lambda _: instance.execute_safe("outer", invoke, 0, timeout=5), range(requests)))
+    assert results == [("outer", "nested-1", "nested-2")] * requests
+
+
+def test_excessive_depth_rejected_and_context_released():
+    instance = sandbox.PluginSandbox()
+    seen = []
+
+    def invoke():
+        seen.append(sandbox._plugin_context.get()["plugin_id"])
+        with sandbox.host_runtime_context():
+            return instance.execute_safe("inner", invoke, timeout=2)
+
+    with pytest.raises(sandbox.PluginExecutionError):
+        instance.execute_safe("outer", invoke, timeout=3)
+    assert seen == ["outer", "inner", "inner", "inner"]
+    assert instance.execute_safe("next", lambda: sandbox._plugin_context.get()["plugin_id"]) == "next"
+    assert sandbox._sync_depth.get() == 0
+    assert sandbox._sync_deadline.get() is None

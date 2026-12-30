@@ -848,6 +848,11 @@ def object_sha256(bucket: str, object_key: str) -> str | None:
     return file_sha256(target)
 
 
+def iter_object_sizes(bucket: str, prefix: str) -> Iterator[tuple[str, int]]:
+    for name, path, _ in _prefix_entries(bucket, prefix, recursive=True):
+        yield name, path.stat().st_size
+
+
 def iter_prefix_files(bucket: str, prefix: str) -> Iterator[Path]:
     """产出匹配前缀的所有普通文件路径，供回迁扫描使用。
 

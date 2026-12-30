@@ -49,6 +49,22 @@ def _host():
     )
 
 
+def test_month_reads_all_pages_without_other_users():
+    module = _backend_module()
+    host = _host()
+    ctx = host.context()
+    start, _ = module._year_month_to_range("2026-07")
+    host.gateway.declared_v3_models["Record"].rows.extend(
+        dict(id=i, target_user_id=7 if i <= 105 else 8, type=0, status=1,
+             start_time=start + timedelta(minutes=i), end_time=start + timedelta(minutes=i+1))
+        for i in range(1, 121)
+    )
+    with bind_context(ctx):
+        rows = module.api_get_duty(ctx, host.request(method="GET", query={"year_and_month": "2026-07"}))["data"]
+    assert len(rows) == 105
+    assert {row["userId"] for row in rows} == {7}
+
+
 def test_duty_records_uses_v3_repository_and_fixed_user_client():
     """清单须为 API-v2/SDK-v3 声明，后端只经 v3 仓储与宿主用户服务读写。"""
     manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"))

@@ -1471,17 +1471,18 @@ def read_plugin_setting(plugin_id: str, key: str, default=None, permissions: Ite
 
     normalized_key = normalize_setting_key(plugin_id, key)
     from src.apps.plugin.models import PluginSettingDefinition
+    from django.db.models import Subquery
     definition = PluginSettingDefinition.objects.filter(
         plugin__name=plugin_id,
+        plugin__status__in=('enabled', 'disabled'),
         key=normalized_key,
         active=True,
-    ).select_related('plugin').first()
-    if not definition or not _definition_is_available(definition):
+    ).annotate(
+        setting_value=Subquery(Settings.objects.filter(key=normalized_key).values('value')[:1]),
+    ).values_list('data_type', 'setting_value').first()
+    if definition is None or definition[1] is None:
         return default
-    row = Settings.objects.filter(key=normalized_key).first()
-    if not row:
-        return default
-    return deserialize_setting_value(row.value, definition.data_type)
+    return deserialize_setting_value(definition[1], definition[0])
 
 
 def set_plugin_setting(plugin_id: str, key: str, value: Any, permissions: Iterable[str] = None) -> bool:

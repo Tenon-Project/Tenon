@@ -68,6 +68,11 @@ from src.apps.plugin.permissions import (
     is_known_plugin_permission,
 )
 from src.apps.plugin.core.management_commands import normalize_management_command_definitions
+from src.apps.plugin.core.gateway_manifest import (
+    parse_services as parse_gateway_services,
+    serialize_services as serialize_gateway_services,
+    validate_gateway_service_bindings,
+)
 
 
 try:
@@ -167,6 +172,7 @@ RESERVED_PLUGIN_IDS = frozenset({
     'permissions',
     'permission-risks',
     'devtools',
+    'gateway',
 })
 PLUGIN_CALLABLE_NAME_PATTERN = re.compile(r'^[A-Za-z0-9_.-]+$')
 TELEMETRY_SUPER_TABLES = {
@@ -940,6 +946,10 @@ class PluginLoader:
                     raise ValueError(f"cluster_actions: action_id 必须以 {plugin_id}. 开头")
 
         self._validate_websocket_routes(manifest, permissions, plugin_id)
+        if 'gateway_services' in manifest:
+            gateway_specs = parse_gateway_services(manifest.get('gateway_services'))
+            validate_gateway_service_bindings(gateway_specs, permissions=permissions)
+            manifest['gateway_services'] = serialize_gateway_services(gateway_specs)
 
     def _validate_permission_presets(self, manifest: dict[str, object], permissions: list[str], plugin_id: str) -> None:
         """校验插件声明的角色权限预设。"""
@@ -1237,6 +1247,18 @@ class PluginLoader:
         from src.apps.plugin.core.worker_port import ensure_plugin_worker_port
         ensure_plugin_worker_port(plugin_instance, context)
         plugin_instance.set_context(context)
+
+        gateway_specs_loaded = parse_gateway_services(manifest.get('gateway_services'))
+        if gateway_specs_loaded:
+            if isinstance(plugin_instance, (SdkPluginAdapter, PluginServiceAdapter)):
+                registered_authorizers = plugin_instance.registered_gateway_authorizer_names()
+            else:
+                registered_authorizers = ()
+            validate_gateway_service_bindings(
+                gateway_specs_loaded,
+                permissions=permissions,
+                registered_authorizers=registered_authorizers,
+            )
 
         from src.apps.plugin.core.database import register_api_v2_models
 

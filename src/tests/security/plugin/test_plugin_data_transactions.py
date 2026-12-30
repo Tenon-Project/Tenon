@@ -32,6 +32,68 @@ from src.plugin_sdk.data import DataClient, DataQuery
 from src.plugin_sdk.errors import PluginConflictError, PluginQuotaError, PluginUnavailableError
 
 
+@pytest.mark.django_db
+def test_batch_delete_preserves_scope_versions_and_atomicity(monkeypatch):
+    from django.contrib.contenttypes.models import ContentType
+    from src.apps.plugin.core.data_repository import PluginDataRepository
+    from src.plugin_sdk.data import RecordKey
+    from src.plugin_sdk.errors import PluginNotFoundError, PluginPermissionError, PluginValidationError
+
+    repo = PluginDataRepository(plugin_id="sample", identity=_identity(), grants=())
+    grant = SimpleNamespace(name="Sample", operations=(), concurrency=SimpleNamespace(version_field=""),
+                            scope=SimpleNamespace(kind="user", user_field="pk"))
+    monkeypatch.setattr(repo, "_model", lambda grant: ContentType)
+    keys = (RecordKey(1), RecordKey(2))
+    with pytest.raises(PluginPermissionError):
+        repo._delete_many(grant, keys)
+    grant.operations = ("delete",)
+    grant.concurrency.version_field = "version"
+    with pytest.raises(PluginValidationError):
+        repo._delete_many(grant, keys)
+    grant.concurrency.version_field = ""
+    for invalid in ((), keys * 251, ("1",)):
+        with pytest.raises(PluginValidationError):
+            repo._delete_many(grant, invalid)
+    for pk in (1, 2):
+        ContentType.objects.get_or_create(pk=pk, defaults={"app_label": "sample", "model": str(pk)})
+    with pytest.raises(PluginNotFoundError):
+        repo._delete_many(grant, keys)
+    assert ContentType.objects.filter(pk__in=(1, 2)).count() == 2
+
+
+@pytest.mark.django_db(transaction=True)
+def test_locked_read_requires_owned_transaction_and_visible_projection(monkeypatch, django_assert_num_queries):
+    from django.contrib.contenttypes.models import ContentType
+    from src.apps.plugin.core.data_repository import PluginDataRepository
+    from src.plugin_sdk.data import RecordKey, _RecordOperation
+    from src.plugin_sdk.errors import PluginPermissionError, PluginValidationError
+
+    identity = _identity()
+    repo = PluginDataRepository(plugin_id="sample", identity=identity, grants=())
+    grant = SimpleNamespace(name="Sample", operations=("get",), readable_fields=frozenset({"model"}),
+                            concurrency=SimpleNamespace(version_field=""),
+                            scope=SimpleNamespace(kind="user", user_field="pk"))
+    monkeypatch.setattr(repo, "_model", lambda grant: ContentType)
+    ContentType.objects.get_or_create(pk=1, defaults={"app_label": "sample", "model": "one"})
+    request = _RecordOperation(RecordKey(1), select=("model",))
+    with pytest.raises(PluginPermissionError):
+        repo._get_for_update(grant, request)
+    grant.operations = ("get", "update")
+    with pytest.raises(PluginValidationError):
+        repo._get_for_update(grant, request)
+    begin_plugin_data_transaction("sample", identity)
+    try:
+        with django_assert_num_queries(1) as queries:
+            record = repo._get_for_update(grant, request)
+        assert "app_label" not in queries[0]["sql"]
+        assert record.key == request.key and set(record.fields) == {"model"}
+        assert repo._get_for_update(grant, _RecordOperation(RecordKey(2))) is None
+        with pytest.raises(PluginPermissionError):
+            repo._get_for_update(grant, _RecordOperation(RecordKey(1), select=("app_label",)))
+    finally:
+        finish_plugin_data_transaction("sample", identity, rollback=True)
+
+
 def _identity():
     """构造 sample 插件的调用身份。"""
     return PluginInvocationIdentity(

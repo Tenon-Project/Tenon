@@ -1,10 +1,24 @@
 import re
+from dataclasses import dataclass
+from hashlib import sha256
+from src.apps.core.contracts.auth import AuthPrincipal
 from django.utils.deprecation import MiddlewareMixin
 from src.util.response_serializers import api_fail, i18n_text
 from src.util.messages import MSG_ACCOUNT_DISABLED, MSG_ILLEGAL_ACCESS, MSG_NOT_LOGGED_IN, MSG_TOKEN_EXPIRED, MSG_TOKEN_INVALID, MSG_TOKEN_MISSING, MSG_TOKEN_REVOKED
 from src.util.jwtUtils import TokenBackendUnavailable, TokenPayload, verify_token, SimpleUser, TokenExpired, TokenBlacklisted, TokenInvalid, TokenTypeMismatch
 from src.util.ticketUtils import consume_download_ticket, verify_guarded_stream_download_ticket
 from src.util.download_ticket_paths import is_download_ticket_path_allowed, is_registered_download_stream_path
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class VerifiedBearer:
+    request_id: int
+    digest: bytes
+    payload: TokenPayload
+    principal: AuthPrincipal
+
+    def matches(self, request, token):
+        return self.request_id == id(request) and self.digest == sha256(token.encode()).digest()
 
 
 class AuthMiddleware(MiddlewareMixin):
@@ -16,6 +30,10 @@ class AuthMiddleware(MiddlewareMixin):
         "/api/auth/node/renew-cert",
         "/api/auth/node/method-policies",
         "/internal/sftp/auth/",
+        "/api/plugins/gateway/internal/snapshot",
+        "/api/plugins/gateway/internal/changes",
+        "/api/plugins/gateway/internal/ack",
+        "/api/plugins/gateway/internal/endpoints/report",
     }
     NODE_ALLOWED_PATHS = {
         "/api/files/node/download",
@@ -106,6 +124,7 @@ class AuthMiddleware(MiddlewareMixin):
         """
         # 请求身份字段是 HTTP/插件边界的固定契约，未认证请求明确为 None。
         request.jwt_payload = None
+        request._verified_bearer = None
         if self._authenticate_download_ticket(request):
             return
         # 这些路径不接受 JWT，由目标视图使用控制面 HMAC 严格认证。
@@ -203,9 +222,12 @@ class AuthMiddleware(MiddlewareMixin):
                 code="ACCOUNT_DISABLED",
                 http_status=403,
             )
+        request._verified_bearer = VerifiedBearer(
+            id(request), sha256(token.encode()).digest(), payload, request.principal,
+        )
 
     @staticmethod
-    def _attach_user_payload(request, payload):
+    def _attach_user_payload(request, payload, *, principal=None):
         """向请求对象挂载已验证的令牌身份、用户包装器、主体与请求上下文。
 
         Args:
@@ -220,7 +242,7 @@ class AuthMiddleware(MiddlewareMixin):
         request.is_node = payload.is_node
         request.node_uuid = payload.node_uuid
         request.user = SimpleUser.from_payload(payload)
-        request.principal = build_principal_from_payload(payload)
+        request.principal = principal if principal is not None else build_principal_from_payload(payload)
         request.context = RequestContext(
             request_id=request.request_id,
             principal=request.principal,
@@ -287,9 +309,8 @@ class AuthMiddleware(MiddlewareMixin):
             iat=0,
             exp=0,
         )
-        self._attach_user_payload(request, payload)
         from src.apps.auth.service import build_principal_from_ticket
-        request.principal = build_principal_from_ticket(user_id, str(ticket_payload.get("username") or ""))
+        self._attach_user_payload(request, payload, principal=build_principal_from_ticket(user_id, payload.username))
         return True
 
     @staticmethod

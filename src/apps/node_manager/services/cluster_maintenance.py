@@ -742,26 +742,36 @@ class ClusterMaintenanceService:
             return
         if gate.checked_at and gate.checked_at + timedelta(seconds=health_policy["retry_interval_seconds"]) > now:
             return
-        for node_run in batch.node_runs.select_related("maintenance_window").all():
-            if not Node_BaseInfo.objects.filter(node_id=node_run.node_id, online=True).exists():
-                failures.append(f"{node_run.node_id}: 节点离线")
-                continue
-            if health_policy["minimum_agent_version"]:
-                current = NodePackageSnapshot.objects.filter(node_id=node_run.node_id, is_current=True).values_list("agent_version", flat=True).first() or ""
-                comparison = _compare_versions(current, str(health_policy["minimum_agent_version"]))
-                if comparison is None or comparison < 0:
-                    failures.append(f"{node_run.node_id}: Agent 版本未达到健康闸门要求")
-            if health_policy["require_time_synchronized"]:
-                inventory = NodeInventorySnapshot.objects.filter(node_id=node_run.node_id, is_current=True).values_list("inventory", flat=True).first() or {}
-                time_state = inventory.get("time_synchronization_state", "") if isinstance(inventory, dict) else ""
-                if str(time_state).lower() not in {"synchronized", "synced", "healthy"}:
-                    failures.append(f"{node_run.node_id}: 时间同步状态未通过健康闸门")
-            if node_run.maintenance_window_id:
-                outcomes = MaintenanceHookService.execute(
-                    window_id=str(node_run.maintenance_window_id), hook_name="node.maintenance.health.check",
-                )
-                if any(not outcome.ok for outcome in outcomes):
-                    failures.append(f"{node_run.node_id}: 健康 Hook 未通过")
+        runs = list(batch.node_runs.only("node_id", "maintenance_window_id").order_by("node_id"))
+        for offset in range(0, len(runs), 200):
+            group = runs[offset:offset + 200]
+            ids = [run.node_id for run in group]
+            online = set(Node_BaseInfo.objects.filter(node_id__in=ids, online=True).values_list("node_id", flat=True))
+            versions = dict(NodePackageSnapshot.objects.filter(
+                node_id__in=online, is_current=True
+            ).values_list("node_id", "agent_version")) if health_policy["minimum_agent_version"] else {}
+            time_states = dict(NodeInventorySnapshot.objects.filter(
+                node_id__in=online, is_current=True
+            ).values_list("node_id", "inventory__time_synchronization_state")) if health_policy["require_time_synchronized"] else {}
+            for node_run in group:
+                if node_run.node_id not in online:
+                    failures.append(f"{node_run.node_id}: 节点离线")
+                    continue
+                if health_policy["minimum_agent_version"]:
+                    current = versions.get(node_run.node_id) or ""
+                    comparison = _compare_versions(current, str(health_policy["minimum_agent_version"]))
+                    if comparison is None or comparison < 0:
+                        failures.append(f"{node_run.node_id}: Agent 版本未达到健康闸门要求")
+                if health_policy["require_time_synchronized"]:
+                    time_state = time_states.get(node_run.node_id)
+                    if str(time_state).lower() not in {"synchronized", "synced", "healthy"}:
+                        failures.append(f"{node_run.node_id}: 时间同步状态未通过健康闸门")
+                if node_run.maintenance_window_id:
+                    outcomes = MaintenanceHookService.execute(
+                        window_id=str(node_run.maintenance_window_id), hook_name="node.maintenance.health.check",
+                    )
+                    if any(not outcome.ok for outcome in outcomes):
+                        failures.append(f"{node_run.node_id}: 健康 Hook 未通过")
         with transaction.atomic():
             locked = ClusterMaintenanceBatch.objects.select_for_update().select_related("run").get(batch_id=batch_id)
             locked_gate = HealthGateResult.objects.select_for_update().get(result_id=gate.result_id)

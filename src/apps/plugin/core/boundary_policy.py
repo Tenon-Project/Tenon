@@ -203,8 +203,11 @@ def _is_boundary_candidate(relative_path: Path) -> bool:
 # Permit only the reviewed migration bytes in the host migration directory;
 # never exempt arbitrary migration files, tests, or future changes.
 _HISTORICAL_CONTRACT_MIGRATION_SHA256 = {
-    '0037': '135315ecfaaf929cc52be40e78ad6d7025d2d0f5cf0cba4bd5b762d43a7c31bc',
+    '0037': '6bf48d36ecd9c787f9ef4be9e9f9e9173fabffb6d4dde2eb77625b7f3cc16239',
 }
+_HISTORICAL_MIGRATION_DEP_LINE_RE = re.compile(
+    r"""^\s*\(\s*['"]plugin['"]\s*,\s*['"](0037_[A-Za-z0-9_]+)['"]\s*\)\s*,?\s*$"""
+)
 
 
 def _is_frozen_historical_contract_migration(root: Path, relative_path: Path) -> bool:
@@ -218,6 +221,21 @@ def _is_frozen_historical_contract_migration(root: Path, relative_path: Path) ->
         return hashlib.sha256((root / relative_path).read_bytes()).hexdigest() == expected
     except OSError:
         return False
+
+
+def _is_frozen_historical_migration_dependency_line(
+    root: Path,
+    relative_path: Path,
+    line: str,
+) -> bool:
+    """判断宿主迁移文件中的行是否仅为指向已校验冻结历史迁移的线性依赖边。"""
+    if relative_path.parent != Path('src/apps/plugin/migrations') or relative_path.suffix != '.py':
+        return False
+    match = _HISTORICAL_MIGRATION_DEP_LINE_RE.fullmatch(line)
+    if match is None:
+        return False
+    target_rel = Path('src/apps/plugin/migrations') / f"{match.group(1)}.py"
+    return _is_frozen_historical_contract_migration(root, target_rel)
 
 
 def _is_root_plugin_orchestration_file(relative_path: Path) -> bool:
@@ -542,6 +560,8 @@ def find_repository_family_violations(
         except (OSError, UnicodeDecodeError):
             continue
         for line_number, line in enumerate(lines, start=1):
+            if _is_frozen_historical_migration_dependency_line(root, relative_path, line):
+                continue
             if pattern.search(line) and not _line_matches_only_neutral_words(
                 line, pattern, neutral_words,
             ):

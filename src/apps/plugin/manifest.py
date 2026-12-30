@@ -10,6 +10,7 @@ from src.apps.core.contracts.modules import (
     ModuleManifest,
     PermissionRequirement,
     RouteSpec,
+    SchedulerJobSpec,
 )
 from src.apps.plugin.approval_execution_service import APPROVAL_EXECUTION_PLUGIN_SERVICE
 from src.apps.plugin.guard_delegation import (
@@ -17,6 +18,10 @@ from src.apps.plugin.guard_delegation import (
 )
 from src.apps.plugin.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 from src.apps.plugin.presets import PERMISSION_PRESETS
+from src.apps.plugin.services.gateway.policies import (
+    build_gateway_policy_write_guard_kind,
+    build_gateway_route_revoke_guard_kind,
+)
 
 MODULE_MANIFEST = ModuleManifest(
     module_id="plugin",
@@ -29,6 +34,12 @@ MODULE_MANIFEST = ModuleManifest(
     routes=(
         RouteSpec("plugins", "api/plugins/", permission=PermissionRequirement.any("plugin.manage")),
         RouteSpec("plugin_devtools", "api/plugins/devtools/", permission=PermissionRequirement.any("plugin.develop", "plugin.manage")),
+        RouteSpec("plugin_gateway_policies", "api/plugins/gateway/policies", permission=PermissionRequirement.any("plugin.gateway.view", "plugin.gateway.manage")),
+        RouteSpec("plugin_gateway_routes", "api/plugins/gateway/routes", permission=PermissionRequirement.any("plugin.gateway.view", "plugin.gateway.revoke")),
+        RouteSpec("plugin_gateway_internal_snapshot", "api/plugins/gateway/internal/snapshot", methods=("GET",), permission=PermissionRequirement.internal("Go 网关内部身份同步")),
+        RouteSpec("plugin_gateway_internal_changes", "api/plugins/gateway/internal/changes", methods=("GET",), permission=PermissionRequirement.internal("Go 网关内部身份同步")),
+        RouteSpec("plugin_gateway_internal_ack", "api/plugins/gateway/internal/ack", methods=("POST",), permission=PermissionRequirement.internal("Go 网关内部身份同步")),
+        RouteSpec("plugin_gateway_internal_endpoints_report", "api/plugins/gateway/internal/endpoints/report", methods=("POST",), permission=PermissionRequirement.internal("可信运行时端点上报")),
     ),
     audit_modules=(
         AuditModuleSpec(
@@ -168,9 +179,94 @@ MODULE_MANIFEST = ModuleManifest(
             label_key="audit.action.pluginGitPushCredentialIssue",
             severity="info",
         ),
+        AuditActionSpec(
+            id="plugin.gateway.policy_create",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayPolicyCreate",
+            severity="critical",
+        ),
+        AuditActionSpec(
+            id="plugin.gateway.policy_update",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayPolicyUpdate",
+            severity="critical",
+        ),
+        AuditActionSpec(
+            id="plugin.gateway.admin_route_revoke",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayAdminRouteRevoke",
+            severity="warn",
+        ),
+        AuditActionSpec(
+            id="plugin.gateway.endpoint_resolve",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayEndpointResolve",
+            severity="info",
+            requires_actor=False,
+        ),
+        AuditActionSpec(
+            id="plugin.gateway.route_register",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayRouteRegister",
+            severity="info",
+            requires_actor=False,
+        ),
+        AuditActionSpec(
+            id="plugin.gateway.route_update",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayRouteUpdate",
+            severity="info",
+            requires_actor=False,
+        ),
+        AuditActionSpec(
+            id="plugin.gateway.route_revoke",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayRouteRevoke",
+            severity="info",
+            requires_actor=False,
+        ),
+        AuditActionSpec(
+            id="plugin.gateway.access_revoke",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayAccessRevoke",
+            severity="warn",
+            requires_actor=False,
+        ),
+        AuditActionSpec(
+            id="plugin.gateway.ticket_issue",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayTicketIssue",
+            severity="info",
+        ),
+        AuditActionSpec(
+            id="plugin.gateway.ticket_deny",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGatewayTicketDeny",
+            severity="warn",
+        ),
+    ),
+    scheduler_jobs=(
+        SchedulerJobSpec(
+            "plugin.gateway.sweep_expired",
+            PermissionRequirement.internal("run_scheduler"),
+            interval_seconds=30,
+            worker_queue="plugin-cleanup",
+        ),
     ),
     guard_kinds=(
         build_plugin_delegated_execute_kind(),
+        build_gateway_policy_write_guard_kind(),
+        build_gateway_route_revoke_guard_kind(),
     ),
     plugin_services=(APPROVAL_EXECUTION_PLUGIN_SERVICE,),
 )

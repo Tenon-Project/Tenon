@@ -252,21 +252,37 @@ def verify_pinned_source_archive_entries(root: Path, candidate: dict[str, str], 
         )
 
 
-def verify_workspace_extension_archive_entries(file_names: set[str]) -> None:
-    """拒绝缺少工作区内置扩展运行文件的发布包。
+def verify_workspace_extension_archive_entries(
+    file_names: set[str],
+    *,
+    root: Path | None = None,
+) -> None:
+    """拒绝缺少内置插件受控 extension/dist 编译运行产物的发布包。
 
-    编译输出虽位于 dist/，但属于已跟踪的IDE构建输入，不能由通用清理规则忽略。
+    编译输出虽位于 dist/，但属于已跟踪的扩展构建输入，不能由通用清理规则忽略。
+    本检查按插件目录结构通用发现已跟踪的 extension/dist/*.js，不硬编码具体插件名。
     """
-    prefix = "src/plugins/training/training-workspace/"
-    if prefix + "plugin.yaml" not in file_names:
-        return
-    required = {
-        prefix + "extension/dist/" + name
-        for name in ("extension.js", "trainingConsole.js", "trainingSse.js", "trainingSubmissionAttempt.js")
-    }
-    missing = required - file_names
+    repo_root = (root or Path(__file__).resolve().parents[1]).resolve()
+    plugin_prefixes = sorted(
+        entry[: -len("plugin.yaml")]
+        for entry in file_names
+        if entry.startswith("src/plugins/") and entry.endswith("/plugin.yaml")
+    )
+    missing: set[str] = set()
+    for prefix in plugin_prefixes:
+        ext_dist_dir = repo_root / prefix / "extension" / "dist"
+        if not ext_dist_dir.is_dir():
+            continue
+        for asset in sorted(ext_dist_dir.glob("*.js")):
+            if asset.is_file():
+                expected_entry = f"{prefix}extension/dist/{asset.name}"
+                if expected_entry not in file_names:
+                    missing.add(expected_entry)
     if missing:
-        raise ValueError("Workspace extension runtime assets missing from release archive: " + ", ".join(sorted(missing)))
+        raise ValueError(
+            "Workspace extension runtime assets missing from release archive: "
+            + ", ".join(sorted(missing))
+        )
 
 
 def archive_source(root: Path, evidence: Path, output: Path) -> None:

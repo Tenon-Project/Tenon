@@ -199,7 +199,8 @@ class EventBus:
             if inspect.iscoroutinefunction(handler):
                 result = handler(event)
             else:
-                result = await asyncio.to_thread(handler, event)
+                from channels.db import database_sync_to_async
+                result = await database_sync_to_async(handler, thread_sensitive=False)(event)
             if inspect.isawaitable(result):
                 return await result
             return result

@@ -43,6 +43,7 @@ DEFAULT_EMBEDDED_QUEUES = (
     "package_index",
     "plugin-execution",
     "plugin-cleanup",
+    "plugin-materialization",
 )
 DEFAULT_STANDALONE_QUEUES = (
     "default",
@@ -70,6 +71,7 @@ DEFAULT_STANDALONE_QUEUES = (
     "package_index",
     "plugin-execution",
     "plugin-cleanup",
+    "plugin-materialization",
 )
 _embedded_scheduler_lock = threading.Lock()
 _embedded_scheduler: SchedulerRunner | None = None
@@ -124,7 +126,7 @@ def _embedded_consumers() -> tuple[tuple[str, ...], int]:
     limit = max(1, int(os.getenv("TENON_EMBEDDED_WORKER_MAX_CONCURRENT") or default))
     selected = queues[:limit]
     if "plugin-scheduler" in selected:
-        selected += tuple(q for q in ("plugin-execution", "plugin-cleanup") if q not in selected)
+        selected += tuple(q for q in ("plugin-execution", "plugin-cleanup", "plugin-materialization") if q not in selected)
     return selected, max(limit, len(selected))
 
 

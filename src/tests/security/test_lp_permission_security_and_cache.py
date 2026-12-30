@@ -424,6 +424,15 @@ class LPPermissionCachePerformanceTests(TransactionTestCase):
         self.user_b = _make_user("lp_perf_b", group_key="operator")
         invalidate_all()
 
+    def test_permission_codes_are_populated_on_miss(self):
+        uid = self.user_a.id
+        with mock.patch.object(auth_service, "resolve_effective_codes", wraps=auth_service.resolve_effective_codes) as resolve:
+            snapshot, codes = auth_service.get_permission_bundle(uid)
+            self.assertEqual(snapshot.user_id, uid)
+            self.assertIn("node.view", codes)
+            self.assertEqual(get_permissions(uid), codes)
+            self.assertEqual(resolve.call_count, 1)
+
     def test_hot_path_zero_db_queries_after_warmup(self):
         """预热后连续鉴权与目录读取零重表 SQL（仅版本轻探针）。"""
         payload = TokenPayload(
@@ -1177,7 +1186,7 @@ class LPLegacyMigrationStateTests(TransactionTestCase):
             cursor.execute(f"DROP TABLE IF EXISTS {self.LEGACY_ROLE_TABLE}")
             cursor.execute(
                 f"""CREATE TABLE {self.LEGACY_ROLE_TABLE} (
-                    id integer PRIMARY KEY AUTOINCREMENT,
+                    id integer PRIMARY KEY,
                     key varchar(64),
                     name varchar(120),
                     name_key varchar(120),
@@ -1189,7 +1198,7 @@ class LPLegacyMigrationStateTests(TransactionTestCase):
             cursor.execute(
                 f"""INSERT INTO {self.LEGACY_ROLE_TABLE}
                     (id, key, name, name_key, creator_id, disable, builtin)
-                    VALUES (1, 'legacy_replay', 'Legacy Replay', 'legacy_replay', NULL, 0, 0)"""
+                    VALUES (1, 'legacy_replay', 'Legacy Replay', 'legacy_replay', NULL, FALSE, FALSE)"""
             )
 
     def _drop_legacy_role_table(self):

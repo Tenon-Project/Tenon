@@ -19,6 +19,7 @@ from src.apps.package_proxy.models import (
 )
 from src.apps.package_proxy.services import catalog, preheats
 from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
+from src.plugin_sdk.context import _PackagesApi
 
 
 def _group() -> SourceGroup:
@@ -197,6 +198,47 @@ class SdkPackagesContractTests(TestCase):
         self.assertFalse(foreign["found"])
         self.assertTrue(own["found"])
         self.assertTrue(own["accepted"])
+
+    @mock.patch("src.apps.plugin.base.BasePlugin._require_permission")
+    def test_preheat_files_ownership_locks_and_redaction(self, permission):
+        owner = self._make_adapter("demo-worker")
+        other = self._make_adapter("other-worker")
+        packages = _PackagesApi(owner)
+        group = _group()
+        artifact = catalog.ensure_artifact(catalog.ensure_snapshot(group, "demo"),
+            kind=Artifact.KIND_WHEEL, original_filename="demo-1-py3-none-any.whl")
+        artifact.status = Artifact.STATUS_READY
+        artifact.object_key = "pip-cache/sdk-g1/demo/demo-1-py3-none-any.whl"
+        artifact.size_bytes = 15
+        artifact.sha256 = "a" * 64
+        artifact.save()
+        for key in ("first", "second"):
+            jid = owner._packages_preheat(requirements_text="demo==1", idempotency_key=key)["job_id"]
+            job = PreheatJob.objects.get(pk=jid)
+            job.status = "succeeded"
+            job.progress_json = {"stage": "publish_file", "source": "internal", "filename": "https://x/?secret=1"}
+            job.save()
+            job.items.create(canonical_name="demo", filename=artifact.original_filename,
+                             result="skipped", artifact=artifact)
+            progress = owner._packages_preheat_status(jid)["progress"]
+            self.assertEqual(progress["filename"], "")
+            self.assertNotIn("source", progress)
+            for action in ("lock", "sign", "release"):
+                with self.assertRaises(ValueError):
+                    _PackagesApi(other).preheat_files(jid, operation=action)
+            with self.assertRaises(ValueError):
+                packages.preheat_files(jid, operation="sign")
+            locked = packages.preheat_files(jid, operation="lock")
+            self.assertEqual(locked, packages.preheat_files(jid, operation="lock"))
+            with mock.patch("src.util.s3Utils.get_presigned_url", return_value="https://objects.test/demo"):
+                signed = packages.preheat_files(jid, operation="sign")
+            self.assertEqual(locked["sha256"], signed["sha256"])
+            self.assertNotIn("presigned_url", locked["files"][0])
+            self.assertEqual(signed["files"][0]["presigned_url"], "https://objects.test/demo")
+        self.assertEqual(artifact.locks.count(), 2)
+        packages.preheat_files(jid, operation="release")
+        packages.preheat_files(jid, operation="release")
+        self.assertEqual(artifact.locks.count(), 1)
 
     def test_lock_holder_is_plugin_identity(self) -> None:
         """锁 holder 由宿主推导为 plugin:<id>（载荷不可伪造他人身份）。"""

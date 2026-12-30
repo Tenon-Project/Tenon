@@ -6,7 +6,7 @@ from typing import Callable
 from django.apps import apps
 from django.core.cache import cache
 from django.db import transaction
-from src.apps.node_manager.utils.node_cache import get_node_usage
+from src.apps.node_manager.utils.node_cache import get_node_usage_many
 from django.db.models import Count, Q
 from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.node_manager.models import Node, Node_BaseInfo, Node_Event
@@ -572,12 +572,13 @@ def get_node_list(req):
         )
         latest_agent_ver = latest_available_agent_version()
 
+        snapshots = get_node_usage_many(node.uuid for node in pageQuery)
         for node in pageQuery:
             try:
                 node_base_info = node.node_baseinfo
             except Node_BaseInfo.DoesNotExist:
                 node_base_info = None
-            node_usage = get_node_usage(str(node.uuid)) or {}
+            node_usage = snapshots.get(str(node.uuid)) or {}
             online = node_base_info.online if node_base_info else False
             agent_version = str((node_base_info.node_version if node_base_info else "") or "").strip()
             try:

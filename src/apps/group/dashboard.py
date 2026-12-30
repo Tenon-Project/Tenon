@@ -252,7 +252,7 @@ def cluster_health_overview_provider(request, config, source):
         包含整体健康摘要与各集群明细列表的字典。
     """
     from src.apps.group.manager.services.group_resolver import GroupResolver
-    from src.apps.node_manager.utils.node_cache import get_node_usage
+    from src.apps.node_manager.utils.node_cache import get_node_usage_many
 
     user = _request_user(request)
     groups = _visible_groups(user)
@@ -290,6 +290,7 @@ def cluster_health_overview_provider(request, config, source):
         mem_values = []
         disk_values = []
 
+        snapshots = get_node_usage_many(node.uuid for node in nodes)
         for node in nodes:
             base = node.node_baseinfo
             is_online = base.online if base else False
@@ -297,7 +298,7 @@ def cluster_health_overview_provider(request, config, source):
                 online_count += 1
 
             # 从 Redis 缓存获取最新使用数据
-            usage = get_node_usage(str(node.uuid)) or {}
+            usage = snapshots.get(str(node.uuid)) or {}
             cpu = usage.get('cpu_usage', 0) or 0
             mem_used = usage.get('memory_used', 0) or 0
             mem_total = base.memory_total or 0

@@ -67,6 +67,30 @@ class NodeGatewayPresenceRecoveryTests(BaseTestCase):
                 consumer.stream_key, consumer.group_name, b"1700000000000-0"
             )
 
+    def test_tunnel_only_node_skips_bundle_but_keeps_disable_events(self):
+        from src.apps.workers.handlers import handle_plugin_node_bundle_sync
+
+        node = self.create_node("tunnel-only")
+        Node_BaseInfo.objects.create(node=node, online=False)
+        key = str(node.uuid)
+        with (
+            patch("src.apps.screen.utils.screenUtil.node_go_online"),
+            patch("src.apps.plugin.core.manager.plugin_manager.sync_enabled_node_plugins_for_node") as enable,
+            patch("src.apps.plugin.core.manager.plugin_manager.sync_disabled_plugins_for_node") as disable,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            handle_node_online(key, {"capabilities": ["grpc_reverse_tunnel"], "safe_flags": {}})
+        enable.assert_not_called()
+        disable.assert_called_once_with(key)
+        with patch("src.apps.plugin.core.manager.plugin_manager.perform_node_plugin_sync") as send:
+            request = {"plugin_id": "example", "node_uuids": [key]}
+            self.assertEqual(handle_plugin_node_bundle_sync(request)["sent_nodes"], 0)
+            send.assert_not_called()
+            node.safe_flags = {"load_plugins": True}
+            node.save(update_fields=["safe_flags"])
+            handle_plugin_node_bundle_sync(request)
+            send.assert_called_once_with(plugin_id="example", node_uuids=(key,))
+
     def test_node_online_restores_status_and_syncs_plugins(self) -> None:
         """节点上线时恢复在线状态并同步启用与禁用插件。"""
         node = self.create_node("presence-recovery-node")

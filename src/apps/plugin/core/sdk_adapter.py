@@ -546,6 +546,7 @@ class PluginCapabilityGateway:
             "packages.build_wheelhouse": self._packages_build_wheelhouse,
             "packages.preheat": self._packages_preheat,
             "packages.preheat_status": self._packages_preheat_status,
+            "packages.preheat_files": self._packages_preheat_files,
             "packages.preheat_cancel": self._packages_preheat_cancel,
             "packages.lock_artifact": self._packages_lock_artifact,
             "packages.unlock_artifact": self._packages_unlock_artifact,
@@ -748,6 +749,13 @@ class PluginCapabilityGateway:
             "host.git.push": self._host_git_push,
             "host.git.push.issue": self._host_git_push_issue,
             "host.git.push.status": self._host_git_push_status,
+            "gateway.routes.resolve_endpoint": self._gateway_resolve_endpoint,
+            "gateway.routes.register": self._gateway_register,
+            "gateway.routes.update": self._gateway_update,
+            "gateway.routes.renew": self._gateway_renew,
+            "gateway.routes.revoke": self._gateway_revoke,
+            "gateway.routes.get_status": self._gateway_get_status,
+            "gateway.routes.revoke_access": self._gateway_revoke_access,
         })
 
     def call(self, operation: str, *args, **kwargs):
@@ -1842,6 +1850,7 @@ class PluginCapabilityGateway:
             "notifications": "1",
             "s3_inventory": "1",
             "host.process.managed": "1",
+            "gateway": "1",
         }
         available = name in host_caps
         declared = name in manifest_caps or not manifest_caps
@@ -3135,6 +3144,7 @@ class PluginCapabilityGateway:
 
     def _packages_preheat_status(self, job_id, **kwargs):
         """插件查询预热任务详情（只可见自己发起的任务）。"""
+        from src.apps.package_proxy.services.preheat_presentation import plugin_progress
         from src.apps.package_proxy.models import PreheatItem, PreheatJob
         from src.apps.plugin.base import BasePlugin
 
@@ -3145,21 +3155,26 @@ class PluginCapabilityGateway:
         if job is None:
             # 不泄露其他插件任务的存在性：统一按未找到
             return {"job_id": job_id, "found": False}
-        items = [
-            {
-                "canonical_name": i.canonical_name,
-                "filename": i.filename,
-                "result": i.result,
-            }
-            for i in job.items.all()
-        ]
         return {
             "job_id": str(job.id),
             "found": True,
             "status": job.status,
             "attempt_count": job.attempt_count,
-            "items": items,
+            **plugin_progress(job),
         }
+
+    def _packages_preheat_files(self, job_id, operation):
+        from src.apps.package_proxy.services.preheat_files import preheat_files
+        from src.apps.plugin.base import BasePlugin
+        from uuid import UUID
+
+        BasePlugin._require_permission(self._plugin, "package.install")
+        if type(job_id) is not str or str(UUID(job_id)) != job_id:
+            raise ValueError("预热任务标识无效")
+        job = self._owned_preheat(job_id)
+        if job is None:
+            raise ValueError("预热任务不存在")
+        return preheat_files(job, operation)
 
     def _packages_preheat_cancel(self, job_id, **kwargs):
         """插件取消预热任务（只可取消自己发起的）。"""
@@ -3188,6 +3203,9 @@ class PluginCapabilityGateway:
         artifact = Artifact.objects.filter(pk=artifact_id).first()
         if artifact is None:
             raise ValueError("缓存文件不存在")
+        from src.apps.package_proxy.services.plugin_locks import request_files
+        if request_files(self._plugin.plugin_id, self._plugin.plugin_id, [artifact.pk]):
+            return {"status": "restoring", "lock_id": ""}
         lock = locks_svc.lock_artifact(
             artifact, holder_kind="plugin", holder_id=self._plugin.plugin_id
         )
@@ -5384,6 +5402,376 @@ class PluginCapabilityGateway:
             except Exception as exc:
                 raise PluginUnavailableError("Git 推送状态暂不可用") from exc
 
+    def _require_gateway_route_capability(self) -> None:
+        """要求当前沙箱插件显式持有 ``gateway.route.dynamic`` 与 ``gateway.service.declare`` 权限。"""
+        self._require_exact_plugin_permission("gateway.service.declare")
+        self._require_exact_plugin_permission("gateway.route.dynamic")
+
+    @staticmethod
+    def _parse_gateway_strict_dict(payload: object, expected_keys: frozenset[str], op_name: str) -> dict[str, object]:
+        """校验网关 SDK 载荷为封闭字段字典，拒绝调用方注入 plugin_id、host 或未知键。"""
+        if type(payload) is not dict:
+            raise PluginValidationError(f"{op_name} 请求载荷必须是字典")
+        actual_keys = frozenset(payload.keys())
+        unknown = actual_keys - expected_keys
+        if unknown:
+            raise PluginValidationError(
+                f"{op_name} 包含越界或未知字段: {', '.join(sorted(str(k) for k in unknown))}"
+            )
+        missing = expected_keys - actual_keys
+        if missing:
+            raise PluginValidationError(
+                f"{op_name} 缺少必填字段: {', '.join(sorted(str(k) for k in missing))}"
+            )
+        return payload
+
+    @staticmethod
+    def _parse_gateway_target(raw_target: object):
+        """把封闭字典载荷反序列化为 ``ManagedTarget`` 或 ``GrantedTarget``。"""
+        from src.plugin_sdk.gateway import GrantedTarget, ManagedTarget
+
+        if isinstance(raw_target, (ManagedTarget, GrantedTarget)):
+            return raw_target
+        if type(raw_target) is not dict:
+            raise PluginValidationError("target 必须是封闭字典或目标 DTO")
+        kind = raw_target.get("kind")
+        if kind == "managed":
+            expected = frozenset({"kind", "runtime_ref", "port_name"})
+            if frozenset(raw_target.keys()) != expected:
+                raise PluginValidationError("ManagedTarget 包含未知或缺失字段")
+            return ManagedTarget(
+                runtime_ref=raw_target["runtime_ref"],
+                port_name=raw_target["port_name"],
+            )
+        if kind == "grant":
+            allowed = frozenset({"kind", "host", "port", "node_ref"})
+            if not frozenset(raw_target.keys()).issubset(allowed) or not {"kind", "host", "port"}.issubset(raw_target.keys()):
+                raise PluginValidationError("GrantedTarget 包含未知或缺失字段")
+            return GrantedTarget(
+                host=raw_target["host"],
+                port=raw_target["port"],
+                node_ref=raw_target.get("node_ref"),
+            )
+        raise PluginValidationError(f"未知 target.kind: {kind!r}")
+
+    def _audit_gateway_sdk_action(
+        self,
+        *,
+        action_id: str,
+        actor_user_id: int | None,
+        payload: dict[str, object],
+        content: str,
+    ) -> None:
+        """记录插件网关 SDK 操作审计（不写入票据或凭据明文）。"""
+        with trusted_internal_imports():
+            from src.apps.plugin.services.gateway.repository import write_gateway_audit
+
+            try:
+                write_gateway_audit(
+                    action_id=action_id,
+                    actor=actor_user_id if (type(actor_user_id) is int and actor_user_id > 0) else None,
+                    content=content,
+                    payload=payload,
+                )
+            except Exception:
+                pass
+
+    def _gateway_resolve_endpoint(self, payload: object):
+        """解析受管或管理员批准的上游端点引用。"""
+        self._require_gateway_route_capability()
+        self._check_rate("gateway.routes.resolve_endpoint", max_calls=120, window_seconds=60.0)
+        data = self._parse_gateway_strict_dict(
+            payload,
+            frozenset({"service", "resource_id", "binding", "target", "idempotency_key"}),
+            "gateway.routes.resolve_endpoint",
+        )
+        target = self._parse_gateway_target(data["target"])
+        from src.plugin_sdk.runtime import get_actor_user_id
+
+        actor_id = get_actor_user_id(default=None)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+            from src.apps.plugin.ports.gateway import GatewayResolveEndpointCommand
+
+            cmd = GatewayResolveEndpointCommand(
+                plugin_id=self._plugin.plugin_id,
+                service=str(data["service"]),
+                resource_id=str(data["resource_id"]),
+                binding=str(data["binding"]),
+                target=target,
+                idempotency_key=str(data["idempotency_key"]),
+                actor_user_id=actor_id if type(actor_id) is int else None,
+            )
+            try:
+                result = default_gateway_port_adapter().resolve_endpoint(cmd)
+            except Exception as exc:
+                self._audit_gateway_sdk_action(
+                    action_id="plugin.gateway.endpoint_resolve",
+                    actor_user_id=actor_id if type(actor_id) is int else None,
+                    payload={
+                        "plugin_id": self._plugin.plugin_id,
+                        "service": cmd.service,
+                        "resource_id": cmd.resource_id,
+                        "binding": cmd.binding,
+                        "ok": False,
+                        "error_type": type(exc).__name__,
+                    },
+                    content=f"插件 {self._plugin.plugin_id} 解析网关端点失败: {cmd.service}/{cmd.resource_id}",
+                )
+                raise
+            self._audit_gateway_sdk_action(
+                action_id="plugin.gateway.endpoint_resolve",
+                actor_user_id=actor_id if type(actor_id) is int else None,
+                payload={
+                    "plugin_id": self._plugin.plugin_id,
+                    "service": cmd.service,
+                    "resource_id": cmd.resource_id,
+                    "binding": cmd.binding,
+                    "endpoint_id": result.id,
+                    "generation": result.generation,
+                    "status": result.status,
+                    "ok": True,
+                },
+                content=f"插件 {self._plugin.plugin_id} 解析网关端点: {cmd.service}/{cmd.resource_id}",
+            )
+            return result
+
+    def _gateway_register(self, payload: object):
+        """注册动态网关路由实例（调用方插件身份由宿主上下文强制绑定）。"""
+        self._require_gateway_route_capability()
+        self._check_rate("gateway.routes.register", max_calls=120, window_seconds=60.0)
+        data = self._parse_gateway_strict_dict(
+            payload,
+            frozenset({"service", "resource_id", "endpoint_ref", "ttl_seconds", "idempotency_key"}),
+            "gateway.routes.register",
+        )
+        ttl_val = data["ttl_seconds"]
+        if type(ttl_val) is not int or isinstance(ttl_val, bool) or ttl_val < 1:
+            raise PluginValidationError("ttl_seconds 必须是正整数")
+        from src.plugin_sdk.runtime import get_actor_user_id
+
+        actor_id = get_actor_user_id(default=None)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+            from src.apps.plugin.ports.gateway import GatewayRegisterRouteCommand
+
+            cmd = GatewayRegisterRouteCommand(
+                plugin_id=self._plugin.plugin_id,
+                service=str(data["service"]),
+                resource_id=str(data["resource_id"]),
+                endpoint_id=str(data["endpoint_ref"]),
+                ttl_seconds=ttl_val,
+                idempotency_key=str(data["idempotency_key"]),
+                actor_user_id=actor_id if type(actor_id) is int else None,
+            )
+            try:
+                route = default_gateway_port_adapter().register(cmd)
+            except Exception as exc:
+                self._audit_gateway_sdk_action(
+                    action_id="plugin.gateway.route_register",
+                    actor_user_id=actor_id if type(actor_id) is int else None,
+                    payload={
+                        "plugin_id": self._plugin.plugin_id,
+                        "service": cmd.service,
+                        "resource_id": cmd.resource_id,
+                        "ok": False,
+                        "error_type": type(exc).__name__,
+                    },
+                    content=f"插件 {self._plugin.plugin_id} 注册网关路由失败: {cmd.service}/{cmd.resource_id}",
+                )
+                raise
+            self._audit_gateway_sdk_action(
+                action_id="plugin.gateway.route_register",
+                actor_user_id=actor_id if type(actor_id) is int else None,
+                payload={
+                    "plugin_id": self._plugin.plugin_id,
+                    "service": cmd.service,
+                    "resource_id": cmd.resource_id,
+                    "route_id": route.id,
+                    "version": route.version,
+                    "revision": route.revision,
+                    "ok": True,
+                },
+                content=f"插件 {self._plugin.plugin_id} 注册网关路由: {route.id} v{route.version}",
+            )
+            return route
+
+    def _gateway_update(self, payload: object):
+        """按期望版本替换路由端点并换发租约。"""
+        self._require_gateway_route_capability()
+        self._check_rate("gateway.routes.update", max_calls=120, window_seconds=60.0)
+        data = self._parse_gateway_strict_dict(
+            payload,
+            frozenset({"route_id", "expected_version", "endpoint_ref", "idempotency_key"}),
+            "gateway.routes.update",
+        )
+        ver = data["expected_version"]
+        if type(ver) is not int or isinstance(ver, bool) or ver < 1:
+            raise PluginValidationError("expected_version 必须是正整数")
+        from src.plugin_sdk.runtime import get_actor_user_id
+
+        actor_id = get_actor_user_id(default=None)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+            from src.apps.plugin.ports.gateway import GatewayUpdateRouteCommand
+
+            cmd = GatewayUpdateRouteCommand(
+                plugin_id=self._plugin.plugin_id,
+                route_id=str(data["route_id"]),
+                expected_version=ver,
+                endpoint_id=str(data["endpoint_ref"]),
+                idempotency_key=str(data["idempotency_key"]),
+                actor_user_id=actor_id if type(actor_id) is int else None,
+            )
+            route = default_gateway_port_adapter().update(cmd)
+            self._audit_gateway_sdk_action(
+                action_id="plugin.gateway.route_update",
+                actor_user_id=actor_id if type(actor_id) is int else None,
+                payload={
+                    "plugin_id": self._plugin.plugin_id,
+                    "route_id": route.id,
+                    "version": route.version,
+                    "revision": route.revision,
+                    "ok": True,
+                },
+                content=f"插件 {self._plugin.plugin_id} 更新网关路由端点: {route.id} -> v{route.version}",
+            )
+            return route
+
+    def _gateway_renew(self, payload: object):
+        """按期望版本与租约 ID 延长路由有效期。"""
+        self._require_gateway_route_capability()
+        self._check_rate("gateway.routes.renew", max_calls=600, window_seconds=60.0)
+        data = self._parse_gateway_strict_dict(
+            payload,
+            frozenset({"route_id", "expected_version", "lease_id", "ttl_seconds", "idempotency_key"}),
+            "gateway.routes.renew",
+        )
+        ver = data["expected_version"]
+        ttl_val = data["ttl_seconds"]
+        if type(ver) is not int or isinstance(ver, bool) or ver < 1:
+            raise PluginValidationError("expected_version 必须是正整数")
+        if type(ttl_val) is not int or isinstance(ttl_val, bool) or ttl_val < 1:
+            raise PluginValidationError("ttl_seconds 必须是正整数")
+        from src.plugin_sdk.runtime import get_actor_user_id
+
+        actor_id = get_actor_user_id(default=None)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+            from src.apps.plugin.ports.gateway import GatewayRenewRouteCommand
+
+            cmd = GatewayRenewRouteCommand(
+                plugin_id=self._plugin.plugin_id,
+                route_id=str(data["route_id"]),
+                expected_version=ver,
+                lease_id=str(data["lease_id"]),
+                ttl_seconds=ttl_val,
+                idempotency_key=str(data["idempotency_key"]),
+                actor_user_id=actor_id if type(actor_id) is int else None,
+            )
+            return default_gateway_port_adapter().renew(cmd)
+
+    def _gateway_revoke(self, payload: object):
+        """按期望版本撤销动态路由实例。"""
+        self._require_gateway_route_capability()
+        self._check_rate("gateway.routes.revoke", max_calls=240, window_seconds=60.0)
+        data = self._parse_gateway_strict_dict(
+            payload,
+            frozenset({"route_id", "expected_version", "idempotency_key"}),
+            "gateway.routes.revoke",
+        )
+        ver = data["expected_version"]
+        if type(ver) is not int or isinstance(ver, bool) or ver < 1:
+            raise PluginValidationError("expected_version 必须是正整数")
+        from src.plugin_sdk.runtime import get_actor_user_id
+
+        actor_id = get_actor_user_id(default=None)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+            from src.apps.plugin.ports.gateway import GatewayRevokeRouteCommand
+
+            cmd = GatewayRevokeRouteCommand(
+                plugin_id=self._plugin.plugin_id,
+                route_id=str(data["route_id"]),
+                expected_version=ver,
+                idempotency_key=str(data["idempotency_key"]),
+                actor_user_id=actor_id if type(actor_id) is int else None,
+            )
+            route = default_gateway_port_adapter().revoke(cmd)
+            self._audit_gateway_sdk_action(
+                action_id="plugin.gateway.route_revoke",
+                actor_user_id=actor_id if type(actor_id) is int else None,
+                payload={
+                    "plugin_id": self._plugin.plugin_id,
+                    "route_id": route.id,
+                    "version": route.version,
+                    "revision": route.revision,
+                    "ok": True,
+                },
+                content=f"插件 {self._plugin.plugin_id} 撤销网关路由: {route.id} v{route.version}",
+            )
+            return route
+
+    def _gateway_get_status(self, payload: object):
+        """查询本插件动态或静态路由状态与副本确认水位。"""
+        self._require_exact_plugin_permission("gateway.service.declare")
+        self._check_rate("gateway.routes.get_status", max_calls=600, window_seconds=60.0)
+        data = self._parse_gateway_strict_dict(
+            payload,
+            frozenset({"route_id"}),
+            "gateway.routes.get_status",
+        )
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+            from src.apps.plugin.ports.gateway import GatewayGetRouteStatusQuery
+
+            return default_gateway_port_adapter().get_status(
+                GatewayGetRouteStatusQuery(
+                    plugin_id=self._plugin.plugin_id,
+                    route_id=str(data["route_id"]),
+                )
+            )
+
+    def _gateway_revoke_access(self, payload: object):
+        """撤销指定主体对本插件资源的网关访问会话。"""
+        self._require_gateway_route_capability()
+        self._check_rate("gateway.routes.revoke_access", max_calls=240, window_seconds=60.0)
+        data = self._parse_gateway_strict_dict(
+            payload,
+            frozenset({"service", "resource_id", "subject_id", "idempotency_key"}),
+            "gateway.routes.revoke_access",
+        )
+        from src.plugin_sdk.runtime import get_actor_user_id
+
+        actor_id = get_actor_user_id(default=None)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_gateway_port_adapter
+            from src.apps.plugin.ports.gateway import GatewayRevokeAccessCommand
+
+            cmd = GatewayRevokeAccessCommand(
+                plugin_id=self._plugin.plugin_id,
+                service=str(data["service"]),
+                resource_id=str(data["resource_id"]),
+                subject_id=str(data["subject_id"]),
+                idempotency_key=str(data["idempotency_key"]),
+                actor_user_id=actor_id if type(actor_id) is int else None,
+            )
+            epoch = default_gateway_port_adapter().revoke_access(cmd)
+            self._audit_gateway_sdk_action(
+                action_id="plugin.gateway.access_revoke",
+                actor_user_id=actor_id if type(actor_id) is int else None,
+                payload={
+                    "plugin_id": self._plugin.plugin_id,
+                    "service": epoch.service,
+                    "resource_id": epoch.resource_id,
+                    "subject_id": epoch.subject_id,
+                    "epoch": epoch.epoch,
+                    "revision": epoch.revision,
+                },
+                content=f"插件 {self._plugin.plugin_id} 撤销网关资源访问授权: {epoch.service}/{epoch.resource_id}",
+            )
+            return epoch
+
     @staticmethod
     def _audit_git_push_credential(
         *,
@@ -5574,6 +5962,23 @@ class SdkPluginAdapter(BasePlugin):
         """SDK 插件通过 plugin.yaml 声明事件订阅，无自动订阅逻辑。"""
         # SDK plugins declare event subscriptions in plugin.yaml.
         return None
+
+    def registered_gateway_authorizer_names(self) -> tuple[str, ...]:
+        """返回本插件已显式登记的全部网关资源授权处理器名。"""
+        return tuple(self.sdk_definition.gateway_authorizers.keys())
+
+    def invoke_gateway_authorizer(self, authorizer_name: str, principal, access_request):
+        """在插件沙箱上下文中同步执行已登记的网关资源授权处理器。"""
+        authorizer = self.sdk_definition.get_gateway_authorizer(authorizer_name)
+        if authorizer is None:
+            return None
+        with bind_plugin(self), bind_context(self._sdk_context):
+            result = authorizer(principal, access_request)
+        if inspect.isawaitable(result):
+            import asyncio as _asyncio
+
+            return _asyncio.run(result)
+        return result
 
 
 def build_sdk_plugin_class(plugin_id: str, module, manifest: dict, plugin_dir: str = ''):
@@ -5832,3 +6237,15 @@ class PluginServiceAdapter(BasePlugin):
     def _auto_subscribe_hooks(self):
         """无自动订阅逻辑，事件订阅由服务声明。"""
         return None
+
+    def registered_gateway_authorizer_names(self) -> tuple[str, ...]:
+        """返回本插件服务已显式登记的全部网关资源授权处理器名。"""
+        return tuple(self.sdk_service.gateway_authorizers.keys())
+
+    def invoke_gateway_authorizer(self, authorizer_name: str, principal, access_request):
+        """在插件服务沙箱上下文中执行已登记的网关资源授权处理器。"""
+        authorizer = self.sdk_service.get_gateway_authorizer(authorizer_name)
+        if authorizer is None:
+            return None
+        with bind_plugin(self):
+            return self._invoke_bound(authorizer, principal, access_request)

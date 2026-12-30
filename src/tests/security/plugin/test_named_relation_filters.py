@@ -70,6 +70,29 @@ def related_repository(transactional_db):
         schema.delete_model(RelatedRecord)
 
 
+def test_grouped_queries_share_one_scoped_statement(related_repository):
+    _, records, _, identity = related_repository
+    count = NamedQueryGrant(name="row_count", result="scalar", aggregate="count", field="id",
+                            group_fields=("project_id",), max_groups=10)
+    maximum = replace(count, name="max_id", aggregate="max")
+    foreign_scope = replace(count, name="other", group_fields=("id",))
+    grant = replace(records, named_queries=(count, maximum, foreign_scope))
+    repository = PluginDataRepository(plugin_id="related-test", identity=identity, grants=(grant,))
+    requests = (NamedQueryRequest("row_count"), NamedQueryRequest("max_id"))
+    with CaptureQueriesContext(connection) as sql:
+        page = repository.dispatch("Record", "query_grouped", requests)
+    assert len(sql) == 1
+    assert page.total == 1
+    assert page.records[0].fields["project_id"] == "project-a"
+    assert page.records[0].fields["row_count"] == 1
+    assert page.records[0].fields["max_id"] == RelatedRecord.objects.get(project_id="project-a").pk
+    for name in ("undeclared", "other", "row_count"):
+        with pytest.raises(PluginPermissionError):
+            repository.dispatch("Record", "query_grouped", requests + (NamedQueryRequest(name),))
+    with pytest.raises(PluginValidationError):
+        repository.dispatch("Record", "query_grouped", (query(),))
+
+
 def query(project='project-a', relation='record', field='project_id'):
     """构造带关系过滤的命名查询请求。"""
     return NamedQueryRequest('values', related_filters=(RelationFilter(relation, (DataFilter(field, 'eq', project),)),))

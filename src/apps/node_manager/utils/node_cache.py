@@ -99,6 +99,37 @@ def get_node_usage(node_uuid: str) -> dict[str, Any] | None:
     return None
 
 
+def get_node_usage_many(node_uuids) -> dict[str, dict[str, Any]]:
+    candidates = {}
+    for value in node_uuids:
+        key = str(value or "").strip()
+        if key:
+            candidates[key] = tuple(dict.fromkeys((
+                f"{CACHE_KEY_NODE_USAGE}_{key}", f"{CACHE_KEY_NODE_USAGE}_{key.lower()}",
+            )))
+    result = {}
+    client = _raw_redis() if candidates else None
+    ids = tuple(candidates)
+    for offset in range(0, len(ids), 200):
+        missing = ids[offset:offset + 200]
+        for raw in (True, False):
+            if not missing or (raw and client is None):
+                continue
+            keys = list(dict.fromkeys(k for node in missing for k in candidates[node]))
+            try:
+                values = dict(zip(keys, client.mget(keys))) if raw else cache.get_many(keys)
+            except Exception:
+                continue
+            for node in missing:
+                for key in candidates[node]:
+                    parsed = _parse_json_dict(values.get(key))
+                    if parsed is not None:
+                        result[node] = parsed
+                        break
+            missing = tuple(node for node in missing if node not in result)
+    return result
+
+
 def delete_node_usage(node_uuid: str) -> None:
     """清理节点实时遥测缓存（原生 Redis + Django cache 双删）。"""
     normalized = str(node_uuid or "").strip()

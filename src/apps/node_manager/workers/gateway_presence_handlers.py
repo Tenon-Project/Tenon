@@ -128,7 +128,8 @@ def handle_node_online(node_uuid: str, payload: dict[str, Any]) -> None:
             _publish_plugin_event("node.online", {"uuid": resolved_uuid, "name": node_name})
             try:
                 from src.apps.plugin.core.manager import plugin_manager
-                plugin_manager.sync_enabled_node_plugins_for_node(resolved_uuid)
+                if node.capabilities != ["grpc_reverse_tunnel"] or node.safe_flags.get("load_plugins") is True:
+                    plugin_manager.sync_enabled_node_plugins_for_node(resolved_uuid)
                 plugin_manager.sync_disabled_plugins_for_node(resolved_uuid)
             except Exception as exc:
                 Log.warning(f"[GatewayEvents] 同步节点插件状态失败 node={resolved_uuid}: {exc}")

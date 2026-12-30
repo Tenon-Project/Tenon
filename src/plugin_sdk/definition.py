@@ -49,6 +49,7 @@ class Plugin:
             raise ValueError("plugin_id is required")
         self.plugin_id = plugin_id
         self._handlers = {}
+        self._gateway_authorizers = {}
         self._event_handlers = {}
         self._lifecycle = {}
         self._hook_routes: List[dict] = []
@@ -112,6 +113,38 @@ class Plugin:
     def handlers(self):
         """已注册处理器的只读映射。"""
         return MappingProxyType(self._handlers)
+
+    @property
+    def gateway_authorizers(self):
+        """已注册网关资源授权处理器的只读映射。"""
+        return MappingProxyType(self._gateway_authorizers)
+
+    def gateway_authorizer(self, name: Optional[str] = None):
+        """显式注册网关资源级访问授权处理器（供 ``access: resource`` 服务绑定）。"""
+        if callable(name):
+            func = name
+            return self._register_gateway_authorizer(func.__name__, func)
+
+        def decorator(func: Callable):
+            """参数化装饰器闭包：按显式名称登记网关资源授权处理器。"""
+            return self._register_gateway_authorizer(name or func.__name__, func)
+
+        return decorator
+
+    def get_gateway_authorizer(self, name: str):
+        """按名称获取网关资源授权处理器，未注册时返回 ``None``。"""
+        return self._gateway_authorizers.get(str(name or "").strip())
+
+    def _register_gateway_authorizer(self, name: str, func: Callable):
+        """登记网关资源授权处理器；名称为空或重复时抛出 ``ValueError``。"""
+        self._assert_mutable()
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            raise ValueError("gateway authorizer name is required")
+        if clean_name in self._gateway_authorizers:
+            raise ValueError(f"duplicate gateway authorizer: {clean_name}")
+        self._gateway_authorizers[clean_name] = func
+        return func
 
     @property
     def events(self):

@@ -12,6 +12,27 @@ from django.test import override_settings
 from src.apps.scheduler.runner import SchedulerRunner
 
 
+def test_scheduler_job_releases_connections_even_after_failure():
+    runner = SchedulerRunner()
+    with patch("src.apps.scheduler.runner.JobLock") as lock, patch("src.apps.scheduler.runner.close_old_connections") as close:
+        lock.return_value.guard.return_value.__enter__.return_value = True
+        runner._wrap_job("failed", MagicMock(side_effect=RuntimeError("failed")))()
+        assert close.call_count == 2
+
+
+def test_single_instance_ticks_coalesce_only_for_empty_high_frequency_jobs():
+    from src.apps.plugin.core.port_adapters import SchedulerPortAdapter
+    from src.apps.plugin.ports.scheduler import IntervalSchedule, SchedulerJobSpec
+
+    queue = MagicMock()
+    adapter = SchedulerPortAdapter(runner=MagicMock(), task_queue_cls=queue)
+    for interval, payload, single, expected in [(1, {}, True, True), (1, {}, False, False),
+                                                (2, {}, True, False), (1, {"id": 4}, True, False)]:
+        adapter._tick(SchedulerJobSpec("example", "refresh", IntervalSchedule(interval),
+                                       "example.refresh", payload, single_instance=single))
+        assert ("coalesce_key" in queue.enqueue.call_args.kwargs) == expected
+
+
 def test_runner_keeps_jobs_registered_before_start():
     """start 前注册的任务应在启动时全部提交给底层调度器。"""
     runner = SchedulerRunner()
@@ -167,6 +188,7 @@ def test_builtin_scheduler_registration_is_shared_by_all_runtime_modes():
         "package_proxy.maintenance_cleanup",
         "package_proxy.enqueue_recovery",
         "node_manager.alarm_trends",
+        "plugin.gateway.sweep_expired",
         "node_manager.sweep_stale_online_nodes",
         "node_manager.dispatch_gpu_health_collection",
         "node_manager.expire_gpu_alerts",
@@ -335,6 +357,7 @@ def test_run_scheduler_command_uses_single_instance_runner():
         "package_proxy.maintenance_cleanup",
         "package_proxy.enqueue_recovery",
         "node_manager.alarm_trends",
+            "plugin.gateway.sweep_expired",
             "node_manager.sweep_stale_online_nodes",
             "node_manager.dispatch_gpu_health_collection",
             "node_manager.expire_gpu_alerts",

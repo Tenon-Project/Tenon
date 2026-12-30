@@ -1047,6 +1047,66 @@ def get_presigned_put_url(object_name: str, expires: int = 900, *, max_size: int
         return None
 
 
+
+def _batch_presign_config_identity() -> tuple:
+    """批内绑定实际远端/签发身份，不留跨批缓存或签名。"""
+    config = settings.S3
+    return tuple(config.get(key) for key in (
+        "ENDPOINT", "SECURE", "ACCESS_KEY", "SECRET_KEY", "BUCKET",
+        "PUBLIC_ENDPOINT", "PUBLIC_SECURE", "PUBLIC_BASE", "LOCAL_ROOT",
+    ))
+
+
+def get_presigned_put_urls(specifications: tuple[tuple[str, int], ...], *, expires: int = 900) -> tuple[str, ...]:
+    """批内复用远端 SDK、桶与 CORS 初始化；每 key 仍独立选择本地或 S3 并签名。
+
+    本函数不缓存任何用量、配额判断、凭据或 URL。调用方先核验额度及命名空间。
+    批次中途出现不可签发或配置变化直接失败，不返回部分上传凭证。
+    """
+    if (type(specifications) is not tuple or not 1 <= len(specifications) <= 128
+            or any(type(item) is not tuple or len(item) != 2
+                   or type(item[0]) is not str or not item[0]
+                   or type(item[1]) is not int or item[1] <= 0
+                   for item in specifications)
+            or type(expires) is not int or not 1 <= expires <= 604800
+            or len({key for key, _ in specifications}) != len(specifications)):
+        raise ValueError("invalid batch upload signing request")
+    identity = _batch_presign_config_identity()
+    client = None
+    bucket = None
+    results = []
+    for object_name, max_size in specifications:
+        if _batch_presign_config_identity() != identity:
+            raise S3StorageUnavailable("S3 configuration changed during upload signing")
+        # 不复用前一个 key 的降级/当前本地副本判断。
+        if _prefer_local_write(object_name):
+            url = _panel_object_url('put', object_name, expires=_clamp_ticket_expires(expires), max_size=max_size)
+        else:
+            try:
+                if client is None:
+                    prepared_client = get_s3_presign_client()
+                    ensure_bucket_exists(get_s3_client())
+                    ensure_bucket_cors()
+                    bucket = get_s3_bucket()
+                    client = prepared_client
+                url = client.presigned_put_object(bucket, object_name, expires=timedelta(seconds=expires))
+            except Exception as exc:
+                client = None
+                bucket = None
+                # 保留单次上传原有连接错误降级契约；其他失败不得假装签发成功。
+                if not _is_s3_connection_failure(exc):
+                    raise S3StorageUnavailable("S3 upload signing failed") from exc
+                if not _degrade_and_retry_local(f"S3存储生成预签名上传URL失败: {exc}", exc=exc):
+                    raise S3StorageUnavailable("S3 upload signing failed") from exc
+                url = _panel_object_url('put', object_name, expires=_clamp_ticket_expires(expires), max_size=max_size)
+        if type(url) is not str or not url:
+            raise S3StorageUnavailable("S3 upload signing returned no URL")
+        if _batch_presign_config_identity() != identity:
+            raise S3StorageUnavailable("S3 configuration changed during upload signing")
+        results.append(url)
+    return tuple(results)
+
+
 def get_s3_sts_endpoint() -> str:
     """
     获取后端访问S3存储 STS服务的地址。
@@ -1306,6 +1366,29 @@ def delete_s3_objects_by_prefix(prefix: str) -> bool:
         _mark_read_failure(e)
         Log.error(f"S3存储按前缀删除对象异常: {e}")
         return False
+
+
+def namespace_usage_bytes(prefix: str) -> int:
+    from src.apps.s3_storage.models import S3FallbackObject
+
+    bucket = get_s3_bucket()
+    local = _local().iter_object_sizes(bucket, prefix)
+    if not _s3_mode().configured:
+        return sum(size for _, size in local)
+    pending = dict(local)
+    for keys in _iter_batched(list(pending), 256):
+        migrated = S3FallbackObject.objects.filter(
+            bucket=bucket, status=S3FallbackObject.STATUS_MIGRATED, object_key__in=keys,
+        ).values_list("object_key", flat=True)
+        for key in migrated:
+            pending.pop(key)
+    total = sum(pending.values())
+    for obj in get_s3_client().list_objects(bucket, prefix=prefix, recursive=True):
+        if obj.object_name not in pending:
+            if type(obj.size) is not int or obj.size < 0:
+                raise ValueError("对象大小无效")
+            total += obj.size
+    return total
 
 
 def list_s3_objects(prefix: str, *, recursive: bool = False, max_objects: int = 1000) -> list[dict] | None:
