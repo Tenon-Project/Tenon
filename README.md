@@ -19,15 +19,15 @@
 
 **Tenon（榫枢）** 是一套面向多节点与异构环境的服务器集群控制面板，支持 Linux 与 Windows，覆盖 x86_64、ARM64 及 LoongArch64 架构（同时提供面向树莓派等单板机的 Lite 精简部署）。
 
-> Tenon 源自开源项目 [ServerManager](https://github.com/infinite-superstring/ServerManager)，沿用原仓库 GPL-3.0 协议并持续独立演进；配套插件组仓库同样采用 GPL-3.0 开源。
+> 基于 [ServerManager](https://github.com/infinite-superstring/ServerManager) 发展而来，持续独立演进。
 
 ## 仓库矩阵
 
 | 模块 | 仓库 | 说明 |
 |---|---|---|
 | **控制面板（本仓库）** | [skyfsj/Tenon](https://github.com/skyfsj/Tenon) | Django 5.2 + Channels 后端、协议契约、插件宿主与部署编排 |
-| **Web 控制台** | [skyfsj/Tenon-UI](https://github.com/skyfsj/Tenon-UI) | Vue 3 + Vuetify 3 + TypeScript 前端 SPA（挂载于 `web_develop/`） |
-| **节点探针** | [skyfsj/Tenon-Node](https://github.com/skyfsj/Tenon-Node) | 轻量级跨平台节点代理与 CLI（挂载于 `node/`） |
+| **Web 控制台** | [skyfsj/Tenon-UI](https://github.com/skyfsj/Tenon-UI) | Vue 3 + Vuetify 3 + TypeScript 前端 SPA（`web_develop/`） |
+| **节点探针** | [skyfsj/Tenon-Node](https://github.com/skyfsj/Tenon-Node) | 轻量级跨平台节点代理与 CLI（`node/`） |
 | **验证码插件组** | [skyfsj/Tenon-Captcha](https://github.com/skyfsj/Tenon-Captcha) | 图形验证码、Turnstile、hCaptcha、reCAPTCHA、腾讯防水墙 |
 | **OAuth2 插件组** | [skyfsj/Tenon-OAuth2](https://github.com/skyfsj/Tenon-OAuth2) | GitHub / Google / Microsoft 第三方登录适配器 |
 | **消息通知插件组** | [skyfsj/Tenon-Message](https://github.com/skyfsj/Tenon-Message) | SMTP、飞书、企业微信、阿里云短信通知渠道 |
@@ -190,4 +190,4 @@ docs/                   # 开发规范、插件手册、部署与设计文档
 
 本仓库采用 **GNU General Public License v3.0 (GPLv3)** 开源协议，详见 [LICENSE](./LICENSE)。
 
-原始上游项目版权归属 Infinite Superstring（ServerManager）；在遵守 GPLv3 协议的前提下保留原项目署名与完整许可声明。
+上游项目版权归 Infinite Superstring（ServerManager）所有。
