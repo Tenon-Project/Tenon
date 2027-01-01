@@ -231,6 +231,7 @@ class ContainerImageDataSerializer(PassthroughRepresentationMixin, serializers.S
     artifact_count = serializers.IntegerField(required=False, help_text="容器镜像制品总数")
     uploaded_artifact_count = serializers.IntegerField(required=False, help_text="容器镜像已上传制品数量")
     artifacts = ContainerImageArtifactDataSerializer(many=True, required=False, help_text="容器镜像制品列表")
+    layer_info = serializers.DictField(required=False, help_text="经摘要校验的实际镜像层和平台")
     immutable = serializers.BooleanField(required=False, help_text="容器镜像是否不可变标签")
     scan_status = serializers.ChoiceField(choices=SCAN_STATUS_CHOICES, required=False, help_text="容器镜像漏洞扫描状态")
     scan_timestamp = serializers.DateTimeField(required=False, allow_null=True, help_text="容器镜像漏洞扫描时间")

@@ -660,7 +660,11 @@ def get_image_detail(request: HttpRequest, image_id: str) -> HttpResponse:
     image, response = _get_image_or_response(image_id)
     if response:
         return response
-    return api_success(data=_image_to_dict(image, include_artifacts=True))
+    data = _image_to_dict(image, include_artifacts=True)
+    if request.GET.get("include_layers") == "true" or request.GET.get("include_layers") == "1":
+        from src.apps.container_image.services.image_layers import describe_image_layers
+        data["layer_info"] = describe_image_layers(image, request.GET.get("platform_digest", ""))
+    return api_success(data=data)
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def update_image(request: HttpRequest, image_id: str) -> HttpResponse:
     """校验并更新容器镜像的元数据字段。
