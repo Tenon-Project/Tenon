@@ -1,24 +1,24 @@
 [submodule "web_develop"]
 	path = web_develop
-	url = https://github.com/skyfsj/Tenon-UI.git
+	url = https://github.com/Tenon-Project/Tenon-UI.git
 [submodule "node"]
 	path = node
-	url = https://github.com/skyfsj/Tenon-Node.git
+	url = https://github.com/Tenon-Project/Tenon-Node.git
 [submodule "src/plugins/captcha"]
 	path = src/plugins/captcha
-	url = https://github.com/skyfsj/Tenon-Captcha.git
+	url = https://github.com/Tenon-Project/Tenon-Captcha.git
 [submodule "src/plugins/oauth2"]
 	path = src/plugins/oauth2
-	url = https://github.com/skyfsj/Tenon-OAuth2.git
+	url = https://github.com/Tenon-Project/Tenon-OAuth2.git
 [submodule "src/plugins/message"]
 	path = src/plugins/message
-	url = https://github.com/skyfsj/Tenon-Message.git
+	url = https://github.com/Tenon-Project/Tenon-Message.git
 [submodule "src/plugins/training"]
 	path = src/plugins/training
-	url = https://github.com/skyfsj/Tenon-Training.git
+	url = https://github.com/Tenon-Project/Tenon-Training.git
 [submodule "src/plugins/ups"]
 	path = src/plugins/ups
-	url = https://github.com/skyfsj/Tenon-UPS.git
+	url = https://github.com/Tenon-Project/Tenon-UPS.git
 [submodule "gateway"]
 	path = gateway
-	url = https://github.com/skyfsj/Tenon-Gateway.git
+	url = https://github.com/Tenon-Project/Tenon-Gateway.git
