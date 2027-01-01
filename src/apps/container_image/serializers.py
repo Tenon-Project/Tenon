@@ -59,10 +59,16 @@ class ContainerImageStsSerializer(serializers.Serializer):
 
 class PushSessionCreateSerializer(serializers.Serializer):
     """创建 Push 临时会话请求序列化器。"""
-    repository = serializers.CharField(required=True, allow_blank=False, max_length=255, help_text="Push 会话目标仓库地址")
+    repository = serializers.CharField(required=False, allow_blank=False, max_length=255, help_text="Push 会话目标仓库地址")
+    auto_scope = serializers.BooleanField(required=False, default=False, help_text="实际推送时原子绑定唯一仓库并自动同步")
     tag = serializers.CharField(required=False, allow_blank=False, max_length=128, default="latest", help_text="Push 会话目标标签")
     architecture = serializers.ChoiceField(choices=ARCH_CHOICES, required=False, default="multi", help_text="Push 会话目标架构")
     expires = serializers.IntegerField(required=False, min_value=1, max_value=21600, help_text="Push 会话有效期秒数")
+
+    def validate(self, attrs):
+        if not attrs.get("auto_scope") and not attrs.get("repository"):
+            raise serializers.ValidationError("参数不完整")
+        return attrs
 
 
 class PullSessionCreateSerializer(serializers.Serializer):
@@ -288,6 +294,8 @@ class PushSessionDataSerializer(PassthroughRepresentationMixin, serializers.Seri
     tag = serializers.CharField(required=False, allow_blank=True, help_text="Push 临时会话标签")
     architecture = serializers.CharField(required=False, allow_blank=True, help_text="Push 临时会话架构")
     purpose = serializers.CharField(required=False, allow_blank=True, help_text="Push 临时会话用途")
+    auto_scope = serializers.BooleanField(required=False)
+    published_pushes = serializers.DictField(required=False)
     username = serializers.CharField(required=False, allow_blank=True, help_text="Push 临时会话用户名")
     password = serializers.CharField(required=False, allow_blank=True, help_text="Push 临时会话密码")
     status = serializers.CharField(required=False, allow_blank=True, help_text="Push 临时会话状态")

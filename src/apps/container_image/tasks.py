@@ -16,6 +16,12 @@ CONTAINER_IMAGE_BUILD_TASK_TYPE = "container_image:build"
 CONTAINER_IMAGE_QUEUE = "container_image"
 
 
+@task_handler("container_image.auto_push_reconcile")
+def handle_auto_push_reconcile(payload: dict) -> dict:
+    from src.apps.container_image.services.auto_push import reconcile_pending_pushes
+    return {"success": True, "synced": reconcile_pending_pushes()}
+
+
 def enqueue_image_scan(image_id: str) -> str | None:
     """将镜像扫描任务投递到 worker 队列。
 

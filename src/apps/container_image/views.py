@@ -209,6 +209,14 @@ class ContainerImagePushSessionRevokeAPIView(SerializerAPIView):
         return image_manager.revoke_push_session(request, session_id=session_id)
 
 
+class ContainerImagePushSessionDetailAPIView(SerializerAPIView):
+    response_serializer_classes = {"get": PushSessionResponseSerializer}
+
+    @extend_schema(responses=PushSessionResponseSerializer)
+    def get(self, request, session_id):
+        return image_manager.get_push_session(request, session_id=session_id)
+
+
 class ContainerImageImportsAPIView(SerializerAPIView):
     """公网镜像导入任务列表与创建接口视图。"""
     query_serializer_classes = {"get": ImportTaskListQuerySerializer}

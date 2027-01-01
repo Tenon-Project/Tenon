@@ -243,6 +243,10 @@ class ContainerImagePushSession(models.Model):
     last_used_at = models.DateTimeField("最后使用时间", null=True, blank=True)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
     creator = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='container_image_push_sessions')
+    auto_scope = models.BooleanField(default=False, db_default=False)
+    pending_pushes = models.JSONField(default=dict, blank=True, db_default={})
+    published_pushes = models.JSONField(default=dict, blank=True, db_default={})
+    last_reconcile_at = models.DateTimeField(null=True, blank=True, db_default=None)
 
     class Meta:
         """定义 Push/Pull 临时会话表名及默认排序。"""

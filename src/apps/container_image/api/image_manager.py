@@ -347,7 +347,7 @@ def _push_session_to_dict(session: ContainerImagePushSession, password: str | No
         Push 会话信息字典。
     """
     registry_config = get_registry_config()
-    push_reference = get_registry_push_reference(session.repository, session.tag)
+    push_reference = get_registry_push_reference(session.repository, session.tag) if session.repository and session.tag else ""
     login_command = f"docker login {registry_config['host']} -u {session.username} --password-stdin"
     data = {
         "id": str(session.id),
@@ -355,6 +355,8 @@ def _push_session_to_dict(session: ContainerImagePushSession, password: str | No
         "tag": session.tag,
         "architecture": session.architecture,
         "purpose": session.purpose,
+        "auto_scope": session.auto_scope,
+        "published_pushes": session.published_pushes,
         "username": session.username,
         "status": session.status,
         "expires_at": session.expires_at,
@@ -363,10 +365,10 @@ def _push_session_to_dict(session: ContainerImagePushSession, password: str | No
         "registry_host": registry_config["host"],
         "registry_url": get_registry_base_url(),
         "push_reference": push_reference,
-        "commands": [
-            login_command,
-            f"docker tag nginx:latest {push_reference}",
-            f"docker push {push_reference}",
+        "commands": [login_command] + (
+            [f"docker push {push_reference}"] if push_reference else []
+        ) if session.auto_scope else [
+            login_command, f"docker tag nginx:latest {push_reference}", f"docker push {push_reference}",
         ],
     }
     if password is not None:
@@ -1025,12 +1027,15 @@ def create_push_session(request: HttpRequest) -> HttpResponse:
     if req_json is None:
         return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
     repository = (req_json.get("repository") or "").strip()
+    auto_scope = bool(req_json.get("auto_scope"))
     tag = (req_json.get("tag") or "latest").strip()
     architecture = (req_json.get("architecture") or "multi").strip()
     expires = _parse_positive_int(req_json.get("expires"), PUSH_SESSION_EXPIRES, MAX_PUSH_SESSION_EXPIRES)
-    if not repository or not tag:
+    if auto_scope:
+        expires = PUSH_SESSION_EXPIRES
+    if (not repository and not auto_scope) or not tag:
         return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
-    if not _safe_repository(repository):
+    if repository and not _safe_repository(repository):
         return api_fail(message=i18n_text(MSG_CONTAINER_REPOSITORY_INVALID, fallback="仓库地址格式不正确"))
     if not TAG_RE.match(tag):
         return api_fail(message=i18n_text(MSG_CONTAINER_TAG_INVALID, fallback="镜像标签格式不正确"))
@@ -1041,18 +1046,21 @@ def create_push_session(request: HttpRequest) -> HttpResponse:
     salt = secrets.token_hex(16)
     hashed_password = _hash_push_password(password, salt)
     user = get_user_by_id(get_user_id_from_request(request))
+    if auto_scope and not repository:
+        tag = ""
     session = ContainerImagePushSession.objects.create(
         repository=repository,
         tag=tag,
         architecture=architecture,
         purpose="push",
+        auto_scope=auto_scope,
         username=username,
         password_hash=hashed_password,
         password_salt=salt,
         expires_at=timezone.now() + timedelta(seconds=expires),
         creator=user,
     )
-    default_audit_publisher.write_audit(user, "签发Docker Push临时会话", "容器镜像管理", f"{repository}:{tag} expires={expires}")
+    default_audit_publisher.write_audit(user, "签发Docker Push临时会话", "容器镜像管理", f"{repository or '(首次推送绑定)'}:{tag} expires={expires}")
     return api_success(
         data=_push_session_to_dict(session, password),
         message=i18n_text(MSG_CONTAINER_PUSH_SESSION_CREATED, fallback="Push临时会话已签发"),
@@ -1180,6 +1188,9 @@ def registry_auth_request(request: HttpRequest) -> HttpResponse:
         return response
     if not secrets.compare_digest(session.password_hash, _hash_push_password(password, session.password_salt)):
         return HttpResponse(status=403)
+    if session.auto_scope:
+        from src.apps.container_image.services.auto_push import authorize_auto_push
+        return authorize_auto_push(session, request)
     repository = _registry_repository_from_request(request)
     if repository and repository != session.repository:
         return HttpResponse(status=403)
@@ -1191,6 +1202,20 @@ def registry_auth_request(request: HttpRequest) -> HttpResponse:
     response = HttpResponse(status=204)
     response["X-Registry-Repository"] = session.repository
     return response
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def get_push_session(request: HttpRequest, session_id: str) -> HttpResponse:
+    try:
+        UUID(str(session_id))
+    except (TypeError, ValueError):
+        return HttpResponse(status=404)
+    session = ContainerImagePushSession.objects.filter(id=session_id, creator_id=get_user_id_from_request(request)).first()
+    if not session or session.purpose != "push":
+        return HttpResponse(status=404)
+    if session.status == "active" and session.expires_at <= timezone.now():
+        session.status = "expired"
+    return api_success(data=_push_session_to_dict(session))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def create_import_task(request: HttpRequest) -> HttpResponse:
     """创建公网镜像拉取导入任务并在后台启动执行。
@@ -1362,23 +1387,22 @@ def sync_pushed_image(request: HttpRequest) -> HttpResponse:
     if digest and not _validate_digest(digest):
         return api_fail(message=i18n_text(MSG_CONTAINER_DIGEST_INVALID, fallback="镜像摘要格式不正确"))
     registry_config = get_registry_config()
-    manifest_object = ""
-    if digest:
-        manifest_object = repository_manifest_revision_link(repository, digest)
-        if not file_exists_in_s3(manifest_object):
-            blob_object = registry_blob_object(digest)
-            if not file_exists_in_s3(blob_object):
-                return api_fail(message=i18n_text(MSG_CONTAINER_MANIFEST_NOT_FOUND, fallback="Registry中未找到该摘要对应的Manifest"))
-            manifest_object = blob_object
-    else:
-        manifest_object = repository_manifest_tag_current_link(repository, tag)
-        if not file_exists_in_s3(manifest_object):
-            manifest_object = ""
-        elif not digest:
-            digest = read_s3_object_text(manifest_object) or ""
-            if digest:
-                media_type = media_type or "application/vnd.docker.distribution.manifest.v2+json"
-    total_size = calculate_registry_image_size(digest, fallback_object=manifest_object)
+    # Legacy clients may still call this route. Never manufacture a ready
+    # record from user-entered metadata or a globally existing unrelated blob.
+    manifest_object = repository_manifest_tag_current_link(repository, tag)
+    actual_digest = read_s3_object_text(manifest_object, max_bytes=128) or ""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", actual_digest) or (digest and digest != actual_digest):
+        return api_fail(message=i18n_text(MSG_CONTAINER_MANIFEST_NOT_FOUND, fallback="Registry中未找到该摘要对应的Manifest"))
+    digest = actual_digest
+    from src.apps.container_image.services.auto_push import _metadata
+    try:
+        metadata = _metadata(repository, digest)
+    except (FileNotFoundError, ValueError, KeyError, TypeError, OSError):
+        return api_fail(message=i18n_text(MSG_CONTAINER_MANIFEST_NOT_FOUND, fallback="Registry中未找到该摘要对应的Manifest"))
+    architecture = metadata["architecture"]
+    media_type = metadata["media_type"]
+    total_size = metadata["total_size"]
+    manifest_object = repository_manifest_revision_link(repository, digest)
     user = get_user_by_id(get_user_id_from_request(request))
     with transaction.atomic():
         image = ContainerImage.objects.filter(repository=repository, tag=tag, architecture=architecture).first()
@@ -1397,6 +1421,8 @@ def sync_pushed_image(request: HttpRequest) -> HttpResponse:
             image.object_prefix = _image_object_prefix(str(image.id))
         image.digest = digest
         image.media_type = media_type
+        image.platforms = metadata["platforms"]
+        image.config_object = metadata["config_object"]
         image.source_type = "docker_push"
         image.source_reference = get_registry_push_reference(repository, tag)
         base_prefix = f"{registry_config['storage_prefix']}/" if registry_config["storage_prefix"] else ""

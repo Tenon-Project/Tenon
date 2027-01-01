@@ -6,6 +6,7 @@ from src.apps.core.contracts.modules import (
     ModuleManifest,
     PermissionRequirement,
     RouteSpec,
+    SchedulerJobSpec,
     WebSocketActionSpec,
 )
 from src.apps.container_image.permissions import PERMISSION_CATEGORIES, PERMISSIONS
@@ -53,6 +54,7 @@ MODULE_MANIFEST = ModuleManifest(
     permissions=PERMISSIONS,
     permission_categories=PERMISSION_CATEGORIES,
     routes=(RouteSpec("container-images", "api/container-images/", permission=PermissionRequirement.any("container_image.manage")),),
+    scheduler_jobs=(SchedulerJobSpec("container_image.auto_push_reconcile", PermissionRequirement.internal("run_scheduler"), interval_seconds=10, worker_queue="container_image"),),
     websocket_actions=(
         WebSocketActionSpec(
             "node_client",

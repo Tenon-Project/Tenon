@@ -16,6 +16,7 @@ urlpatterns = [
     path('push-sessions', views.ContainerImagePushSessionsAPIView.as_view(), name='container-image-push-sessions'),
     path('pull-sessions', views.ContainerImagePullSessionsAPIView.as_view(), name='container-image-pull-sessions'),
     path('push-sessions/<str:session_id>/revoke', views.ContainerImagePushSessionRevokeAPIView.as_view(), name='container-image-push-session-revoke'),
+    path('push-sessions/<str:session_id>', views.ContainerImagePushSessionDetailAPIView.as_view(), name='container-image-push-session-detail'),
     path('imports', views.ContainerImageImportsAPIView.as_view(), name='container-image-imports'),
     path('imports/<str:task_id>/retry', views.ContainerImageImportRetryAPIView.as_view(), name='container-image-import-retry'),
     path('imports/<str:task_id>', views.ContainerImageImportDetailAPIView.as_view(), name='container-image-import-detail'),
