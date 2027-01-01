@@ -25,14 +25,14 @@
 
 | 模块 | 仓库 | 说明 |
 |---|---|---|
-| **控制面板（本仓库）** | [skyfsj/Tenon](https://github.com/skyfsj/Tenon) | Django 5.2 + Channels 后端、协议契约、插件宿主与部署编排 |
-| **Web 控制台** | [skyfsj/Tenon-UI](https://github.com/skyfsj/Tenon-UI) | Vue 3 + Vuetify 3 + TypeScript 前端 SPA（`web_develop/`） |
-| **节点探针** | [skyfsj/Tenon-Node](https://github.com/skyfsj/Tenon-Node) | 轻量级跨平台节点代理与 CLI（`node/`） |
-| **验证码插件组** | [skyfsj/Tenon-Captcha](https://github.com/skyfsj/Tenon-Captcha) | 图形验证码、Turnstile、hCaptcha、reCAPTCHA、腾讯防水墙 |
-| **OAuth2 插件组** | [skyfsj/Tenon-OAuth2](https://github.com/skyfsj/Tenon-OAuth2) | GitHub / Google / Microsoft 第三方登录适配器 |
-| **消息通知插件组** | [skyfsj/Tenon-Message](https://github.com/skyfsj/Tenon-Message) | SMTP、飞书、企业微信、阿里云短信通知渠道 |
-| **训练任务插件组** | [skyfsj/Tenon-Training](https://github.com/skyfsj/Tenon-Training) | 训练调度、工作区运行时、CVAT 标注集成与多运行器 |
-| **UPS 电源插件组** | [skyfsj/Tenon-UPS](https://github.com/skyfsj/Tenon-UPS) | NUT 多架构运行时、UPS 状态监控与品牌协议驱动 |
+| **控制面板（本仓库）** | [Tenon-Project/Tenon](https://github.com/Tenon-Project/Tenon) | Django 5.2 + Channels 后端、协议契约、插件宿主与部署编排 |
+| **Web 控制台** | [Tenon-Project/Tenon-UI](https://github.com/Tenon-Project/Tenon-UI) | Vue 3 + Vuetify 3 + TypeScript 前端 SPA（`web_develop/`） |
+| **节点探针** | [Tenon-Project/Tenon-Node](https://github.com/Tenon-Project/Tenon-Node) | 轻量级跨平台节点代理与 CLI（`node/`） |
+| **验证码插件组** | [Tenon-Project/Tenon-Captcha](https://github.com/Tenon-Project/Tenon-Captcha) | 图形验证码、Turnstile、hCaptcha、reCAPTCHA、腾讯防水墙 |
+| **OAuth2 插件组** | [Tenon-Project/Tenon-OAuth2](https://github.com/Tenon-Project/Tenon-OAuth2) | GitHub / Google / Microsoft 第三方登录适配器 |
+| **消息通知插件组** | [Tenon-Project/Tenon-Message](https://github.com/Tenon-Project/Tenon-Message) | SMTP、飞书、企业微信、阿里云短信通知渠道 |
+| **训练任务插件组** | [Tenon-Project/Tenon-Training](https://github.com/Tenon-Project/Tenon-Training) | 训练调度、工作区运行时、CVAT 标注集成与多运行器 |
+| **UPS 电源插件组** | [Tenon-Project/Tenon-UPS](https://github.com/Tenon-Project/Tenon-UPS) | NUT 多架构运行时、UPS 状态监控与品牌协议驱动 |
 
 ## 核心能力
 
@@ -58,7 +58,7 @@
 ### 方式一：Docker Compose（推荐）
 
 ```bash
-git clone --recursive https://github.com/skyfsj/Tenon.git
+git clone --recursive https://github.com/Tenon-Project/Tenon.git
 cd Tenon
 cp .env.example .env
 
@@ -81,7 +81,7 @@ docker compose --env-file .env.lite -f docker-compose.lite.yml up -d --build
 
 ```bash
 # 1. 拉取主仓及全部子模块
-git clone --recursive https://github.com/skyfsj/Tenon.git
+git clone --recursive https://github.com/Tenon-Project/Tenon.git
 cd Tenon
 
 # 2. 准备 Python 环境
