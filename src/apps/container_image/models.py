@@ -32,6 +32,8 @@ class DockerRegistryAccount(models.Model):
     protocol = models.CharField("协议", max_length=8, choices=PROTOCOL_CHOICES, default="https")
     username = models.CharField("认证用户名", max_length=256, blank=True, default="")
     encrypted_password = models.TextField("加密密码", blank=True, default="", help_text="AES-256-GCM 加密后的密码，API 响应中不返回")
+    proxy_url = models.CharField("Docker Hub 专用代理", max_length=500, blank=True, default="", db_default="")
+    encrypted_proxy_credentials = models.TextField(blank=True, default="", db_default="", editable=False)
     auth_enabled = models.BooleanField("需要认证", default=False, help_text="是否需要用户名/密码认证")
     is_default = models.BooleanField("默认仓库", default=False, help_text="是否为默认 Docker Hub 仓库账户")
     is_insecure = models.BooleanField("不安全仓库", default=False, help_text="是否为 HTTP 不安全仓库（需节点显式允许）")

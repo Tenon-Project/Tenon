@@ -54,7 +54,8 @@ def copy_duplex(left: socket.socket, right: socket.socket) -> None:
 
 
 @pytest.mark.parametrize("scheme",["http","https","socks5","socks5h"])
-def test_connect_auth_tls_and_pinned_host(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,scheme: str) -> None:
+@pytest.mark.parametrize("remote_dns",[False,True])
+def test_connect_auth_tls_and_pinned_host(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,scheme: str,remote_dns: bool) -> None:
     """真实 CONNECT、内层证书和 HTTP Host 都绑定到各自的对象。"""
     openssl = shutil.which("openssl")
     assert openssl, "TLS 验收需要 openssl"
@@ -72,12 +73,13 @@ def test_connect_auth_tls_and_pinned_host(tmp_path: pathlib.Path, monkeypatch: p
     tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key)
     origin.socket=tls.wrap_socket(origin.socket,server_side=True)
     with serving(origin) as port:
+        destination = "origin.example" if remote_dns else "127.0.0.1"
         class Connect(socketserver.StreamRequestHandler):
             def handle(self):
                 line=self.rfile.readline(2048).strip()
                 headers=http.client.parse_headers(self.rfile)
                 seen.append((line, headers["Proxy-Authorization"]))
-                if line!=f"CONNECT 127.0.0.1:{port} HTTP/1.1".encode():
+                if line!=f"CONNECT {destination}:{port} HTTP/1.1".encode():
                     return
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as peer:
                     self.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
@@ -103,8 +105,8 @@ def test_connect_auth_tls_and_pinned_host(tmp_path: pathlib.Path, monkeypatch: p
                 elif at==bytes([3]):host=inp.read(inp.read(1)[0]).decode("ascii")
                 else:return
                 dest=int.from_bytes(inp.read(2),"big")
-                if (host,dest)!=("127.0.0.1",port):return
-                seen.append(("numeric_socks",dest))
+                if (host,dest)!=(destination,port):return
+                seen.append(("dns_socks" if remote_dns else "numeric_socks",dest))
                 with socket.create_connection(("127.0.0.1",port),timeout=2) as peer:
                     out.write(bytes([5,0,0,1,127,0,0,1,0,1]))
                     copy_duplex(self.connection,peer)
@@ -115,9 +117,9 @@ def test_connect_auth_tls_and_pinned_host(tmp_path: pathlib.Path, monkeypatch: p
             target=ResolvedOutboundUrl("origin.example","127.0.0.1",port,f"https://origin.example:{port}/index","https")
             route=proxy.ProxyRoute(scheme+"://relay.example",("proxy","example"))
             import httpx
-            transport=proxy.TunnelTransport(target,route,tls=ssl.create_default_context(cafile=str(cert)))
+            transport=proxy.TunnelTransport(proxy.ProxyDnsTarget(target.host,port) if remote_dns else target,route,tls=ssl.create_default_context(cafile=str(cert)))
             with httpx.Client(transport=transport,trust_env=False,timeout=3) as client:
                 assert client.get(target.url).content==b"index"
-    first=("numeric_socks",port) if scheme.startswith("socks") else (f"CONNECT 127.0.0.1:{port} HTTP/1.1".encode(),"Basic "+base64.b64encode(b"proxy:example").decode())
+    first=(("dns_socks" if remote_dns else "numeric_socks"),port) if scheme.startswith("socks") else (f"CONNECT {destination}:{port} HTTP/1.1".encode(),"Basic "+base64.b64encode(b"proxy:example").decode())
     assert seen == [first,
                     (f"origin.example:{port}",None)]

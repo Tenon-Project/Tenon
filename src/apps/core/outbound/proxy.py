@@ -63,6 +63,21 @@ class ProxyRoute:
         return scheme, ResolvedOutboundHost(host, ip, port)
 
 
+@dataclass(frozen=True)
+class ProxyDnsTarget:
+    """由可信调用方预先限定官方域名的目标；只在代理端解析 DNS。
+
+    普通包源仍使用 ResolvedOutboundUrl 固定数字 IP，不可用此类型代替任意 URL 校验。
+    """
+
+    host: str
+    port: int = 443
+
+    @property
+    def address(self) -> str:
+        return self.host
+
+
 class _TlsStream(httpcore.NetworkStream):
     """由连接阶段决定验证哪个逻辑主机，而不是对固定 IP 做错误的证书校验。"""
 
@@ -93,7 +108,7 @@ class _TlsStream(httpcore.NetworkStream):
 class _PinnedBackend(httpcore.NetworkBackend):
     """httpcore 的 TCP 连接只允许落到已解析的单个代理端点。"""
 
-    def __init__(self, proxy: ResolvedOutboundHost, target: ResolvedOutboundUrl, tls_proxy: bool) -> None:
+    def __init__(self, proxy: ResolvedOutboundHost, target: ResolvedOutboundUrl | ProxyDnsTarget, tls_proxy: bool) -> None:
         self.proxy = proxy
         self.names = (((proxy.host, proxy.host),) if tls_proxy else ()) + ((target.address, target.host),)
 
@@ -127,7 +142,7 @@ class _Body(httpx.SyncByteStream):
 class TunnelTransport(httpx.BaseTransport):
     """基于 httpcore 的 HTTPS-over-HTTP(S)/SOCKS；不使用环境代理或远程 DNS。"""
 
-    def __init__(self, target: ResolvedOutboundUrl, route: ProxyRoute, *,
+    def __init__(self, target: ResolvedOutboundUrl | ProxyDnsTarget, route: ProxyRoute, *,
                  tls: ssl.SSLContext | None = None) -> None:
         self.target = target
         scheme, proxy = route.resolve()

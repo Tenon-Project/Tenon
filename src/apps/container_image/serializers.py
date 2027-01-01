@@ -246,6 +246,7 @@ class RegistryInfoDataSerializer(PassthroughRepresentationMixin, serializers.Ser
     registry_host = serializers.CharField(required=False, allow_blank=True, help_text="镜像仓库主机")
     storage_prefix = serializers.CharField(required=False, allow_blank=True, help_text="镜像仓库存储前缀")
     requires_login = serializers.BooleanField(required=False, help_text="镜像仓库是否需要登录")
+    auth_configured = serializers.BooleanField(required=False, help_text="Docker Hub 账号认证是否已配置")
     sample_repository = serializers.CharField(required=False, allow_blank=True, help_text="镜像仓库示例仓库地址")
     sample_tag = serializers.CharField(required=False, allow_blank=True, help_text="镜像仓库示例标签")
     push_reference = serializers.CharField(required=False, allow_blank=True, help_text="镜像仓库 Push 示例引用")
@@ -475,6 +476,9 @@ class RegistryAccountUpdateSerializer(serializers.Serializer):
     scope = serializers.ChoiceField(choices=REGISTRY_ACCOUNT_SCOPE_CHOICES, required=False, help_text="作用域")
     node_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="关联节点 UUID")
     is_insecure = serializers.BooleanField(required=False, help_text="是否为 HTTP 不安全仓库")
+    proxy_url = serializers.CharField(required=False, allow_blank=True, max_length=500, help_text="默认 Docker Hub 专用 HTTP/HTTPS/SOCKS5 代理，空表示直连")
+    proxy_username = serializers.CharField(required=False, allow_blank=True, max_length=256, write_only=True)
+    proxy_secret = serializers.CharField(required=False, allow_blank=True, max_length=512, trim_whitespace=False, write_only=True)
 
 
 class RegistryAccountDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
@@ -486,6 +490,8 @@ class RegistryAccountDataSerializer(PassthroughRepresentationMixin, serializers.
     auth_enabled = serializers.BooleanField(required=False, help_text="是否需要认证")
     username = serializers.CharField(required=False, allow_blank=True, help_text="认证用户名")
     password = serializers.CharField(required=False, allow_blank=True, help_text="脱敏后的密码")
+    proxy_url = serializers.CharField(required=False, allow_blank=True, help_text="Docker Hub 专用代理地址")
+    has_proxy_credentials = serializers.BooleanField(required=False, help_text="是否保存代理认证")
     is_default = serializers.BooleanField(required=False, help_text="是否为默认仓库账户")
     is_insecure = serializers.BooleanField(required=False, help_text="是否为 HTTP 不安全仓库")
     scope = serializers.CharField(required=False, allow_blank=True, help_text="作用域")
@@ -501,6 +507,8 @@ class RegistryAccountDataSerializer(PassthroughRepresentationMixin, serializers.
 class RegistryAccountVerifyResultSerializer(PassthroughRepresentationMixin, serializers.Serializer):
     """仓库账户验证结果。"""
     id = serializers.IntegerField(required=False, help_text="仓库账户 ID")
+    success = serializers.BooleanField(required=False, help_text="连接验证是否成功")
+    message = serializers.CharField(required=False, allow_blank=True, help_text="验证结果说明")
     status = serializers.CharField(required=False, allow_blank=True, help_text="验证状态")
     status_message = serializers.CharField(required=False, allow_blank=True, help_text="状态信息")
     last_verified_at = serializers.DateTimeField(required=False, allow_null=True, help_text="最后验证时间")

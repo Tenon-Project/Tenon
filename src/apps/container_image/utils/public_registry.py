@@ -1,7 +1,9 @@
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urljoin
 
 import requests
+from src.apps.container_image.utils.hub_proxy import HUB_REGISTRY, HUB_AUTH_HOST, HubProxySession, official_hub_url
+from src.apps.core.outbound.proxy import ProxyRoute
 
 from src.apps.container_image.utils.registry_storage import registry_blob_object
 from src.apps.core.validation.network_rules import (
@@ -38,7 +40,7 @@ class RegistryImportError(RuntimeError):
         self.msg_params = msg_params or {}
 
 
-def parse_image_reference(reference: str) -> dict:
+def parse_image_reference(reference: str, *, hub_proxy: bool = False) -> dict:
     """解析公网容器镜像引用并执行出站安全校验。
 
     Args:
@@ -83,7 +85,9 @@ def parse_image_reference(reference: str) -> dict:
         raise RegistryImportError("镜像仓库不能为空", "api.containerImage.sourceRepositoryRequired")
 
     try:
-        assert_outbound_host(registry.split(":")[0])
+        # 只有固定的官方 Hub 域名走专用代理时，才让代理解析 DNS。
+        if not (hub_proxy and registry == HUB_REGISTRY):
+            assert_outbound_host(registry.split(":")[0])
     except SSRFBlockedError as exc:
         raise RegistryImportError(str(exc), "api.containerImage.sourceReferenceInvalid") from exc
 
@@ -136,7 +140,7 @@ class PublicRegistryClient:
     使 Docker Hub 等仓库的认证拉取生效（提升速率限制、访问私有仓库）。
     """
 
-    def __init__(self, registry: str, repository: str, *, username: str = "", password: str = ""):
+    def __init__(self, registry: str, repository: str, *, username: str = "", password: str = "", proxy_route: ProxyRoute | None = None):
         """初始化公网镜像仓库客户端。
 
         Args:
@@ -148,7 +152,10 @@ class PublicRegistryClient:
         self.registry = registry
         self.repository = repository
         self.base_url = f"https://{registry}"
-        self.session = requests.Session()
+        if proxy_route and registry != HUB_REGISTRY:
+            raise ValueError("Docker Hub 专用代理不能用于其他仓库")
+        self.proxy_route = proxy_route
+        self.session = HubProxySession(proxy_route) if proxy_route else requests.Session()
         self.token = None
         self.username = username
         self.password = password
@@ -159,7 +166,7 @@ class PublicRegistryClient:
         Returns:
             共享认证配置与缓存 token 的新 ``PublicRegistryClient`` 实例。
         """
-        client = PublicRegistryClient(self.registry, self.repository, username=self.username, password=self.password)
+        client = PublicRegistryClient(self.registry, self.repository, username=self.username, password=self.password, proxy_route=self.proxy_route)
         client.token = self.token
         return client
 
@@ -204,8 +211,10 @@ class PublicRegistryClient:
             allow_redirects=False,
         )
         if response.status_code == 401:
-            self._authorize(response.headers.get("WWW-Authenticate", ""))
-            response.close()
+            try:
+                self._authorize(response.headers.get("WWW-Authenticate", ""))
+            finally:
+                response.close()
             response = self.session.request(
                 method,
                 url,
@@ -214,7 +223,28 @@ class PublicRegistryClient:
                 timeout=(10, 120),
                 allow_redirects=False,
             )
-        if 300 <= response.status_code < 400 and "Location" in response.headers:
+        # Docker Hub 的 Blob 通常 307 到官方 CDN；显式跟随并移除 Registry Bearer。
+        if self.registry == HUB_REGISTRY and "/blobs/" in path:
+            for _ in range(4):
+                if not 300 <= response.status_code < 400:
+                    break
+                redirect_url = urljoin(url, response.headers.get("Location", ""))
+                response.close()
+                try:
+                    host = official_hub_url(redirect_url, blob=True)
+                    if host == HUB_AUTH_HOST:
+                        raise ValueError("Blob 不得跳转到认证服务")
+                    if not self.proxy_route:
+                        assert_outbound_url(redirect_url)
+                except (ValueError, SSRFBlockedError) as exc:
+                    raise RegistryImportError("Docker Hub Blob 跳转地址不安全", "api.containerImage.redirectBlocked") from exc
+                url = redirect_url
+                response = self.session.request(method, url, headers={}, stream=stream, timeout=(10, 120), allow_redirects=False,
+                                                **({"blob": True} if self.proxy_route else {}))
+            if 300 <= response.status_code < 400:
+                response.close()
+                raise RegistryImportError("Docker Hub Blob 跳转次数超限", "api.containerImage.redirectBlocked")
+        elif 300 <= response.status_code < 400 and "Location" in response.headers:
             redirect_url = response.headers["Location"]
             try:
                 assert_outbound_url(redirect_url)
@@ -247,15 +277,19 @@ class PublicRegistryClient:
         if not realm:
             raise RegistryImportError("公网镜像仓库鉴权信息不完整", "api.containerImage.publicRegistryAuthInvalid")
         try:
-            assert_outbound_url(realm)
-        except SSRFBlockedError as exc:
+            if self.registry == HUB_REGISTRY and official_hub_url(realm) != HUB_AUTH_HOST:
+                raise ValueError("Docker Hub Token 服务非官方地址")
+            if not self.proxy_route:
+                assert_outbound_url(realm)
+        except (ValueError, SSRFBlockedError) as exc:
             raise RegistryImportError(f"鉴权 realm 地址不安全: {exc}", "api.containerImage.authRealmBlocked") from exc
         params = {
             "service": challenge.get("service", ""),
             "scope": challenge.get("scope") or f"repository:{self.repository}:pull",
         }
         auth = (self.username, self.password) if self.username and self.password else None
-        response = self.session.get(realm, params={k: v for k, v in params.items() if v}, auth=auth, timeout=(10, 60))
+        response = self.session.get(realm, params={k: v for k, v in params.items() if v}, auth=auth, timeout=(10, 60),
+                                    allow_redirects=self.registry != HUB_REGISTRY)
         if response.status_code >= 400:
             raise RegistryImportError(
                 f"公网镜像仓库Token获取失败: {response.status_code}",
@@ -304,9 +338,12 @@ class PublicRegistryClient:
         length = int(response.headers.get("Content-Length") or -1)
         content_type = response.headers.get("Content-Type") or "application/octet-stream"
         raw = response.raw
-        raw.decode_content = True
-        ok = upload_stream_to_s3(raw, object_name, length=length, content_type=content_type)
-        response.close()
+        if not self.proxy_route:
+            raw.decode_content = True
+        try:
+            ok = upload_stream_to_s3(raw, object_name, length=length, content_type=content_type)
+        finally:
+            response.close()
         if not ok:
             raise RegistryImportError(
                 f"Blob写入S3存储失败: {digest}",
@@ -316,7 +353,7 @@ class PublicRegistryClient:
         return object_name, max(length, 0)
 
 
-def default_target_from_source(reference: str) -> tuple[str, str]:
+def default_target_from_source(reference: str, *, hub_proxy: bool = False) -> tuple[str, str]:
     """根据源镜像引用推导本地仓库中的默认目标仓库与标签。
 
     Args:
@@ -325,7 +362,7 @@ def default_target_from_source(reference: str) -> tuple[str, str]:
     Returns:
         ``(repository, tag)`` 二元组。
     """
-    parsed = parse_image_reference(reference)
+    parsed = parse_image_reference(reference, hub_proxy=hub_proxy)
     repository = parsed["repository"]
     if parsed["registry"] != "registry-1.docker.io":
         host = urlsplit(f"//{parsed['registry']}").netloc.replace(":", "_")

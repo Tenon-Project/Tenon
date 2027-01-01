@@ -978,6 +978,8 @@ def get_registry_info(request: HttpRequest) -> HttpResponse:
     Returns:
         仓库配置信息 API 响应。
     """
+    from src.apps.container_image.utils.hub_proxy import default_hub_account
+    hub_account = default_hub_account()
     registry_config = get_registry_config()
     try:
         ensure_bucket_exists(get_s3_client())
@@ -995,6 +997,7 @@ def get_registry_info(request: HttpRequest) -> HttpResponse:
         "registry_host": registry_config["host"],
         "storage_prefix": registry_config["storage_prefix"] or "/",
         "requires_login": True,
+        "auth_configured": bool(hub_account and hub_account.auth_enabled and hub_account.username and hub_account.encrypted_password),
         "sample_repository": sample_repository,
         "sample_tag": sample_tag,
         "push_reference": push_reference,
@@ -1204,15 +1207,17 @@ def create_import_task(request: HttpRequest) -> HttpResponse:
     source_reference = (req_json.get("source_reference") or req_json.get("source") or "").strip()
     if not source_reference:
         return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    from src.apps.container_image.utils.hub_proxy import HUB_REGISTRY, default_hub_account, registry_account_matches
+    hub_account = default_hub_account()
+    use_hub_proxy = bool(hub_account and hub_account.proxy_url)
     try:
-        default_repository, default_tag = default_target_from_source(source_reference)
+        parsed_source = parse_image_reference(source_reference, hub_proxy=use_hub_proxy)
+        default_repository, default_tag = default_target_from_source(source_reference, hub_proxy=use_hub_proxy)
     except RegistryImportError as e:
         return api_fail(message=i18n_text(e.msg_key, fallback=str(e), **(e.msg_params or {})))
     target_repository = (req_json.get("target_repository") or default_repository).strip()
     target_tag = (req_json.get("target_tag") or default_tag or "latest").strip()
     architecture = (req_json.get("architecture") or "multi").strip()
-    if not _safe_source_reference(source_reference):
-        return api_fail(message=i18n_text(MSG_CONTAINER_SOURCE_REF_INVALID, fallback="公网镜像引用格式不正确"))
     if not _safe_repository(target_repository):
         return api_fail(message=i18n_text(MSG_CONTAINER_TARGET_REPO_INVALID, fallback="目标仓库地址格式不正确"))
     if not TAG_RE.match(target_tag):
@@ -1225,9 +1230,13 @@ def create_import_task(request: HttpRequest) -> HttpResponse:
     if registry_account_id:
         from src.apps.container_image.models import DockerRegistryAccount
         try:
-            registry_account = DockerRegistryAccount.objects.get(id=int(registry_account_id), auth_enabled=True, status="active")
+            registry_account = DockerRegistryAccount.objects.get(id=int(registry_account_id))
         except (DockerRegistryAccount.DoesNotExist, TypeError, ValueError):
-            registry_account = None
+            return api_fail(message="选定仓库账户不存在", http_status=400)
+        if not registry_account_matches(parsed_source["registry"], registry_account):
+            return api_fail(message="选定仓库账户与源镜像仓库地址不匹配", http_status=400)
+    elif parsed_source["registry"] == HUB_REGISTRY and hub_account and (hub_account.proxy_url or hub_account.auth_enabled):
+        registry_account = hub_account
     task = ContainerImageImportTask.objects.create(
         source_reference=source_reference,
         target_repository=target_repository,

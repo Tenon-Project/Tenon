@@ -17,6 +17,9 @@ from django.utils import timezone
 
 from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.container_image.models import DockerRegistryAccount
+from src.apps.container_image.utils.hub_proxy import HubProxySession, HUB_PROXY_SECRET_DOMAIN, hub_proxy_route
+from src.apps.core.outbound.credentials import encrypt_pair
+from src.apps.core.outbound.proxy import ProxyRoute, proxy_endpoint
 from src.apps.container_image.utils.crypto import (
     decrypt_registry_password,
     encrypt_registry_password,
@@ -218,6 +221,8 @@ def _account_to_dict(account: DockerRegistryAccount, *, include_password: bool =
         "auth_enabled": account.auth_enabled,
         "username": account.username,
         "password": mask_registry_password(account.encrypted_password) if not include_password else "",
+        "proxy_url": account.proxy_url,
+        "has_proxy_credentials": bool(account.encrypted_proxy_credentials),
         "is_default": account.is_default,
         "is_insecure": account.is_insecure,
         "scope": account.scope,
@@ -254,7 +259,7 @@ def _get_registry_auth_config(account: DockerRegistryAccount) -> dict:
     }
 
 
-def _verify_registry_connection(registry_url: str, protocol: str, username: str, password: str) -> tuple[bool, str]:
+def _verify_registry_connection(registry_url: str, protocol: str, username: str, password: str, *, proxy_route: ProxyRoute | None = None) -> tuple[bool, str]:
     """验证仓库连接和凭证有效性。
 
     使用 Docker Registry v2 API 的 /v2/ 端点进行验证。
@@ -273,11 +278,13 @@ def _verify_registry_connection(registry_url: str, protocol: str, username: str,
     # Docker Hub 使用 registry-1.docker.io 作为 API 端点
     api_host = normalized
     is_docker_hub = normalized in DOCKER_HUB_ALIASES
+    if proxy_route and not is_docker_hub:
+        return False, "Docker Hub 专用代理不能用于其他仓库"
     if is_docker_hub:
         api_host = "registry-1.docker.io"
 
     base_url = f"{'https' if is_docker_hub else protocol}://{api_host}"
-    session = requests.Session()
+    session = HubProxySession(proxy_route) if proxy_route else requests.Session()
 
     try:
         response = session.get(f"{base_url}/v2/", allow_redirects=not is_docker_hub, timeout=REGISTRY_VERIFY_TIMEOUT)
@@ -628,10 +635,11 @@ def update_registry_account(request, *, account_id: int) -> dict:
     account = DockerRegistryAccount.objects.select_related("node").filter(id=account_id).first()
     if not account:
         return api_fail(message="仓库账户不存在", code="NOT_FOUND", http_status=404)
-    if account.is_default:
-        return api_fail(message="默认仓库账户不可修改", code="VALIDATION_ERROR", http_status=400)
-
     data = request.validated_data
+    if account.is_default:
+        return _update_default_hub(account, data, user_id)
+    if any(field in data for field in ("proxy_url", "proxy_username", "proxy_secret")):
+        return api_fail(message="仅默认 Docker Hub 账户可配置专用代理", code="VALIDATION_ERROR", http_status=400)
     updated_fields: list[str] = []
 
     if "name" in data:
@@ -738,6 +746,53 @@ def update_registry_account(request, *, account_id: int) -> dict:
     return api_success(data=_account_to_dict(account))
 
 
+def _update_default_hub(account: DockerRegistryAccount, data: dict, user_id: int):
+    """默认仓库的身份、协议和作用域固定，仅允许配置认证与专用代理。"""
+    allowed = {"auth_enabled", "username", "password", "proxy_url", "proxy_username", "proxy_secret"}
+    if set(data) - allowed or account.registry_url != "docker.io" or account.protocol != "https" or account.scope != "global":
+        return api_fail(message="默认 Docker Hub 仓库地址、协议及作用域不可修改", code="VALIDATION_ERROR", http_status=400)
+
+    old_proxy = account.proxy_url
+    new_proxy = str(data.get("proxy_url", old_proxy)).strip()
+    try:
+        if new_proxy:
+            proxy_endpoint(new_proxy)
+        if "proxy_username" in data or "proxy_secret" in data:
+            pair = (str(data.get("proxy_username", "")), str(data.get("proxy_secret", "")))
+            if (pair[0] or pair[1]) and not new_proxy:
+                raise ValueError("请先填写代理地址")
+            account.encrypted_proxy_credentials = encrypt_pair(HUB_PROXY_SECRET_DOMAIN, pair)
+        elif new_proxy != old_proxy or not new_proxy:
+            # 换代理地址不得把旧代理密码自动发给不同的代理服务。
+            account.encrypted_proxy_credentials = ""
+        account.proxy_url = new_proxy
+
+        old_username = account.username
+        account.auth_enabled = bool(data.get("auth_enabled", account.auth_enabled))
+        account.username = str(data.get("username", old_username)).strip()
+        password = str(data.get("password", ""))
+        if password:
+            account.encrypted_password = encrypt_registry_password(password)
+        elif account.username != old_username:
+            account.encrypted_password = ""
+        if account.auth_enabled and (not account.username or not account.encrypted_password):
+            raise ValueError("启用 Docker Hub 认证时需填写用户名和 Token")
+        route = hub_proxy_route(account)
+        verify_username = account.username if account.auth_enabled else ""
+        verify_password = decrypt_registry_password(account.encrypted_password) if account.auth_enabled else ""
+    except ValueError as exc:
+        return api_fail(message=str(exc), code="VALIDATION_ERROR", http_status=400)
+
+    # 代理不通时仍保留用户配置，供后续手动重试；从不静默退回直连。
+    ok, msg = _verify_registry_connection("docker.io", "https", verify_username, verify_password, proxy_route=route)
+    account.status = "active" if ok else "failed"
+    account.status_message = msg if not ok else ""
+    account.last_verified_at = timezone.now() if ok else None
+    account.save(update_fields=["auth_enabled", "username", "encrypted_password", "proxy_url", "encrypted_proxy_credentials", "status", "status_message", "last_verified_at", "updated_at"])
+    default_audit_publisher.write_audit(user_id, "更新 Docker Hub 专用代理与认证", "容器镜像", "专用代理与认证配置已更新")
+    return api_success(data=_account_to_dict(account))
+
+
 def delete_registry_account(request, *, account_id: int) -> dict:
     """删除仓库账户。
 
@@ -810,7 +865,11 @@ def verify_registry_account(request, *, account_id: int) -> dict:
     verify_username = account.username if account.auth_enabled else ""
     verify_password = decrypt_registry_password(account.encrypted_password) if account.auth_enabled and account.encrypted_password else ""
 
-    ok, msg = _verify_registry_connection(account.registry_url, account.protocol, verify_username, verify_password)
+    try:
+        route = hub_proxy_route(account)
+        ok, msg = _verify_registry_connection(account.registry_url, account.protocol, verify_username, verify_password, proxy_route=route)
+    except ValueError:
+        ok, msg = False, "Docker Hub 专用代理配置无效"
 
     account.status = "active" if ok else "failed"
     account.status_message = msg if not ok else ""
@@ -826,6 +885,8 @@ def verify_registry_account(request, *, account_id: int) -> dict:
 
     return api_success(data={
         "id": account.id,
+        "success": ok,
+        "message": msg,
         "status": account.status,
         "status_message": account.status_message,
         "last_verified_at": account.last_verified_at.isoformat() if account.last_verified_at else None,

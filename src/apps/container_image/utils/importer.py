@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from src.apps.container_image.models import ContainerImage, ContainerImageArtifact, ContainerImageImportTask
 from src.apps.container_image.utils.public_registry import PublicRegistryClient, RegistryImportError, parse_image_reference
+from src.apps.container_image.utils.hub_proxy import HUB_REGISTRY, default_hub_account, hub_proxy_route, registry_account_matches
 from src.apps.container_image.utils.registry_storage import (
     digest_for_bytes,
     manifest_json,
@@ -367,14 +368,22 @@ def import_public_image(task_id: str):
     task.save(update_fields=["status", "started_at", "error_message", "progress"])
 
     try:
-        parsed = parse_image_reference(task.source_reference)
+        hub_account = default_hub_account()
+        selected_account = task.registry_account
+        parsed = parse_image_reference(task.source_reference, hub_proxy=bool(hub_account and hub_account.proxy_url))
+        if not selected_account and parsed["registry"] == HUB_REGISTRY and hub_account and (hub_account.proxy_url or hub_account.auth_enabled):
+            selected_account = hub_account
+        if selected_account and not registry_account_matches(parsed["registry"], selected_account):
+            raise RegistryImportError("镜像源与仓库账户不匹配，拒绝转发凭证")
+        route = hub_proxy_route(selected_account)
         # 从关联的仓库账户获取认证信息
         username, password = "", ""
-        if task.registry_account and task.registry_account.auth_enabled:
+        if selected_account and selected_account.auth_enabled:
             from src.apps.container_image.utils.crypto import decrypt_registry_password
-            username = task.registry_account.username
-            password = decrypt_registry_password(task.registry_account.encrypted_password)
-        client = PublicRegistryClient(parsed["registry"], parsed["repository"], username=username, password=password)
+            username = selected_account.username
+            password = decrypt_registry_password(selected_account.encrypted_password)
+        client = PublicRegistryClient(parsed["registry"], parsed["repository"], username=username, password=password,
+                                      **({"proxy_route": route} if route else {}))
         manifest_bytes, media_type, remote_digest = client.get_manifest(parsed["reference"])
         manifest_digest = digest_for_bytes(manifest_bytes)
         if remote_digest and remote_digest != manifest_digest:
