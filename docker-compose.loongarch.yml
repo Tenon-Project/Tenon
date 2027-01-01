@@ -256,6 +256,8 @@ services:
       REGISTRY_STORAGE_S3_V4AUTH: 'true'
       REGISTRY_HTTP_ADDR: ':5000'
       REGISTRY_STORAGE_DELETE_ENABLED: 'true'
+      REGISTRY_STORAGE_REDIRECT_DISABLE: 'true'
+      REGISTRY_HTTP_RELATIVEURLS: 'true'
     depends_on:
       - rustfs
     networks:

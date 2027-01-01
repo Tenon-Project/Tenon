@@ -22,6 +22,25 @@ SERVICE_PROXY_TEMPLATE = REPO_ROOT / "deploy/nginx/service-proxy.conf.template"
 ENTRYPOINT_SH = REPO_ROOT / "deploy/nginx/entrypoint.sh"
 
 
+def test_registry_auth_subrequest_preserves_public_host_and_challenge() -> None:
+    """Registry 必须经过鉴权，并使用 Django 可识别的公网 Host。"""
+    text = DEFAULT_CONF.read_text(encoding="utf-8")
+    auth = text.split("location = /_registry_auth {", 1)[1].split("}", 1)[0]
+    registry = text.split("location /v2/ {", 1)[1].split("}", 1)[0]
+    assert "internal;" in auth
+    assert "proxy_set_header Host $http_host;" in auth
+    assert "proxy_pass_request_body off;" in auth
+    assert 'proxy_set_header Content-Length "";' in auth
+    assert "client_max_body_size 0;" in auth
+    assert "auth_request /_registry_auth;" in registry
+    assert "proxy_set_header Host $http_host;" in registry
+    assert "add_header WWW-Authenticate" not in registry
+    for compose in ("docker-compose.yml", "docker-compose.dev.yml", "docker-compose.loongarch.yml"):
+        env = yaml.safe_load((REPO_ROOT / compose).read_text(encoding="utf-8"))["services"]["registry"]["environment"]
+        assert env["REGISTRY_STORAGE_REDIRECT_DISABLE"] == "true"
+        assert env["REGISTRY_HTTP_RELATIVEURLS"] == "true"
+
+
 def _issue_cert_pair(
     dns_names: list[str],
     *,

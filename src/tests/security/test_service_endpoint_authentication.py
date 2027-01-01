@@ -48,6 +48,7 @@ class ServiceEndpointAuthenticationTests(TestCase):
             response = ContainerImageRegistryAuthAPIView.as_view()(request)
 
         assert response.status_code == 401
+        assert response["WWW-Authenticate"] == 'Basic realm="Tenon Container Registry"'
         handler.assert_not_called()
 
     def test_registry_auth_accepts_active_push_session_basic_credentials(self):

@@ -129,4 +129,10 @@ def exception_handler(exc, context):
         kwargs = {"http_status": status_code}
         if isinstance(code, str) and code.isupper():
             kwargs["code"] = code
-        return api_fail(message=str(msg), **kwargs)
+        wrapped = api_fail(message=str(msg), **kwargs)
+        # 业务 JSON 信封不能丢失 HTTP 协议头；Docker Registry Basic、Bearer
+        # 客户端依赖认证质询，限流客户端依赖 Retry-After。
+        for header in ("WWW-Authenticate", "Retry-After"):
+            if header in response:
+                wrapped[header] = response[header]
+        return wrapped

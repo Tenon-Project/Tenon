@@ -268,6 +268,9 @@ services:
       REGISTRY_STORAGE_S3_V4AUTH: 'true'
       REGISTRY_HTTP_ADDR: ':5000'
       REGISTRY_STORAGE_DELETE_ENABLED: 'true'
+      # Registry 的 S3 端点只存在于后端网络，客户端不能访问 rustfs:9000。
+      REGISTRY_STORAGE_REDIRECT_DISABLE: 'true'
+      REGISTRY_HTTP_RELATIVEURLS: 'true'
     depends_on:
       - rustfs
     networks:

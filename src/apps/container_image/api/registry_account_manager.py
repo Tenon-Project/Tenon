@@ -36,6 +36,7 @@ from src.util.response_serializers import api_error, api_fail, api_success, i18n
 REGISTRY_URL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,511}$")
 # Docker Hub 的多种等价地址
 DOCKER_HUB_ALIASES = {"docker.io", "index.docker.io", "registry-1.docker.io"}
+REGISTRY_VERIFY_TIMEOUT = (5, 10)
 
 
 def _build_registry_sync_payload(node: Node) -> list[dict]:
@@ -271,15 +272,15 @@ def _verify_registry_connection(registry_url: str, protocol: str, username: str,
     normalized = _normalize_registry_url(registry_url)
     # Docker Hub 使用 registry-1.docker.io 作为 API 端点
     api_host = normalized
-    if normalized in DOCKER_HUB_ALIASES or normalized == "docker.io":
+    is_docker_hub = normalized in DOCKER_HUB_ALIASES
+    if is_docker_hub:
         api_host = "registry-1.docker.io"
 
-    base_url = f"{protocol}://{api_host}"
+    base_url = f"{'https' if is_docker_hub else protocol}://{api_host}"
     session = requests.Session()
-    session.timeout = (10, 30)
 
     try:
-        response = session.get(f"{base_url}/v2/", allow_redirects=True)
+        response = session.get(f"{base_url}/v2/", allow_redirects=not is_docker_hub, timeout=REGISTRY_VERIFY_TIMEOUT)
 
         if response.status_code == 200:
             # 无需认证或已认证成功
@@ -293,12 +294,15 @@ def _verify_registry_connection(registry_url: str, protocol: str, username: str,
             if www_auth.startswith("Bearer "):
                 return _verify_bearer_auth(session, www_auth, base_url, username, password)
             elif www_auth.startswith("Basic "):
+                if is_docker_hub:
+                    return False, "Docker Hub 返回了非预期的认证方式"
                 if not username or not password:
                     return False, "仓库需要 Basic 认证，请提供用户名和密码"
                 response = session.get(
                     f"{base_url}/v2/",
                     auth=(username, password),
                     allow_redirects=True,
+                    timeout=REGISTRY_VERIFY_TIMEOUT,
                 )
                 if response.status_code == 200:
                     return True, ""
@@ -342,6 +346,12 @@ def _verify_bearer_auth(
     if not realm:
         return False, "仓库认证信息不完整：缺少 realm"
 
+    is_docker_hub = base_url == "https://registry-1.docker.io"
+    if is_docker_hub:
+        parsed = urlsplit(realm)
+        if parsed.scheme != "https" or parsed.netloc != "auth.docker.io" or parsed.path != "/token":
+            return False, "Docker Hub 返回了非官方的认证地址"
+
     service = challenge.get("service", "")
     scope = challenge.get("scope") or "repository:library/scratch:pull"
 
@@ -349,7 +359,7 @@ def _verify_bearer_auth(
     auth = (username, password) if username and password else None
 
     try:
-        token_response = session.get(realm, params=params, auth=auth, allow_redirects=True)
+        token_response = session.get(realm, params=params, auth=auth, allow_redirects=not is_docker_hub, timeout=REGISTRY_VERIFY_TIMEOUT)
     except requests.ConnectionError:
         return False, "无法连接到认证服务器"
     except requests.Timeout:
@@ -368,7 +378,8 @@ def _verify_bearer_auth(
     retry_response = session.get(
         f"{base_url}/v2/",
         headers={"Authorization": f"Bearer {token}"},
-        allow_redirects=True,
+        allow_redirects=not is_docker_hub,
+        timeout=REGISTRY_VERIFY_TIMEOUT,
     )
     if retry_response.status_code == 200:
         return True, ""
