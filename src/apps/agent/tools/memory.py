@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import memory_store
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -90,27 +91,24 @@ MEMORY_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "memory_type": {
                     "type": "string",
-                    "description": (
-                        "user=用户角色/偏好；feedback=用户明确的工作方式纠正；"
-                        "project=进行中的工作/约束；reference=外部资源指针"
-                    ),
+                    "description": PARAMETERS["memory_type"],
                     "enum": ["user", "feedback", "project", "reference"],
                     "default": "project",
                 },
                 "name": {
                     "type": "string",
-                    "description": "记忆标识（会归一为 kebab-case；同标识覆盖更新）",
+                    "description": PARAMETERS["memory_key"],
                     "minLength": 2,
                     "maxLength": 80,
                 },
                 "description": {
                     "type": "string",
-                    "description": "一句话摘要（检索时判断相关性用）",
+                    "description": PARAMETERS["summary"],
                     "maxLength": 300,
                 },
                 "content": {
                     "type": "string",
-                    "description": "记忆内容（事实本身，不是时间线）",
+                    "description": PARAMETERS["memory"],
                     "minLength": 4,
                     "maxLength": 8000,
                 },
@@ -118,12 +116,11 @@ MEMORY_TOOLS: tuple[ToolSpec, ...] = (
             "required": ["name", "content"],
             "additionalProperties": False,
         },
-        risk_level=RiskLevel.READ,
+        risk_level=RiskLevel.WRITE,
         required_permission="agent.use",
         category=CATEGORY,
         timeout_seconds=15,
         handler=_tool_save,
-        plan_mode_allowed=True,
     ),
     ToolSpec(
         name="memory_recall",
@@ -136,17 +133,17 @@ MEMORY_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "memory_type": {
                     "type": "string",
-                    "description": "类型过滤",
+                    "description": PARAMETERS["type_filter"],
                     "enum": ["user", "feedback", "project", "reference"],
                 },
                 "query": {
                     "type": "string",
-                    "description": "关键词（匹配标识/摘要/内容）",
+                    "description": PARAMETERS["keyword"],
                     "maxLength": 200,
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "条数上限",
+                    "description": PARAMETERS["limit"],
                     "default": 20,
                     "minimum": 1,
                     "maximum": 100,
@@ -172,7 +169,7 @@ MEMORY_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "要删除的记忆标识",
+                    "description": PARAMETERS["forget_key"],
                     "minLength": 2,
                     "maxLength": 80,
                 },
@@ -180,12 +177,11 @@ MEMORY_TOOLS: tuple[ToolSpec, ...] = (
             "required": ["name"],
             "additionalProperties": False,
         },
-        risk_level=RiskLevel.READ,
+        risk_level=RiskLevel.DANGER,
         required_permission="agent.use",
         category=CATEGORY,
         timeout_seconds=15,
         handler=_tool_forget,
-        plan_mode_allowed=True,
     ),
 )
 

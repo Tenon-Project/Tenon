@@ -67,3 +67,36 @@ def test_trusted_node_action_origin_is_invocation_local_and_not_payload():
             assert get_node_action_origin() is None
         assert get_node_action_origin() == ("node-verified", "plugin:example:output_frame")
     assert get_node_action_origin() is None
+
+
+def test_unknown_execution_output_is_deferred_with_bounded_shared_warning():
+    from src.apps.node_manager.workers import gateway_plugin_async as mod
+    result = {"status": "deferred", "reason": "unknown_job"}
+    action = "plugin:example:output_frame"
+    event = {"action": action, "payload_json": "{}"}
+    with patch.object(mod, "FRAME_ACTIONS", frozenset({action})), \
+            patch.object(mod, "_unknown_output_next_check", 0), \
+            patch.object(mod, "monotonic", side_effect=[100, 101, 161]), \
+            patch("django.core.cache.cache.add", side_effect=[True, False]) as add, \
+            patch("src.apps.node_manager.services.output_envelope.settings_open_output", return_value={}) as opened, \
+            patch("src.apps.plugin.core.manager.plugin_manager.handle_plugin_action",
+                new=AsyncMock(return_value=result)) as handler, \
+            patch.object(mod.Log, "warning") as warn:
+        for _ in range(3):
+            mod._on_plugin_node_action("verified-node", event)
+        assert opened.call_count == 3 and handler.await_count == 3
+        assert add.call_count == 2 and warn.call_count == 1
+        assert "未确认" in warn.call_args.args[0]
+
+
+def test_unknown_deferred_result_does_not_hide_actual_gateway_error():
+    from src.apps.node_manager.workers import gateway_plugin_async as mod
+    action = "plugin:example:output_frame"
+    with patch("src.apps.node_manager.services.output_envelope.settings_open_output", return_value={}), \
+            patch("src.apps.plugin.core.manager.plugin_manager.handle_plugin_action",
+                new=AsyncMock(return_value={"error": "authenticated output frame failure"})), \
+            patch.object(mod, "_warn_deferred_unknown_output") as deferred, \
+            patch.object(mod.Log, "warning") as warn:
+        mod._on_plugin_node_action("verified-node", {"action": action, "payload_json": "{}"})
+        deferred.assert_not_called()
+        assert "处理失败" in warn.call_args.args[0]

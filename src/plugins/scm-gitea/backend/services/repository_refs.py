@@ -8,6 +8,8 @@ from __future__ import annotations
 import base64
 import re
 from collections.abc import Mapping
+from functools import lru_cache
+from time import monotonic
 
 from ..client import GiteaClient
 
@@ -263,6 +265,44 @@ def _tree_entry(item: object) -> dict:
     }
 
 
+_TREE_MODE_CACHE_LIMIT = 256
+_TREE_MODE_CACHE_TTL = 300
+
+
+@lru_cache(maxsize=_TREE_MODE_CACHE_LIMIT)
+def _tree_mode_slot(scope, organization, repository, sha, page):
+    return {}
+
+
+def _tree_mode_page(client, scope, organization, repository, sha, page):
+    slot = _tree_mode_slot(scope, organization, repository, sha, page)
+    cached = slot.get("page")
+    if cached is not None and cached[0] > monotonic():
+        return cached[1]
+
+    payload = client.request("GET", f"/repos/{organization}/{repository}/git/trees/{sha}",
+                             params={"recursive": False, "page": page, "per_page": 100})
+    if type(payload) is not dict or type(payload.get("tree")) is not list:
+        return None
+    entries = payload["tree"]
+    result = (
+        {item["path"]: (str(item.get("mode") or ""), item.get("sha"))
+         for item in reversed(entries) if type(item) is dict and isinstance(item.get("path"), str)},
+        bool(payload.get("truncated")),
+        bool(entries),
+    )
+    if (len(entries) <= 100 and ("page" not in payload or payload["page"] == page)
+            and isinstance(payload.get("truncated", False), bool)
+            and all(type(item) is dict and isinstance(item.get("path"), str)
+                    and 0 < len(item["path"]) <= MAX_PATH_LENGTH
+                    and item.get("mode") in {"040000", "40000", "100644", "100755", "120000", "160000"}
+                    and isinstance(item.get("sha"), str) and _COMMIT_SHA.fullmatch(item["sha"].lower())
+                    for item in entries)
+            and len(result[0]) == len(entries)):
+        slot["page"] = (monotonic() + _TREE_MODE_CACHE_TTL, result)
+    return result
+
+
 class RepositoryRefService:
     """按调用方绑定的只读仓库引用浏览。"""
 
@@ -341,8 +381,29 @@ class RepositoryRefService:
         )
         if not isinstance(payload, list):
             raise RepositoryRefError("commit list response is invalid")
-        items = []
+        # 预先提取全部候选 sm-u-<id> 并批量查询用户映射，消除循环内 N+1 查询
+        candidate_uids: list[int] = []
+        for item in payload:
+            account = item.get("author") if isinstance(item, Mapping) else None
+            if not isinstance(account, Mapping):
+                continue
+            login = account.get("login")
+            if isinstance(login, str) and (m := re.fullmatch(r"sm-u-([1-9][0-9]{0,18})", login)):
+                uid = int(m.group(1))
+                if uid <= 2**31 - 1:
+                    candidate_uids.append(uid)
         mappings: dict[int, object] = {}
+        batch_getter = getattr(self._bindings, "get_user_mappings", None)
+        if candidate_uids and callable(batch_getter):
+            try:
+                batch_result = batch_getter(tuple(dict.fromkeys(candidate_uids)))
+                if isinstance(batch_result, Mapping):
+                    for uid in candidate_uids:
+                        mappings[uid] = batch_result.get(uid)
+            except Exception:
+                mappings = {}
+
+        items = []
         for item in payload:
             entry = _commit_entry(item)
             # 不从提交邮箱或裸名字推断原生账号关联。
@@ -495,7 +556,7 @@ class RepositoryRefService:
                 raw = base64.b64decode(content.replace('\n', '').replace('\r', ''), validate=True)
                 raw.decode('utf-8')
                 if len(raw) == size and b'\0' not in raw and not raw.startswith(b'version https://git-lfs.github.com/spec/v1'):
-                    mode = self._file_mode(organization, repository, commit, path)
+                    mode = self._file_mode(binding, organization, repository, commit, path)
                     editable = mode in {'100644', '100755'}
             except (ValueError, UnicodeError):
                 pass
@@ -509,7 +570,7 @@ class RepositoryRefService:
             "editable": editable,
         }
 
-    def _file_mode(self, organization: str, repository: str, commit: str, path: str) -> str:
+    def _file_mode(self, binding: Mapping[str, object], organization: str, repository: str, commit: str, path: str) -> str:
         """沿路径逐段解析 Git 树条目，返回文件的 mode（不可读时为空串）。
 
         遍历不可变的 Git 树条目；contents API 会隐藏 symlink/gitlink 语义。
@@ -524,26 +585,30 @@ class RepositoryRefService:
             文件 mode（如 ``100644``）；路径任一段不可解析或中途
             出现非目录条目时返回空串。
         """
-        sha = commit
-        for index, part in enumerate(path.split('/')):
+        scope_fn = getattr(self._client, "immutable_tree_cache_scope", None)
+        provider_scope = scope_fn() if scope_fn is not None else self._client
+        scope = (provider_scope, str(binding.get("project_id") or ""),
+                 str(binding.get("code_repository_id") or ""))
+        sha = commit_sha(commit)
+        parts = path.split("/")
+        for index, part in enumerate(parts):
             entry = None
             for page in range(1, 21):
-                payload = self._client.request('GET', f'/repos/{organization}/{repository}/git/trees/{sha}',
-                    params={'recursive': False, 'page': page, 'per_page': 100})
-                if type(payload) is not dict or type(payload.get('tree')) is not list:
-                    return ''
-                entries = payload['tree']
-                entry = next((item for item in entries if type(item) is dict and item.get('path') == part), None)
-                if entry is not None or not payload.get('truncated') or not entries:
+                result = _tree_mode_page(self._client, scope, organization, repository, sha, page)
+                if result is None:
+                    return ""
+                entries, truncated, has_entries = result
+                entry = entries.get(part)
+                if entry is not None or not truncated or not has_entries:
                     break
             if entry is None:
-                return ''
-            mode = str(entry.get('mode') or '')
-            if index == len(path.split('/')) - 1:
+                return ""
+            mode, entry_sha = entry
+            if index == len(parts) - 1:
                 return mode
-            if mode not in {'040000', '40000'}:
-                return ''
-            sha = commit_sha(entry.get('sha'))
+            if mode not in {"040000", "40000"}:
+                return ""
+            sha = commit_sha(entry_sha)
         return ''
 
     def _coordinates(self, binding: Mapping[str, object]) -> tuple[str, str]:

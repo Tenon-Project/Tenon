@@ -14,9 +14,12 @@ ORM，快照事务隔离下跨连接不可见（同仓 ``test_executor.py`` 的�
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 
 import pytest
+from asgiref.sync import sync_to_async
+from django.db import connections
 
 from src.apps.agent.tools import registry
 from src.apps.agent.tools.base import RiskLevel
@@ -47,18 +50,47 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+def _close_scope_thread_connections() -> None:
+    """关闭执行资源门禁的 thread-sensitive 线程持有的 Django 连接。"""
+    _run(sync_to_async(connections.close_all, thread_sensitive=True)())
+
+
 @pytest.fixture(autouse=True)
-def _guarded(mcp_tool_guard, mcp_cache):
+def _guarded(mcp_tool_guard, mcp_cache, transactional_db):
     """自动启用注册表快照保护与缓存隔离。
 
     Args:
         mcp_tool_guard: 工具注册表快照保护 fixture。
         mcp_cache: 缓存隔离 fixture。
+        transactional_db: 确保线程连接清理先于数据库回收。
 
-    Returns:
+    Yields:
         二元组 ``(mcp_tool_guard, mcp_cache)``。
     """
-    return (mcp_tool_guard, mcp_cache)
+    try:
+        yield (mcp_tool_guard, mcp_cache)
+    finally:
+        _close_scope_thread_connections()
+
+
+def test_scope_thread_connections_are_closed_on_cleanup() -> None:
+    def probe(*, query=False):
+        database = connections["default"]
+        if query:
+            with database.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                assert cursor.fetchone() == (1,)
+        in_memory = database.vendor == "sqlite" and database.is_in_memory_db()
+        return threading.get_ident(), id(database), database.connection is not None, in_memory
+
+    before = _run(sync_to_async(probe, thread_sensitive=True)(query=True))
+    assert before[0] != threading.get_ident()
+    assert before[2] is True
+    _close_scope_thread_connections()
+    after = _run(sync_to_async(probe, thread_sensitive=True)())
+    assert after[:2] == before[:2]
+    # Django 保留内存 SQLite 连接以避免清空测试库；文件 SQLite 与 PG 必须物理关闭。
+    assert after[2] is before[3]
 
 
 def _super_subject() -> User:
@@ -398,3 +430,97 @@ __all__ = [
     "TestResolveKeyResourceScope",
     "TestUnscopableToolRefused",
 ]
+
+
+class TestResourceScopeScale:
+    """资源交集在数据库中计算，窄 Key 不读取全部可见节点。"""
+
+    def test_narrow_scope_query_parameters_do_not_scale_with_visible_nodes(self):
+        from time import perf_counter
+        from types import SimpleNamespace
+        from django.db import connection
+        from src.apps.group.manager.models import NodeGroupResolution
+
+        subject = _super_subject()
+        selected = _node('scope-direct', subject)
+        group = _group('scope-group', subject, (selected,))
+        dynamic = _node('scope-dynamic', subject)
+        NodeGroupResolution.objects.create(group=group, node=dynamic)
+        tag = Node_Tag.objects.create(tag_name='scope-tag')
+        selected.tags.add(tag)
+        expected = tuple(sorted(map(str, (selected.uuid, dynamic.uuid))))
+        scope = resolve_key_resource_scope({
+            'node_uuids': [str(selected.uuid), 'malformed-uuid', str(selected.uuid).upper()],
+            'group_ids': [str(group.pk)],
+            'tag_ids': [str(tag.pk)],
+        })
+        identity = SimpleNamespace(subject_user_id=subject.pk, client_id='scope-bench')
+        call = SimpleNamespace(tool_name='node_list', key_scope=scope, request_id='scope-bench', grant_id=None)
+        max_parameters = []
+        allowed_counts = []
+        for size in (1, 100, 10000):
+            current = Node.objects.count()
+            Node.objects.bulk_create([
+                Node(name=f'scope-filler-{idx}', creator=subject, token_hash=f'bench-h-{idx}', token_salt=f'bench-s-{idx}')
+                for idx in range(current, size + 2)
+            ], batch_size=500)
+            seen = []
+
+            def recorder(execute, sql, params, many, context):
+                seen.append(len(params or ()))
+                return execute(sql, params, many, context)
+
+            started = perf_counter()
+            with connection.execute_wrapper(recorder):
+                context = ex._build_context(identity, call)
+            elapsed_ms = (perf_counter() - started) * 1000
+            assert context.scope_node_uuids == expected
+            max_parameters.append(max(seen))
+            allowed_counts.append(len(context.allowed_nodes))
+            print(f'MCP visible={Node.objects.count()} SQL={len(seen)} max_params={max(seen)} allowed_nodes={len(context.allowed_nodes)} ms={elapsed_ms:.2f}')
+        assert allowed_counts == [2, 2, 2], allowed_counts
+        assert max_parameters[-1] <= max_parameters[0] + 10, max_parameters
+
+    def test_scope_union_is_intersected_with_subject_permissions(self):
+        from src.apps.group.manager.models import NodeGroupResolution
+        from src.apps.permission_manager.models import ResourceGrant
+        from src.apps.core.authz.resource import invalidate_resource_authz_cache
+
+        subject = tc._new_subject('scope-ordinary')
+        owner = tc._new_subject('scope-owner')
+        tc._grant_use_agent(subject)
+        direct = _node('acl-direct', owner)
+        foreign = _node('acl-foreign', owner)
+        static = _node('acl-static', owner)
+        dynamic = _node('acl-dynamic', owner)
+        denied = _node('acl-denied', owner)
+        tagged = _node('acl-tagged', owner)
+        concealed = _node('acl-concealed', owner)
+        group = _group('acl-group', owner, (static, denied))
+        NodeGroupResolution.objects.create(group=group, node=dynamic)
+        tag = Node_Tag.objects.create(tag_name='acl-tag')
+        tagged.tags.add(tag)
+        concealed.tags.add(tag)
+
+        def grant(kind, ident, effect='allow'):
+            return ResourceGrant.objects.create(
+                principal_type='user', principal_id=subject.pk,
+                scope_type=kind, scope_id=str(ident), effect=effect,
+                permission_codes=['node.view'],
+            )
+
+        grant('node', direct.uuid)
+        grant('node', tagged.uuid)
+        grant('node_group', group.pk)
+        grant('node', denied.uuid, 'deny')
+        invalidate_resource_authz_cache(immediate=True)
+
+        scope = resolve_key_resource_scope({
+            'node_uuids': [str(direct.uuid), str(foreign.uuid)],
+            'group_ids': [group.pk], 'tag_ids': [tag.pk],
+        })
+        expected = tuple(sorted(str(node.uuid) for node in (direct, static, dynamic, tagged)))
+        assert ex._scope_allowed_node_uuids(subject, scope) == expected
+        # 单资源 noncanonical 值曾不命中；不得因 ORM UUID 的归一化而越过已声明范围。
+        invalid_scope = resolve_key_resource_scope({'node_uuids': [str(direct.uuid).upper(), 'bad']})
+        assert ex._scope_allowed_node_uuids(subject, invalid_scope) == ()

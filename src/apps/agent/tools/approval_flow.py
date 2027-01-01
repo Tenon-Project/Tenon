@@ -71,7 +71,7 @@ def has_approval(
         if isinstance(spec.risk_level, RiskLevel)
         else str(spec.risk_level)
     )
-    if risk_value in {RiskLevel.DANGER.value, RiskLevel.SYSTEM.value}:
+    if spec.requires_two_factor or risk_value in {RiskLevel.DANGER.value, RiskLevel.SYSTEM.value}:
         return False
     if not context.user_id:
         return False

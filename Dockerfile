@@ -1,3 +1,19 @@
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS apk-fetch-tools
+WORKDIR /build
+COPY gateway/cmd/tenon-apk-fetch/main.go /build/gateway/cmd/tenon-apk-fetch/main.go
+COPY scripts/os_repo/build-apk-fetch.sh /build/scripts/os_repo/build-apk-fetch.sh
+RUN GO111MODULE=off sh /build/scripts/os_repo/build-apk-fetch.sh /out amd64 arm64 armv7 mips mipsle riscv64 loong64
+
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS apk-tooling
+RUN apk add --no-cache apk-tools-static gcc musl-dev linux-headers libseccomp-dev libseccomp-static
+COPY scripts/os_repo/apk_sandbox.c /tmp/apk_sandbox.c
+RUN mkdir -p /build && cc -O2 -static -Wall -Wextra /tmp/apk_sandbox.c -lseccomp -o /build/tenon-apk-sandbox && cp /sbin/apk.static /build/tenon-apk.static
+
+FROM node:24-bookworm-slim AS compiler
+WORKDIR /compiler
+COPY scripts/plugin-compiler/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
 FROM python:3.13.18-slim-trixie
 LABEL authors="fsj"
 
@@ -7,7 +23,7 @@ USER root
 
 RUN apt-get update
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libpq-dev libmagic1 tzdata git openssh-client curl xz-utils
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libpq-dev libmagic1 tzdata git openssh-client curl xz-utils gpgv
 
 RUN apt-get clean && rm -rf /var/lib/apt/lists/*
 
@@ -38,5 +54,10 @@ RUN python -m pip install --no-cache-dir --upgrade "pip>=26.2.2"
 RUN pip install --no-cache-dir -r ./requirements.txt --index-url https://pypi.tuna.tsinghua.edu.cn/simple --extra-index-url https://pypi.org/simple
 
 COPY . /app
+COPY --from=apk-tooling /build/ /usr/local/libexec/
+COPY --from=apk-fetch-tools /out/ /usr/local/libexec/tenon-apk-fetch/
+COPY --from=compiler /usr/local/bin/node /usr/local/bin/node
+COPY --from=compiler /compiler/node_modules /app/scripts/plugin-compiler/node_modules
+RUN python scripts/build_builtin_plugins.py && python scripts/build_builtin_plugins.py --verify-only
 
 CMD ["sh", "/app/scripts/docker-entrypoint.sh", "daphne", "-b", "0.0.0.0", "-p", "8000", "--ping-interval", "20", "--ping-timeout", "30", "Tenon.asgi:application"]

@@ -84,11 +84,12 @@ _IGNORED_ERROR_TYPE_NAMES = frozenset({
 # All canonical output-frame transport actions may carry unredacted process
 # bytes. Match the same generic owner grammar as the authenticated envelope;
 # never rely on arbitrary base64 or secret-pattern detection.
-_SENSITIVE_OUTPUT_ACTION = re.compile(r"plugin:[A-Za-z0-9_.-]{1,64}:output_frame")
+_SENSITIVE_OUTPUT_ACTION = re.compile(r"plugin:[A-Za-z0-9_.-]{1,64}:output_(?:frame|batch)")
 _OUTPUT_DIAGNOSTICS: ContextVar[dict[str, object] | None] = ContextVar(
     "plugin_sensitive_output_diagnostics", default=None,
 )
 SENSITIVE_OUTPUT_ERROR = "authenticated output frame failure (details withheld)"
+SENSITIVE_PRIVATE_BULK_ERROR = "private bulk API failure (details withheld)"
 
 
 def sensitive_output_identity(action: str, node_uuid: str | None, payload: Mapping[str, Any]) -> dict[str, object] | None:
@@ -112,6 +113,23 @@ def sensitive_output_identity(action: str, node_uuid: str | None, payload: Mappi
     if payload.get("stream") in ("stdout", "stderr"):
         identity["stream"] = payload["stream"]
     return identity
+
+
+def sensitive_diagnostic_message(identity: Mapping[str, object]) -> str:
+    """Classify host-bound sensitive API failures without exposing exception values."""
+    if identity.get("private_bulk") is True:
+        action=identity.get("action")
+        if type(action) is str and re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}",action):
+            return f"{SENSITIVE_PRIVATE_BULK_ERROR}: {action}"
+        return SENSITIVE_PRIVATE_BULK_ERROR
+    return SENSITIVE_OUTPUT_ERROR
+
+
+def current_sensitive_diagnostic_message(error) -> str | None:
+    identity=_OUTPUT_DIAGNOSTICS.get()
+    if identity is None:
+        identity=sensitive_output_error_identity(error)
+    return sensitive_diagnostic_message(identity) if identity is not None else None
 
 
 @contextmanager
@@ -721,7 +739,9 @@ def capture_plugin_error_dump(
         # objects or traceback formatters host privileges.
         with host_runtime_context():
             plugin_meta, plugin_dir = _collect_plugin_metadata(safe_id)
-        sensitive_identity = _OUTPUT_DIAGNOSTICS.get() or sensitive_output_error_identity(exc)
+        sensitive_identity = _OUTPUT_DIAGNOSTICS.get()
+        if sensitive_identity is None:
+            sensitive_identity = sensitive_output_error_identity(exc)
         if sensitive_identity is None and context is not None and context.sensitive_output_identity is not None:
             # The manager's outer exception handler runs after its context exits.
             # Re-validate rather than accepting any arbitrary caller metadata.
@@ -736,7 +756,8 @@ def capture_plugin_error_dump(
         if sensitive_identity is not None:
             # Raw transport bytes can occur in any local, exception argument,
             # traceback formatter, or recent log. None are diagnostic-safe.
-            trigger = {"phase": "plugin.sensitive_output", "callable": sensitive_identity["action"],
+            phase="plugin.sensitive_private_bulk" if sensitive_identity.get("private_bulk") is True else "plugin.sensitive_output"
+            trigger = {"phase": phase, "callable": sensitive_identity.get("action",phase),
                        "caller_plugin_id": "", "request_id": "", "actor_user_id": None,
                        "route": "", "method": "", "extra": sensitive_identity}
             frames = []
@@ -771,7 +792,7 @@ def capture_plugin_error_dump(
             "error": {
                 "type": error_type,
                 "module": type(exc).__module__,
-                "message": SENSITIVE_OUTPUT_ERROR if sensitive_identity is not None else _safe_exception_message(exc),
+                "message": sensitive_diagnostic_message(sensitive_identity) if sensitive_identity is not None else _safe_exception_message(exc),
                 "cause_chain": [] if sensitive_identity is not None else _extract_cause_chain(exc),
             },
             "traceback": {

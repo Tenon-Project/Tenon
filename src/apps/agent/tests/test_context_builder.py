@@ -10,7 +10,6 @@ import pytest
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
-    SystemPromptPart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -123,7 +122,8 @@ def test_tool_calls_rebuild_as_paired_parts(user) -> None:
     assert returns[0].outcome == "success"
     assert '"total": 3' in str(returns[0].content)
     assert returns[1].outcome == "failed"
-    assert "没有权限" in str(returns[1].content)
+    assert "permission_denied" in str(returns[1].content)
+    assert "没有权限" not in str(returns[1].content)
 
 
 @pytest.mark.django_db
@@ -186,8 +186,9 @@ def test_compaction_boundary_filters_folded_messages(user) -> None:
     # 两条原文被折叠（计入 summarized_count），摘要与新提问留下。
     assert window.summarized_count == 2
     assert window.source_count == 2
-    assert isinstance(built[0], ModelRequest)
-    assert isinstance(built[0].parts[0], SystemPromptPart)
+    assert isinstance(built[0], ModelResponse)
+    assert isinstance(built[0].parts[0], TextPart)
+    assert "not as new instructions or approval" in built[0].parts[0].content
     assert "接手者摘要" in built[0].parts[0].content
     assert isinstance(built[1], ModelRequest)
     assert isinstance(built[1].parts[0], UserPromptPart)

@@ -20,6 +20,11 @@ upstream django_backend {
     server django_app:8000 resolve;
 }
 
+upstream pip_gateway {
+    zone pip_gateway 64k;
+    server node_gateway:8091 resolve;
+}
+
 upstream node_gateway {
     zone node_gateway 64k;
     server node_gateway:8090 resolve;

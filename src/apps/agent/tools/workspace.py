@@ -23,6 +23,7 @@ import base64
 import binascii
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.services import workspace as workspace_service
 from src.apps.agent.services.artifacts import ArtifactValidationError
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
@@ -60,7 +61,7 @@ def _session_arg(context: ToolContext) -> int:
     """会话主键；工作区只在会话上下文里可用。"""
     if context.session_id is None:
         raise ValueError("会话工作区只在会话内可用（缺少会话上下文）")
-    return int(context.session_id)
+    return int(context.shared_workspace_id or context.session_id)
 
 
 def _decode_content(args: Mapping[str, object]) -> bytes:
@@ -293,30 +294,167 @@ def _tool_share(args: Mapping[str, object], context: ToolContext) -> Mapping[str
 
 _PATH_SCHEMA = {
     "type": "string",
-    "description": "会话工作区内的相对路径，如 reports/summary.md；不允许 .. 或绝对路径",
+    "description": PARAMETERS["workspace_path"],
     "minLength": 1,
     "maxLength": workspace_service.MAX_VFS_PATH_LENGTH,
 }
 
 _CONTENT_SCHEMA = {
     "type": "string",
-    "description": "文件内容（文本或 base64）",
+    "description": PARAMETERS["file_data"],
     "minLength": 1,
 }
 
 _ENCODING_SCHEMA = {
     "type": "string",
-    "description": "内容编码",
+    "description": PARAMETERS["encoding"],
     "enum": ["text", "base64"],
     "default": "text",
 }
 
 _CONTENT_TYPE_SCHEMA = {
     "type": "string",
-    "description": "可选的内容类型；缺省按扩展名推断，未知类型按二进制流处理",
+    "description": PARAMETERS["mime"],
 }
 
+def _tool_view_image(args, context):
+    _reject_unknown(args, frozenset({"path"}))
+    path = workspace_service.normalize_vfs_path(_path_arg(args), allow_root=False)
+    session_id = _session_arg(context)
+    raw = workspace_service.input_bytes(context.user, session_id, path)
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        media_type = "image/png"
+    elif raw.startswith(b"\xff\xd8\xff"):
+        media_type = "image/jpeg"
+    elif raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        media_type = "image/webp"
+    else:
+        raise ValueError("请选择 PNG、JPEG 或 WebP 图片")
+    context.model_images.append((media_type, raw))
+    return {"path": path, "media_type": media_type, "size_bytes": len(raw)}
+
+
+def _tool_render(args, context):
+    import json
+    from src.apps.agent.services.mcp_sandbox import run_render_batch
+
+    _reject_unknown(args, frozenset({"path", "output", "assets", "width", "height", "page", "theme", "click"}))
+    path, output = _path_arg(args), _path_arg(args, "output")
+    assets, clicks = args.get("assets", []), args.get("click", [])
+    if not isinstance(assets, list) or not isinstance(clicks, list) or not all(
+        isinstance(item, str) and item.strip() for item in clicks
+    ):
+        raise ValueError("assets and click must be arrays of non-empty strings.")
+    for name in [path, output, *assets]:
+        if not isinstance(name, str) or workspace_service.normalize_vfs_path(name, allow_root=False) != name:
+            raise ValueError("Use canonical session-relative paths for path, output and assets.")
+    if not output.lower().endswith(".png"):
+        raise ValueError("output must be a new PNG path.")
+    if path.lower().endswith((".html", ".htm")):
+        if "page" in args:
+            raise ValueError("page applies only to documents.")
+    elif path.lower().endswith((".pdf", ".pptx", ".docx", ".odp", ".odt")):
+        if {"click", "theme", "height", "assets"} & args.keys():
+            raise ValueError("For documents supply only path, output, page and width.")
+    else:
+        raise ValueError("path must identify an HTML, PDF, PPTX, DOCX, ODP or ODT file.")
+    options = {"width": args.get("width", 1280), "height": args.get("height", 800), "page": args.get("page", 1)}
+    for key, value in options.items():
+        if type(value) is not int or value < 1 or (key != "page" and value > 4096):
+            raise ValueError(f"{key} must be a positive integer" + ("." if key == "page" else " up to 4096."))
+    theme = args.get("theme", "light")
+    if theme not in ("light", "dark"):
+        raise ValueError("theme must be light or dark.")
+    session_id = _session_arg(context)
+    inputs = workspace_service.sandbox_inputs(context.user, session_id, [path, *assets])
+    request = dict(options, files=inputs, path=path, click=clicks, theme=theme, max_bytes=MAX_BINARY_WRITE_BYTES)
+    receipt = run_render_batch(json.dumps(request).encode())
+    if receipt["outcome"] != "success":
+        raise ValueError(receipt["error"])
+    result = json.loads(receipt["stdout"])
+    if not isinstance(result, dict) or not isinstance(result.get("image"), str) or not isinstance(result.get("metrics"), dict):
+        raise ValueError(str(result.get("error") if isinstance(result, dict) else "") or "Invalid renderer response.")
+    data = base64.b64decode(result["image"], validate=True)
+    if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > MAX_BINARY_WRITE_BYTES:
+        raise ValueError("Expected a PNG screenshot within the workspace size limit.")
+    artifact = workspace_service.create_file(context.user, session_id, output, data, content_type="image/png")
+    context.model_images.append(("image/png", data))
+    return {"path": path, "metrics": result["metrics"], "artifact": artifact}
+
+
+def _tool_python(args, context):
+    import json
+    from src.apps.agent.services.mcp_sandbox import run_python_batch
+
+    _reject_unknown(args, frozenset({"code", "inputs", "output"}))
+    session_id = _session_arg(context)
+    def validated_path(path):
+        if not isinstance(path, str) or workspace_service.normalize_vfs_path(path, allow_root=False) != path:
+            raise ValueError("请使用规范的工作区相对路径")
+        return path
+
+    inputs = [validated_path(item) for item in args.get("inputs", [])]
+    output = validated_path(args["output"]) if "output" in args else None
+    files = workspace_service.sandbox_inputs(context.user, session_id, inputs)
+    request = {"code": args["code"], "files": files, "output": output, "max_bytes": MAX_BINARY_WRITE_BYTES}
+    receipt = run_python_batch(json.dumps(request, ensure_ascii=False).encode())
+    if receipt["outcome"] != "success":
+        raise ValueError(receipt["error"])
+    result = json.loads(receipt["stdout"])
+    if (not isinstance(result, dict) or type(result.get("exit_code")) is not int
+            or not all(isinstance(result.get(key), str) for key in ("stdout", "stderr"))):
+        raise ValueError("沙箱执行回执无效")
+    response = {key: result[key] for key in ("exit_code", "stdout", "stderr")}
+    if result["exit_code"]:
+        raise ValueError(result["stderr"] or f"Python 退出码 {result['exit_code']}")
+    if output:
+        if not isinstance(result.get("data"), str):
+            raise ValueError("缺少指定的输出文件")
+        data = base64.b64decode(result["data"], validate=True)
+        if len(data) > MAX_BINARY_WRITE_BYTES:
+            raise ValueError("输出文件超过工作区写入容量")
+        response["artifact"] = workspace_service.create_file(context.user, session_id, output, data)
+    return response
+
+
 WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
+    ToolSpec(
+        name="workspace_render", description="渲染网页或文档，保存截图并交给模型检查。",
+        parameters_schema={
+            "type": "object", "additionalProperties": False, "required": ["path", "output"],
+            "properties": {
+                "path": _PATH_SCHEMA, "output": _PATH_SCHEMA,
+                "assets": {"type": "array", "items": _PATH_SCHEMA, "uniqueItems": True},
+                "click": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "width": {"type": "integer", "minimum": 1, "maximum": 4096},
+                "height": {"type": "integer", "minimum": 1, "maximum": 4096},
+                "page": {"type": "integer", "minimum": 1},
+                "theme": {"type": "string", "enum": ["light", "dark"]},
+            },
+        },
+        risk_level=RiskLevel.WRITE, required_permission="agent.use", category=CATEGORY,
+        timeout_seconds=150, handler=_tool_render,
+    ),
+    ToolSpec(
+        name="workspace_view_image", description="将当前工作区内的图片交给视觉模型检查。",
+        parameters_schema={"type": "object", "additionalProperties": False, "required": ["path"],
+                           "properties": {"path": _PATH_SCHEMA}},
+        risk_level=RiskLevel.READ, required_permission="agent.use", category=CATEGORY,
+        timeout_seconds=30, handler=_tool_view_image, plan_mode_allowed=True,
+    ),
+    ToolSpec(
+        name="workspace_python", description="在隔离容器中运行 Python，可读取指定的工作区文件并保存新产物。",
+        parameters_schema={
+            "type": "object", "additionalProperties": False, "required": ["code"],
+            "properties": {
+                "code": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT_WRITE_BYTES},
+                "inputs": {"type": "array", "items": _PATH_SCHEMA, "uniqueItems": True},
+                "output": _PATH_SCHEMA,
+            },
+        },
+        risk_level=RiskLevel.WRITE, required_permission="agent.use", category=CATEGORY,
+        timeout_seconds=150, handler=_tool_python,
+    ),
     ToolSpec(
         name="workspace_create",
         description=(
@@ -358,22 +496,22 @@ WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
                 "path": _PATH_SCHEMA,
                 "edits": {
                     "type": "array",
-                    "description": "替换列表，按顺序应用",
+                    "description": PARAMETERS["edits"],
                     "items": {
                         "type": "object",
                         "properties": {
                             "old_text": {
                                 "type": "string",
-                                "description": "要替换的原文片段（必须精确一致）",
+                                "description": PARAMETERS["old_text"],
                                 "minLength": 1,
                             },
                             "new_text": {
                                 "type": "string",
-                                "description": "替换后的文本；空串表示删除片段",
+                                "description": PARAMETERS["new_text"],
                             },
                             "replace_all": {
                                 "type": "boolean",
-                                "description": "片段多处出现时是否全部替换",
+                                "description": PARAMETERS["replace_all"],
                                 "default": False,
                             },
                         },
@@ -410,7 +548,7 @@ WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
                 "content_type": _CONTENT_TYPE_SCHEMA,
                 "expected_sha256": {
                     "type": "string",
-                    "description": "可选：覆盖前期望的内容指纹（来自上次 read/create/edit）",
+                    "description": PARAMETERS["fingerprint"],
                     "maxLength": 64,
                 },
             },
@@ -436,7 +574,7 @@ WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
                 "path": _PATH_SCHEMA,
                 "max_bytes": {
                     "type": "integer",
-                    "description": "最多读取的字节数",
+                    "description": PARAMETERS["bytes"],
                     "default": 65536,
                     "minimum": 1,
                     "maximum": MAX_READ_BYTES,
@@ -463,7 +601,7 @@ WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "要列出的目录路径；/ 表示根目录",
+                    "description": PARAMETERS["list_path"],
                     "default": "/",
                 },
             },
@@ -505,13 +643,13 @@ WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "pattern": {
                     "type": "string",
-                    "description": "通配模式（fnmatch 语法，* 可跨目录）",
+                    "description": PARAMETERS["glob"],
                     "minLength": 1,
                     "maxLength": 256,
                 },
                 "path": {
                     "type": "string",
-                    "description": "可选：限定在此目录内查找",
+                    "description": PARAMETERS["find_root"],
                 },
             },
             "required": ["pattern"],
@@ -536,33 +674,33 @@ WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "pattern": {
                     "type": "string",
-                    "description": "要搜索的文本或正则",
+                    "description": PARAMETERS["query"],
                     "minLength": 1,
                     "maxLength": 256,
                 },
                 "path": {
                     "type": "string",
-                    "description": "可选：限定在此目录内搜索",
+                    "description": PARAMETERS["find_root"],
                 },
                 "file_glob": {
                     "type": "string",
-                    "description": "可选：只搜文件名匹配该模式的文件（如 *.md）",
+                    "description": PARAMETERS["filename"],
                 },
                 "case_sensitive": {
                     "type": "boolean",
-                    "description": "是否大小写敏感",
+                    "description": PARAMETERS["case_sensitive"],
                     "default": False,
                 },
                 "max_matches": {
                     "type": "integer",
-                    "description": "最多返回的匹配行数",
+                    "description": PARAMETERS["matches"],
                     "default": 100,
                     "minimum": 1,
                     "maximum": workspace_service.MAX_SEARCH_MATCHES,
                 },
                 "context_lines": {
                     "type": "integer",
-                    "description": "每个匹配附带的前后上下文行数",
+                    "description": PARAMETERS["context_lines"],
                     "default": 0,
                     "minimum": 0,
                     "maximum": workspace_service.MAX_SEARCH_CONTEXT_LINES,
@@ -589,14 +727,14 @@ WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "paths": {
                     "type": "array",
-                    "description": "要删除的路径数组（文件或目录）",
+                    "description": PARAMETERS["delete_paths"],
                     "items": _PATH_SCHEMA,
                     "minItems": 1,
                     "maxItems": MAX_DELETE_PATHS,
                 },
                 "recursive": {
                     "type": "boolean",
-                    "description": "目录非空时是否连带删除全部内容",
+                    "description": PARAMETERS["recursive"],
                     "default": False,
                 },
             },
@@ -642,7 +780,7 @@ WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "sources": {
                     "type": "array",
-                    "description": "要打包的文件或目录路径数组",
+                    "description": PARAMETERS["archive_paths"],
                     "items": _PATH_SCHEMA,
                     "minItems": 1,
                     "maxItems": workspace_service.MAX_PACK_SOURCES,
@@ -650,7 +788,7 @@ WORKSPACE_TOOLS: tuple[ToolSpec, ...] = (
                 "archive_path": _PATH_SCHEMA,
                 "format": {
                     "type": "string",
-                    "description": "压缩格式",
+                    "description": PARAMETERS["archive_format"],
                     "enum": list(workspace_service.ARCHIVE_FORMATS),
                     "default": "zip",
                 },

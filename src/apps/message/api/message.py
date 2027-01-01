@@ -1,6 +1,5 @@
 from smtplib import SMTPAuthenticationError, SMTPDataError, SMTPException, SMTPResponseException, SMTPServerDisconnected
 
-from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.core.authz.service import default_authorization_service as authz
 from src.apps.message.models import MessageBody
 from src.apps.message.services.notification_service import NotificationService
@@ -93,7 +92,6 @@ def get_message_list(request):
     category = str(params.get("category") or "")
     level = str(params.get("level") or "")
 
-    default_audit_publisher.write_access_log(user, request, "站内信", "获取消息列表")
     data = NotificationService.get_message_list(
         user_id=user.id,
         method=method,
@@ -118,7 +116,6 @@ def get_by_id(request, message_id=None):
     """
     msg_id = message_id or request.query_params.get('id')
     user = get_user_by_id(get_user_id_from_request(request))
-    default_audit_publisher.write_access_log(user, request, "站内信", f"根据message_id获取消息：{msg_id}")
     detail = NotificationService.get_message_by_id(user_id=user.id, message_id=int(msg_id))
     if detail is None:
         return api_fail(message=i18n_text(MSG_MESSAGE_NOT_FOUND, fallback="消息不存在"))

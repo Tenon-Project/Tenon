@@ -25,6 +25,14 @@ def test_context_snapshot_uses_last_request_and_weighted_cache() -> None:
     assert "breakdown" not in payload
 
 
+def test_unspecified_capacity_preserves_observed_tokens():
+    snapshot = snapshot_from_messages(
+        [ModelResponse(parts=[], usage=RequestUsage(input_tokens=81000, output_tokens=1000))],
+        window_tokens=0, model_name="local",
+    )
+    assert snapshot.payload() == {"current_tokens": 82000, "model_name": "local", "cache_hit_ratio": 0}
+
+
 def test_context_snapshot_does_not_invent_missing_usage() -> None:
     """上游没有输入计数时不展示伪造的占用百分比。"""
     assert snapshot_from_messages([ModelResponse(parts=[])],window_tokens=1000,model_name="model") is None

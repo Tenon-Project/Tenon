@@ -9,6 +9,7 @@ else
     [ "$status" -eq 75 ] || exit "$status"
 fi
 if [ "${1:-}" = daphne ]; then
+    export TENON_ASGI_PROCESS=1
     if [ -z "${PGOPTIONS:-}" ] && [ -n "${TENON_PANEL_PGOPTIONS:-}" ]; then
         export PGOPTIONS="$TENON_PANEL_PGOPTIONS"
     fi

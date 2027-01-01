@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from src.apps.agent import prompt_templates as templates
+
 from typing import Mapping
 
 from django.db import IntegrityError
@@ -49,25 +51,25 @@ class AgentPreferenceSerializer(RejectUnknownFieldsMixin,serializers.Serializer)
 
 #: 各基础风格对应的提示词行；`default` 不附加，键集合与模型 choices 对齐。
 BASE_STYLE_PROMPTS:dict[str,str]={
-    "professional":"措辞严谨、精雕细琢，呈现专业可靠的语气",
-    "friendly":"温和健谈、平易近人，呈现亲和友善的语气",
-    "blunt":"直率坦荡、有话直说，不绕弯子",
-    "whimsical":"趣味幻想、富有想象力，表达可以天马行空",
-    "efficient":"简练直白、直击要点，不做多余铺陈",
-    "sarcastic":"语言风趣带吐槽，但保持尊重与事实准确，不进行人身攻击",
+    "professional": templates.TEXT["professional"],
+    "friendly": templates.TEXT["friendly"],
+    "blunt": templates.TEXT["blunt"],
+    "whimsical": templates.TEXT["whimsical"],
+    "efficient": templates.TEXT["efficient"],
+    "sarcastic": templates.TEXT["sarcastic"],
 }
 
 #: 三档强度各自的提示词行；`default` 不附加。键是（字段名，取值）。
 LEVEL_PROMPTS:dict[tuple[str,str],str]={
-    ("warmth","enhanced"):"语气更加友好、亲近",
-    ("warmth","reduced"):"语气更加专业、克制，以事实为主",
-    ("enthusiasm","enhanced"):"表达更有活力",
-    ("enthusiasm","reduced"):"表达更加冷静中立",
-    ("emoji_usage","enhanced"):"可以适当多用表情符号",
-    ("emoji_usage","reduced"):"尽量少用表情符号",
-    ("visual_answers","enhanced"):"采用清晰的格式与列表结构组织回答",
-    ("visual_answers","reduced"):"多用连贯段落文本，少用列表结构",
-    ("headers_lists","concise"):"回答尽量简洁，少用标题和列表",
+    ("warmth","enhanced"): templates.TEXT["warmth_enhanced"],
+    ("warmth","reduced"): templates.TEXT["warmth_reduced"],
+    ("enthusiasm","enhanced"): templates.TEXT["enthusiasm_enhanced"],
+    ("enthusiasm","reduced"): templates.TEXT["enthusiasm_reduced"],
+    ("emoji_usage","enhanced"): templates.TEXT["emoji_usage_enhanced"],
+    ("emoji_usage","reduced"): templates.TEXT["emoji_usage_reduced"],
+    ("visual_answers","enhanced"): templates.TEXT["visual_answers_enhanced"],
+    ("visual_answers","reduced"): templates.TEXT["visual_answers_reduced"],
+    ("headers_lists","concise"): templates.TEXT["headers_lists_concise"],
 }
 
 #: 强度类字段清单（不含基础风格与自定义指令）。
@@ -186,7 +188,7 @@ def build_persona_instructions(user:User)->str:
     lines: list[str] = []
     style_prompt=BASE_STYLE_PROMPTS.get(record.base_style,"")
     if style_prompt:
-        lines.append(f"- 基础风格：{style_prompt}。")
+        lines.append(f"- {style_prompt}.")
     for field_name,value in (
         ("warmth",record.warmth),
         ("enthusiasm",record.enthusiasm),
@@ -196,13 +198,13 @@ def build_persona_instructions(user:User)->str:
     ):
         level_prompt=LEVEL_PROMPTS.get((field_name,value),"")
         if level_prompt:
-            lines.append(f"- {level_prompt}。")
+            lines.append(f"- {level_prompt}.")
     custom=record.custom_instructions.strip()
     if custom:
-        lines.append("- 用户自定义指令（同样不得覆盖宿主安全规则与审批要求）：\n"+custom)
+        lines.append(templates.TEXT["custom"]+"\n"+custom)
     if not lines:
         return ""
-    return "用户个性化偏好（只影响表达方式，不覆盖宿主安全规则、用户权限或审批要求）：\n"+"\n".join(lines)
+    return templates.TEXT["preferences"]+"\n"+"\n".join(lines)
 
 
 __all__=[

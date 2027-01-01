@@ -82,6 +82,8 @@ class NodeWizardApiTests(BaseTestCase):
         """清理缓存中的速率计数器，确保测试互不干扰。"""
         super().setUp()
         cache.clear()
+        from src.apps.node_manager.tests.registered_agent_release import register_ordinary_release
+        register_ordinary_release(self)
 
     def _create_role_user(self, username: str, permissions: list[str]):
         """创建带指定权限码列表的测试用户并返回 (user, access_token)。"""

@@ -26,6 +26,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 from src.util.logger import Log
 
@@ -535,7 +536,7 @@ ASK_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "questions": {
                     "type": "array",
-                    "description": "要问的问题（1-4 个）",
+                    "description": PARAMETERS["questions"],
                     "minItems": 1,
                     "maxItems": MAX_QUESTIONS,
                     "items": {
@@ -543,36 +544,36 @@ ASK_TOOLS: tuple[ToolSpec, ...] = (
                         "properties": {
                             "id": {
                                 "type": "string",
-                                "description": "问题标识，回答里按它对应",
+                                "description": PARAMETERS["question_id"],
                                 "maxLength": 32,
                             },
                             "question": {
                                 "type": "string",
-                                "description": "完整问题文本",
+                                "description": PARAMETERS["question"],
                                 "minLength": 1,
                                 "maxLength": 1000,
                             },
                             "header": {
                                 "type": "string",
-                                "description": "简短标题（最多 40 字符），用于标签",
+                                "description": PARAMETERS["question_title"],
                                 "maxLength": 40,
                             },
                             "options": {
                                 "type": "array",
-                                "description": "选项（2-4 个）；留空表示要用户自由输入",
+                                "description": PARAMETERS["choices"],
                                 "maxItems": MAX_OPTIONS,
                                 "items": {
                                     "type": "object",
                                     "properties": {
                                         "label": {
                                             "type": "string",
-                                            "description": "选项文案",
+                                            "description": PARAMETERS["choice"],
                                             "minLength": 1,
                                             "maxLength": 200,
                                         },
                                         "description": {
                                             "type": "string",
-                                            "description": "这个选项的效果或代价",
+                                            "description": PARAMETERS["choice_effect"],
                                             "maxLength": 500,
                                         },
                                     },
@@ -582,7 +583,7 @@ ASK_TOOLS: tuple[ToolSpec, ...] = (
                             },
                             "multi_select": {
                                 "type": "boolean",
-                                "description": "是否允许多选",
+                                "description": PARAMETERS["multiple"],
                                 "default": False,
                             },
                         },
@@ -592,10 +593,7 @@ ASK_TOOLS: tuple[ToolSpec, ...] = (
                 },
                 "deferred": {
                     "type": "boolean",
-                    "description": (
-                        "true 仅用于可逆的非阻塞偏好，立即返回候选假设；"
-                        "false（默认）等待回答。目标、范围或必要决定不明确时使用 false。"
-                    ),
+                    "description": PARAMETERS["nonblocking"],
                     "default": False,
                 },
             },

@@ -87,7 +87,10 @@ class NodeListTests(BaseTestCase):
         self.auth_client()
         self.create_node(name='test-node-1')
         self.create_node(name='test-node-2')
+        from src.apps.audit.models import Access_Log
+        before = Access_Log.objects.count()
         resp = self.client.get('/api/nodes/', {'page': 1, 'pageSize': 20})
+        self.assertEqual(Access_Log.objects.count(), before)
         data = resp.json()
         self.assertEqual(data['status'], 1)
         self.assertEqual(len(data['data']['list']), 2)
@@ -121,6 +124,25 @@ class NodeListTests(BaseTestCase):
         resp = self.client.get('/api/nodes/', {'page': 3, 'pageSize': 2})
         data = resp.json()
         self.assertEqual(len(data['data']['list']), 1)
+
+    def test_list_nodes_clamps_stale_page_after_data_restore(self):
+        self.auth_client()
+        self.create_node(name='restored-node-a')
+        self.create_node(name='restored-node-b')
+        data = self.client.get('/api/nodes/', {'page': 13, 'pageSize': 24}).json()['data']
+        self.assertEqual(data['summary']['total'], 2)
+        self.assertEqual(data['maxPage'], 1)
+        self.assertEqual(data['currentPage'], 1)
+        self.assertEqual([row['name'] for row in data['list']], ['restored-node-a', 'restored-node-b'])
+
+    def test_list_nodes_clamps_stale_page_when_filtered_list_empty(self):
+        self.auth_client()
+        self.create_node(name='restored-node-a')
+        data = self.client.get('/api/nodes/', {'page': 13, 'pageSize': 24, 'search': 'no-match'}).json()['data']
+        self.assertEqual(data['summary']['total'], 0)
+        self.assertEqual(data['maxPage'], 0)
+        self.assertEqual(data['currentPage'], 1)
+        self.assertEqual(data['list'], [])
 
     def test_list_nodes_rejects_invalid_pagination(self):
         """分页参数非法时返回 400 错误。"""
@@ -289,6 +311,22 @@ class NodeCreateTests(BaseTestCase):
         self.assertEqual(self._get_message_text(data), '节点创建成功')
         self.assertIn('token', data['data'])
         self.assertEqual(data['data']['node_name'], 'new-test-node')
+
+    def test_create_node_operation_remains_audited(self):
+        """创建节点仍写真实业务操作审计，而非仅写访问日志。"""
+        from src.apps.audit.models import Audit
+        self.auth_client()
+        before = Audit.objects.filter(action="创建节点").count()
+        with self.captureOnCommitCallbacks(execute=True):
+            resp = self.client.post(
+                '/api/nodes/', data=json.dumps({
+                    'node_name': 'audit-operation-node',
+                    'node_description': 'ordinary operation audit',
+                    'node_auth_restrictions': {'enable': False},
+                }), content_type='application/json',
+            )
+        self.assertEqual(resp.json()['status'], 1)
+        self.assertEqual(Audit.objects.filter(action="创建节点").count(), before + 1)
 
     def test_create_node_duplicate_name(self):
         """节点名重复时返回「节点已存在」错误。"""

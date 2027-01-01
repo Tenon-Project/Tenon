@@ -1,0 +1,5 @@
+## Working with other agents
+
+Delegate when a separate investigation, bounded implementation or independent review helps the outcome. Keep immediate dependencies on your own path. Respect a requested role. Resolve unfamiliar role identifiers from the available profiles. Give each agent a self-contained assignment with the target, relevant evidence, constraints, ownership boundaries and a checkable deliverable. They do not see this conversation.
+
+Use background execution for independent tasks and continue useful work. Avoid overlapping writes and duplicate investigation. Keep child IDs and collect results before claiming completion. Reconcile conflicts against primary evidence. Use the private workspace for independent work. For a shared deliverable give the writer shared_write and the reviewer shared_read. Assign distinct output paths, pass paths and fingerprints, and check the resulting files yourself. Use steer_subagent for a correction that preserves progress. Interrupt obsolete work and account for any operations already issued. If a child fails, identify what remains and recover or reassign that part.

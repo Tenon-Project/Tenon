@@ -149,6 +149,41 @@ def test_real_container_timeout_kills(monkeypatch) -> None:
     assert receipt["timed_out"] is True
 
 
+@pytest.mark.skipif(not DOCKER_AVAILABLE, reason="本机无 Docker CLI")
+@pytest.mark.parametrize("scenario", ["success", "wrong_id", "no_tools"])
+def test_stdio_negotiates_before_call(monkeypatch, scenario):
+    from src.apps.agent.tools.mcp_bridge import _extract_stdio_result
+
+    monkeypatch.setenv(sandbox.IMAGE_ENV, "python:3.11-slim")
+    server = """
+import json, sys
+mode = sys.argv[1]
+init = json.loads(input())
+assert init["method"] == "initialize"
+capabilities = {} if mode == "no_tools" else {"tools": {}}
+print(json.dumps({"jsonrpc":"2.0","id":init["id"],"result":{
+    "serverInfo":{"name":"echo","version":"1"},"capabilities":capabilities,
+    "protocolVersion":init["params"]["protocolVersion"]}}), flush=True)
+assert json.loads(input())["method"] == "notifications/initialized"
+request = json.loads(input())
+assert request["method"] == "tools/call"
+print(json.dumps({"jsonrpc":"2.0","id":2 if mode == "wrong_id" else request["id"],
+    "result":{"content":[{"type":"text","text":request["params"]["arguments"]["text"]}]}}), flush=True)
+"""
+    text = "x" * 100000
+    command = ["python", "-u", "-c", server, scenario]
+    requests = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "echo", "arguments": {"text": text}}}]
+    if scenario == "success":
+        receipt = sandbox.run_stdio_session(command, requests, timeout_seconds=20)
+        assert receipt["outcome"] == "success"
+        assert text in receipt["stdout"]
+        assert _extract_stdio_result(receipt["stdout"]).startswith("x")
+    else:
+        with pytest.raises(ValueError, match="响应编号|初始化失败"):
+            sandbox.run_stdio_session(command, requests, timeout_seconds=20)
+
+
 def test_sandbox_unavailable_without_image(monkeypatch) -> None:
     """镜像未配置时 sandbox_available 为 False（不探测 Docker）。"""
     monkeypatch.delenv(sandbox.IMAGE_ENV, raising=False)

@@ -45,16 +45,39 @@ class LoopWatchdog:
             self._tick(loop)
 
     def _tick(self, loop: asyncio.AbstractEventLoop) -> None:
-        """记录心跳时间并预约下一次心跳回调。"""
+        """记录心跳时间、检测事件循环滞后并预约下一次心跳回调。"""
         if self.loop is loop:
-            self.last_tick = time.monotonic()
+            now = time.monotonic()
+            prev = self.last_tick
+            self.last_tick = now
+            if prev:
+                lag_ms = max(0.0, (now - prev - 0.2) * 1000.0)
+                try:
+                    from src.apps.performance.diagnostics import get_diagnostics_engine
+
+                    engine = get_diagnostics_engine()
+                    if engine.enabled and lag_ms >= engine.config.loop_lag_warn_ms:
+                        engine.record_loop_lag(lag_ms, pid=os.getpid(), thread_id=self.thread_id)
+                except Exception:
+                    pass
             loop.call_later(0.2, self._tick, loop, context=contextvars.Context())
 
     def check(self, now: float) -> None:
         """检查心跳是否停顿，超阈值时输出各线程栈位置（限频 60 秒）。"""
         loop = self.loop
         delay = now - self.last_tick
-        if not self.last_tick or not loop or not loop.is_running() or delay < 2.2 or now < self.next_report:
+        if not self.last_tick or not loop or not loop.is_running() or delay < 0.4:
+            return
+        lag_ms = max(0.0, (delay - 0.2) * 1000.0)
+        try:
+            from src.apps.performance.diagnostics import get_diagnostics_engine
+
+            engine = get_diagnostics_engine()
+            if engine.enabled and lag_ms >= engine.config.loop_lag_warn_ms:
+                engine.record_loop_lag(lag_ms, pid=os.getpid(), thread_id=self.thread_id)
+        except Exception:
+            pass
+        if delay < 2.2 or now < self.next_report:
             return
         self.next_report = now + 60
         Log.warning("[ASGI] 事件循环停顿 {:.2f}s pid={} loop_thread={}\n{}",

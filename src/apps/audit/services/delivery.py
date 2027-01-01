@@ -146,7 +146,11 @@ def _materialize_locked(pending: list[AuditDelivery]) -> int:
         if extensions:
             AuditExtension.objects.bulk_create(extensions, batch_size=BATCH_SIZE)
     AuditDelivery.objects.filter(event_id__in=[row.event_id for row in pending]).delete()
+    from .events import stage_audits
+    stage_audits("operation", audits)
     return len(pending)
+
+
 
 
 def consume_batch(limit: int = BATCH_SIZE) -> int:
@@ -360,7 +364,12 @@ atexit.register(stop_if_running)
 
 def deliver(event: DomainEvent) -> None:
     """在活跃业务事务内原子受理，否则经运行时合并投递。"""
-    transactional = connection.in_atomic_block or not connection.get_autocommit()
+    # get_autocommit() lazily opens a physical DB session. An already
+    # resolved event need not take a caller session just to join the writer.
+    transactional = connection.in_atomic_block or (
+        not connection.get_autocommit() if connection.connection is not None
+        else not connection.settings_dict["AUTOCOMMIT"]
+    )
     try:
         row = envelope(event)
         if transactional:

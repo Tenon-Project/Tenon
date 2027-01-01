@@ -3,6 +3,40 @@
 """
 import asyncio
 import concurrent.futures
+from collections.abc import Awaitable, Callable
+from functools import wraps
+from typing import ParamSpec, TypeVar
+
+from asgiref.sync import sync_to_async
+from channels.db import database_sync_to_async
+from django.db import connections
+
+P = ParamSpec("P")
+T = TypeVar("T")
+
+
+def owned_database_sync_to_async(
+    func: Callable[P, T], *, thread_sensitive: bool = False,
+) -> Callable[P, Awaitable[T]]:
+    """在原线程关闭本次 ORM 调用新建的连接，保留调用方已有连接与事务。"""
+    @wraps(func)
+    def run(*args: P.args, **kwargs: P.kwargs) -> T:
+        existing = {
+            db.alias: db.connection
+            for db in connections.all(initialized_only=True)
+            if db.connection is not None
+        }
+        try:
+            return func(*args, **kwargs)
+        finally:
+            for db in connections.all(initialized_only=True):
+                if db.connection is not None and db.connection is not existing.get(db.alias):
+                    db.close()
+
+    # thread-sensitive 调用可能回到持有业务事务的同步调用线程；
+    # Channels 的 close_old_connections 会关闭非自动提交连接。
+    adapter = sync_to_async if thread_sensitive else database_sync_to_async
+    return adapter(run, thread_sensitive=thread_sensitive)
 
 
 def run_async(coro):

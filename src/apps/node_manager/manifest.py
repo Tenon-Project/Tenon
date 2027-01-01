@@ -2,6 +2,7 @@
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,
+    BusinessLogKindSpec,
     MessageCategorySpec,
     MessageTemplateSpec,
     MessageTemplateVariableSpec,

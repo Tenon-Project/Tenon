@@ -216,6 +216,47 @@ class LRUCleanupTests(TestCase):
         self.assertEqual(outcome.evicted, 0)
         self.assertTrue(Artifact.objects.filter(pk=artifact.pk).exists())
 
+    def test_protected_window_does_not_hide_reclaimable_objects(self) -> None:
+        old = [_ready_artifact(name=f"locked-{i}.whl", accessed_days_ago=10) for i in range(8)]
+        ArtifactLock.objects.bulk_create([
+            ArtifactLock(artifact=item, holder_kind="admin", holder_id="u1") for item in old[:4]
+        ])
+        Artifact.objects.filter(pk__in=[item.pk for item in old[4:]]).update(
+            read_until=timezone.now() + timedelta(minutes=5)
+        )
+        free = _ready_artifact(name="free.whl", size=100)
+        with mock.patch.object(maintenance, "CLEANUP_BATCH_SIZE", 2), \
+             mock.patch.object(maintenance.storage, "delete_artifact_object") as delete:
+            outcome = maintenance.run_lru_cleanup(target_free_bytes=100)
+        self.assertEqual(outcome.locked_skipped, 4)
+        self.assertEqual(outcome.active_skipped, 4)
+        self.assertEqual(outcome.evicted, 1)
+        self.assertFalse(outcome.budget_exhausted)
+        delete.assert_called_once_with(free)
+        self.assertEqual(Artifact.objects.filter(pk__in=[item.pk for item in old]).count(), 8)
+
+    def test_cleanup_rechecks_new_reader_before_object_delete(self) -> None:
+        artifact = _ready_artifact(name="race-reader.whl")
+        def new_reader(batch):
+            Artifact.objects.filter(pk=artifact.pk).update(read_until=timezone.now() + timedelta(minutes=5))
+            return set()
+        with mock.patch.object(maintenance, "_locked_candidates", side_effect=new_reader), \
+             mock.patch.object(maintenance.storage, "delete_artifact_object") as delete:
+            outcome = maintenance.run_lru_cleanup(target_free_bytes=1)
+        self.assertEqual(outcome.active_skipped, 1)
+        self.assertEqual(outcome.evicted, 0)
+        delete.assert_not_called()
+
+    def test_eligible_batch_budget_is_explicit(self) -> None:
+        for i in range(4):
+            _ready_artifact(name=f"eligible-{i}.whl", size=100)
+        with mock.patch.object(maintenance, "CLEANUP_BATCH_SIZE", 2), \
+             mock.patch.object(maintenance.storage, "delete_artifact_object"):
+            outcome = maintenance.run_lru_cleanup(target_free_bytes=400)
+        self.assertEqual(outcome.evicted, 2)
+        self.assertTrue(outcome.budget_exhausted)
+        self.assertEqual(Artifact.objects.filter(status=Artifact.STATUS_READY).count(), 2)
+
     def test_fetching_artifacts_skipped(self) -> None:
         """下载中的文件不清（在用引用）。"""
         _over_capacity()

@@ -1,4 +1,4 @@
-from src.apps.core.contracts.modules import ModuleManifest, PermissionRequirement, RouteSpec, SchedulerJobSpec
+from src.apps.core.contracts.modules import BusinessLogKindSpec, ModuleManifest, PermissionRequirement, RouteSpec, SchedulerJobSpec
 from src.apps.cluster_maintenance.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 
 MODULE_MANIFEST = ModuleManifest(
@@ -11,5 +11,8 @@ MODULE_MANIFEST = ModuleManifest(
             "cluster_maintenance.reconcile_active_runs",
             PermissionRequirement.internal("run_scheduler"),
         ),
+    ),
+    business_log_kinds=(
+        BusinessLogKindSpec("cluster_maintenance", "maintenance_log", "cluster.maintenance.read", permission_codes=("cluster.maintenance.read",)),
     ),
 )

@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
+import tarfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -236,3 +239,109 @@ def resolve_artifacts(os_name: str, arch: str, *, version: str | None = None) ->
         if local_artifact_path(resolved_version, normalized_os, normalized_arch, "wheelhouse.tar.gz").exists()
         else None,
     )
+
+
+class AgentReleaseGuardError(ValueError):
+    """The registered release is unverified or requires an administrator preflight."""
+
+
+def _trusted_release_dir(version: str) -> Path:
+    root = _base_artifact_root().resolve()
+    if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}", version):
+        raise AgentReleaseGuardError("未登记的节点客户端版本")
+    path = root / version
+    if not path.is_dir() or path.is_symlink() or path.resolve().parent != root:
+        raise AgentReleaseGuardError("未登记的节点客户端版本")
+    return path
+
+
+def _regular_release_file(path: Path, directory: Path) -> bool:
+    return path.is_file() and not path.is_symlink() and path.resolve().parent == directory.resolve()
+
+
+def _protected_source(source: Path) -> bool:
+    """Check actual registered archive and optional digest-bound release policy."""
+    directory = source.parent
+    if not _regular_release_file(source, directory):
+        raise AgentReleaseGuardError("无法核验节点客户端源码包")
+    metadata = directory / "release-policy.json"
+    declared = False
+    try:
+        if metadata.exists() or metadata.is_symlink():
+            if not _regular_release_file(metadata, directory) or metadata.stat().st_size > 65536:
+                raise ValueError("invalid metadata")
+            value = json.loads(metadata.read_text(encoding="utf-8"))
+            if (
+                not isinstance(value, dict) or value.get("schema") != 1
+                or type(value.get("requires_managed_identity_policy")) is not bool
+                or value.get("source_sha256") != sha256_file(source)
+            ):
+                raise ValueError("invalid metadata")
+            declared = value["requires_managed_identity_policy"]
+        with tarfile.open(source, "r:gz") as archive:
+            count = 0
+            for member in archive:
+                count += 1
+                if count > 100000:
+                    raise ValueError("archive too large")
+                if member.name.rstrip("/").endswith("/node_agent/plugins/identity_policy.py") or member.name == "node_agent/plugins/identity_policy.py":
+                    if not member.isfile():
+                        raise ValueError("invalid identity policy")
+                    declared = True
+            if not count:
+                raise ValueError("empty archive")
+    except (OSError, tarfile.TarError, ValueError) as exc:
+        raise AgentReleaseGuardError("无法核验节点客户端源码包或发行策略") from exc
+    return declared
+
+
+def require_ordinary_agent_release(version: str) -> None:
+    """Block panel-controlled installs for any registered protected Linux target."""
+    directory = _trusted_release_dir(version)
+    for source in directory.glob("linux/*/node-source.tar.gz"):
+        if source.parent.is_symlink() or source.parent.parent.is_symlink() or not source.resolve().is_relative_to(directory):
+            raise AgentReleaseGuardError("无法核验节点客户端源码包")
+        if _protected_source(source):
+            raise AgentReleaseGuardError("该节点客户端需要管理员预先审核受管身份策略，请使用已校验的管理员部署流程")
+
+
+def require_registered_agent_upgrade(payload: dict[str, str]) -> None:
+    """Accept only exact registered source/dependencies and their server-owned object URLs."""
+    version = payload.get("version", "")
+    require_ordinary_agent_release(version)
+    directory = _trusted_release_dir(version)
+    for source in directory.glob("linux/*/node-source.tar.gz"):
+        target = source.parent
+        if not _regular_release_file(source, target) or sha256_file(source) != payload.get("source_sha256"):
+            continue
+        requirements = target / "requirements.txt"
+        wheelhouse = target / "wheelhouse.tar.gz"
+        requested = [("source", source), ("requirements", requirements)]
+        if payload.get("wheelhouse_url") or payload.get("wheelhouse_sha256"):
+            requested.append(("wheelhouse", wheelhouse))
+        for key, path in requested:
+            if not _regular_release_file(path, target) or sha256_file(path) != payload.get(key + "_sha256"):
+                raise AgentReleaseGuardError("升级依赖或源码摘要与登记制品不一致")
+            try:
+                expected = urlsplit(presign_existing_artifact(artifact_object_name(version, "linux", target.name, path.name)))
+            except (ValueError, RuntimeError, OSError) as exc:
+                raise AgentReleaseGuardError("无法核验升级制品存储对象") from exc
+            actual = urlsplit(payload.get(key + "_url", ""))
+            if (
+                (actual.scheme, actual.netloc) != (expected.scheme, expected.netloc)
+                or actual.username or actual.password or actual.fragment
+            ):
+                raise AgentReleaseGuardError("升级制品来源不是面板登记的存储对象")
+            from src.apps.s3_storage.tickets import OBJECT_PROXY_PREFIX, TicketError, verify_ticket
+            if actual.path.startswith(OBJECT_PROXY_PREFIX):
+                from src.util.s3Utils import get_s3_bucket
+                try:
+                    ticket = verify_ticket(actual.path[len(OBJECT_PROXY_PREFIX):])
+                except TicketError as exc:
+                    raise AgentReleaseGuardError("升级制品存储票据无效") from exc
+                if ticket.op != "get" or ticket.bucket != get_s3_bucket() or ticket.key != artifact_object_name(version, "linux", target.name, path.name):
+                    raise AgentReleaseGuardError("升级制品票据未绑定登记对象")
+            elif actual.path != expected.path:
+                raise AgentReleaseGuardError("升级制品来源不是面板登记的存储对象")
+        return
+    raise AgentReleaseGuardError("升级源码摘要与登记制品不一致，禁止未登记升级包")

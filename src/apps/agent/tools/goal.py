@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import goal_store
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -78,37 +79,37 @@ GOAL_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "objective": {
                     "type": "string",
-                    "description": "目标描述",
+                    "description": PARAMETERS["goal"],
                     "minLength": 4,
                     "maxLength": 2000,
                 },
                 "success_criteria": {
                     "type": "string",
-                    "description": "完成判定标准（可核查，不是『做好』这种模糊说法）",
+                    "description": PARAMETERS["criteria"],
                     "minLength": 4,
                     "maxLength": 2000,
                 },
                 "budget_tokens": {
                     "type": "integer",
-                    "description": "token 预算上限；0 不限",
+                    "description": PARAMETERS["tokens"],
                     "default": 0,
                     "minimum": 0,
                 },
                 "budget_seconds": {
                     "type": "integer",
-                    "description": "时间预算（秒）；0 不限",
+                    "description": PARAMETERS["seconds"],
                     "default": 0,
                     "minimum": 0,
                 },
                 "budget_cost_micros": {
                     "type": "integer",
-                    "description": "费用预算（微单位）；0 不限",
+                    "description": PARAMETERS["cost"],
                     "default": 0,
                     "minimum": 0,
                 },
                 "idempotency_key": {
                     "type": "string",
-                    "description": "幂等键（重复提交返回已有目标）",
+                    "description": PARAMETERS["goal_key"],
                     "maxLength": 128,
                 },
             },
@@ -133,17 +134,17 @@ GOAL_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "goal_id": {
                     "type": "integer",
-                    "description": "目标 ID；不传则列列表",
+                    "description": PARAMETERS["optional_goal"],
                     "minimum": 1,
                 },
                 "status": {
                     "type": "string",
-                    "description": "列表时的状态过滤",
+                    "description": PARAMETERS["status_filter"],
                     "enum": ["active", "completed", "blocked", "abandoned"],
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "列表条数上限",
+                    "description": PARAMETERS["limit"],
                     "default": 30,
                     "minimum": 1,
                     "maximum": 100,
@@ -170,25 +171,25 @@ GOAL_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "goal_id": {
                     "type": "integer",
-                    "description": "目标 ID",
+                    "description": PARAMETERS["goal_id"],
                     "minimum": 1,
                 },
                 "target": {
                     "type": "string",
-                    "description": "目标状态",
+                    "description": PARAMETERS["target_status"],
                     "enum": ["active", "completed", "blocked", "abandoned"],
                 },
                 "blocked_reason": {
                     "type": "string",
-                    "description": "进入 blocked 的原因（必填当 target=blocked）",
+                    "description": PARAMETERS["blocker"],
                     "maxLength": 2000,
                 },
                 "result_summary": {
                     "type": "string",
-                    "description": "完成时的结果摘要",
+                    "description": PARAMETERS["outcome"],
                     "maxLength": 2000,
                 },
-                "expected_version":{"type":"integer","minimum":1,"description":"goal_status 返回的当前目标版本"},
+                "expected_version":{"type":"integer","minimum":1,"description":PARAMETERS["goal_version"]},
             },
             "required": ["goal_id", "target","expected_version"],
             "additionalProperties": False,

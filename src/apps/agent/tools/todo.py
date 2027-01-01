@@ -29,13 +29,17 @@ def _tool_read(args: Mapping[str, object], context: ToolContext) -> Mapping[str,
 TODO_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="update_plan",
-        description="创建或更新当前会话的多步计划，整体替换而非追加。先用 read_plan 获取版本。简单问答不必创建；受阻用 blocked，撤销用 cancelled，不能把未完成步骤标成 completed。最多一个步骤进行中。",
+        description="创建或更新当前会话的多步计划，整体替换而非追加。先用 read_plan 获取版本。简单问答不必创建；受阻用 blocked，撤销用 cancelled，不能把未完成步骤标成 completed。并行任务需指定步骤 ID 和依赖关系。",
         parameters_schema={
             "type": "object", "additionalProperties": False,
             "properties": {
                 "plan": {"type": "array", "maxItems": 50, "items": {
                     "type": "object", "additionalProperties": False,
                     "properties": {
+                        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$", "maxLength": 64},
+                        "depends_on": {"type": "array", "items": {"type": "string", "maxLength": 64},
+                                       "maxItems": 50, "uniqueItems": True},
+                        "artifacts": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 512}},
                         "step": {"type": "string", "minLength": 1, "maxLength": 500},
                         "status": {"type": "string", "enum": list(planning.PLAN_STATUSES)},
                     }, "required": ["step", "status"],

@@ -545,6 +545,8 @@ class PluginCapabilityGateway:
         return MappingProxyType({
             "packages.build_wheelhouse": self._packages_build_wheelhouse,
             "packages.preheat": self._packages_preheat,
+            "packages.os_preheat": self._packages_os_preheat,
+            "packages.os_session": self._packages_os_session,
             "packages.preheat_status": self._packages_preheat_status,
             "packages.preheat_files": self._packages_preheat_files,
             "packages.preheat_cancel": self._packages_preheat_cancel,
@@ -619,6 +621,8 @@ class PluginCapabilityGateway:
             "network.request": self._network_request,
             "probe.execute": self._probe_execute,
             "telemetry.write_metrics": self._telemetry_write_metrics,
+            "telemetry.enqueue_metrics": self._telemetry_enqueue_metrics,
+            "telemetry.write_history_metrics": self._telemetry_write_history_metrics,
             "telemetry.query": self._telemetry_query,
             "gpu_process.enable": self._gpu_process_enable,
             "gpu_process.disable": self._gpu_process_disable,
@@ -691,6 +695,7 @@ class PluginCapabilityGateway:
             "object_storage.sha256": self._object_storage_sha256,
             "object_storage.delete": self._object_storage_delete,
             "object_storage.list": self._object_storage_list,
+            "object_storage.list_page": self._object_storage_list_page,
             "webhooks.validate_url": self._webhooks_validate_url,
             "webhooks.deliver": self._webhooks_deliver,
             "messages.send": self._messages_send,
@@ -756,6 +761,25 @@ class PluginCapabilityGateway:
             "gateway.routes.revoke": self._gateway_revoke,
             "gateway.routes.get_status": self._gateway_get_status,
             "gateway.routes.revoke_access": self._gateway_revoke_access,
+            "business_logs.capabilities": self._business_logs_capabilities,
+            "business_logs.append_batch": self._business_logs_append_batch,
+            "business_logs.query": self._business_logs_query,
+            "business_logs.context": self._business_logs_context,
+            "business_logs.search": self._business_logs_search,
+            "business_logs.execution_view": self._business_logs_execution_view,
+            "business_logs.execution_search": self._business_logs_execution_search,
+            "business_logs.execution_commit_frame": self._business_logs_execution_commit_frame,
+            "business_logs.execution_commit_platform": self._business_logs_execution_commit_platform,
+            "business_logs.execution_commit_batch": self._business_logs_execution_commit_batch,
+            "business_logs.execution_commit_gap": self._business_logs_execution_commit_gap,
+            "business_logs.execution_read_frame": self._business_logs_execution_read_frame,
+            "business_logs.execution_read_history": self._business_logs_execution_read_history,
+            "business_logs.execution_read_export_range": self._business_logs_execution_read_export_range,
+            "business_logs.execution_export_fence": self._business_logs_execution_export_fence,
+            "business_logs.execution_pending_metric_cursors": self._business_logs_execution_pending_metric_cursors,
+            "business_logs.execution_read_confirmed_range": self._business_logs_execution_read_confirmed_range,
+            "business_logs.execution_delete_output": self._business_logs_execution_delete_output,
+            "business_logs.delete_scope": self._business_logs_delete_scope,
         })
 
     def call(self, operation: str, *args, **kwargs):
@@ -808,6 +832,262 @@ class PluginCapabilityGateway:
         """查询插件上下文是否持有指定权限。"""
         context = self._plugin.context
         return bool(context and context.has_permission(permission))
+
+    def _business_logs_owner(self) -> str:
+        """从可信宿主插件上下文解析 owner，禁止插件冒充其他 owner。"""
+        owner = str(getattr(self._plugin, "plugin_id", "") or "").strip()
+        if not owner:
+            raise PermissionError("无法确定可信插件身份")
+        return owner
+
+    def _business_log_scope(self, scope_id: str, kinds=()):
+        from src.apps.core.business_logs.contracts import LogScope
+        identity = self._trusted_invocation_identity()
+        if not scope_id or scope_id not in identity.project_ids:
+            raise PermissionError("当前调用未获项目日志授权")
+        return LogScope(owner=self._business_logs_owner(), scope_id=scope_id, kinds=kinds,
+                        actor_ref=str(identity.final_user_id or identity.caller_plugin_id))
+
+    def _business_logs_capabilities(self) -> dict:
+        from src.apps.core.business_logs.adapters.base import build_adapter
+        from src.apps.core.business_logs.routing import get_routing_snapshot
+
+        routing = get_routing_snapshot()
+        caps = build_adapter(routing.profile).capabilities()
+        return {
+            "driver": caps.driver,
+            "query": caps.query,
+            "append": caps.append,
+            "purge": caps.purge,
+            "supports_seq_range": caps.supports_seq_range,
+            "max_record_bytes": caps.max_record_bytes,
+        }
+
+    def _business_logs_append_batch(self, *, scope_id: str, events: list, prefer_queue: bool = False) -> dict:
+        from src.apps.core.business_logs.contracts import LogEventV1, LogScope
+        from src.apps.core.business_logs.service import BusinessLogService
+
+        owner = self._business_logs_owner()
+        if not scope_id:
+            raise ValueError("scope_id is required")
+        scope = self._business_log_scope(scope_id)
+        parsed: list[LogEventV1] = []
+        for raw in events:
+            if not isinstance(raw, dict):
+                raise ValueError("event must be a mapping")
+            # 强制覆盖身份域，禁止插件伪造 owner / scope_id
+            if raw.get("owner") not in (None, "", owner) or raw.get("scope_id") not in (None, "", str(scope_id)):
+                raise PermissionError("插件禁止跨 owner 或跨 scope_id 写入日志")
+            normalized = {**raw, "owner": owner, "scope_id": str(scope_id)}
+            parsed.append(LogEventV1.from_envelope_dict(normalized))
+        res = BusinessLogService().append_batch(scope, parsed, prefer_queue=bool(prefer_queue), fallback_to_staging=True)
+        return {
+            "backend_epoch": str(res.backend_epoch),
+            "driver": res.driver,
+            "items": [
+                {"event_id": i.event_id, "status": i.status, "error_code": i.error_code, "retryable": i.retryable}
+                for i in res.items
+            ],
+        }
+
+    def _business_logs_query(
+        self,
+        *,
+        scope_id: str,
+        kind: str | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        execution_id: str | None = None,
+        stream: str | None = None,
+        seq_from: int | None = None,
+        seq_to: int | None = None,
+        direction: str = "older",
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> dict:
+        from src.apps.core.business_logs.contracts import LogQueryFilter, LogScope
+        from src.apps.core.business_logs.service import BusinessLogService
+
+        owner = self._business_logs_owner()
+        scope = self._business_log_scope(scope_id, (kind,) if kind else ())
+        qf = LogQueryFilter(
+            kinds=(kind,) if kind else (),
+            resource_type=resource_type,
+            resource_id=resource_id,
+            execution_id=execution_id,
+            stream=stream,
+            seq_from=seq_from,
+            seq_to=seq_to,
+            direction=direction,  # type: ignore[arg-type]
+        )
+        page = BusinessLogService().query(scope, qf, cursor=cursor, limit=limit)
+        return {
+            "items": [ev.to_envelope_dict() for ev in page.items],
+            "next_cursor": page.next_cursor,
+            "coverage": page.coverage,
+            "backend_epoch": str(page.backend_epoch),
+            "has_more": page.has_more,
+        }
+
+    def _business_logs_context(
+        self,
+        *,
+        scope_id: str,
+        execution_id: str,
+        stream: str | None,
+        byte_start: int,
+        before: int = 20,
+        after: int = 20,
+    ) -> dict:
+        from src.apps.core.business_logs.contracts import LogScope
+        from src.apps.core.business_logs.service import BusinessLogService
+
+        owner = self._business_logs_owner()
+        ctx = BusinessLogService().context(
+            self._business_log_scope(scope_id),
+            execution_id=str(execution_id),
+            stream=stream,
+            byte_start=int(byte_start),
+            before=int(before),
+            after=int(after),
+        )
+        return {
+            "items": [ev.to_envelope_dict() for ev in ctx.items],
+            "coverage": ctx.coverage,
+            "backend_epoch": str(ctx.backend_epoch),
+        }
+
+    def _business_logs_execution_commit_gap(self, *, outbox_id):
+        from src.apps.core.business_logs.execution_output import commit_execution_gap
+        return commit_execution_gap(self._business_logs_owner(),outbox_id=outbox_id)
+
+    def _business_logs_execution_commit_batch(self, *, batch_id, bodies):
+        from src.apps.core.business_logs.execution_output import commit_execution_batch
+        return commit_execution_batch(self._business_logs_owner(),batch_id=batch_id,bodies=bodies)
+
+    def _business_logs_execution_commit_platform(self, *, intent_id, body):
+        from src.apps.core.business_logs.execution_platform import commit_execution_platform
+        return commit_execution_platform(self._business_logs_owner(), intent_id=intent_id, body=body)
+
+    def _business_logs_execution_commit_frame(self, *, receipt_id, body):
+        from src.apps.core.business_logs.execution_output import commit_execution_frame
+        return commit_execution_frame(self._business_logs_owner(), receipt_id=receipt_id, body=body)
+
+    def _business_logs_execution_export_fence(self, *, job_id):
+        from src.apps.core.business_logs.execution_output import execution_export_fence
+        return execution_export_fence(self._business_logs_owner(),job_id=job_id)
+
+    def _business_logs_execution_read_export_range(self, *, job_id, execution_id, start, end, stream):
+        from src.apps.core.business_logs.execution_output import read_execution_export_range
+        return read_execution_export_range(self._business_logs_owner(),job_id=job_id,execution_id=execution_id,
+                                           start=start,end=end,stream=stream)
+
+    def _business_logs_execution_read_history(self, *, job_id, execution_id, stream, limit, max_bytes):
+        from src.apps.core.business_logs.execution_output import read_execution_history
+        return read_execution_history(self._business_logs_owner(),job_id=job_id,execution_id=execution_id,
+                                     stream=stream,limit=limit,max_bytes=max_bytes)
+
+    def _business_logs_execution_read_frame(self, *, job_id, reference):
+        from src.apps.core.business_logs.execution_output import read_execution_frame
+        return read_execution_frame(self._business_logs_owner(), job_id=job_id, reference=reference)
+
+    def _business_logs_execution_pending_metric_cursors(self, *, limit, after_id=""):
+        from src.apps.core.business_logs.execution_metric_range import execution_pending_metric_cursors
+        return execution_pending_metric_cursors(self._business_logs_owner(), limit=limit, after_id=after_id)
+
+    def _business_logs_execution_read_confirmed_range(self, *, cursor_id, start, end):
+        from src.apps.core.business_logs.execution_metric_range import execution_read_confirmed_range
+        return execution_read_confirmed_range(self._business_logs_owner(), cursor_id=cursor_id, start=start, end=end)
+
+    def _business_logs_execution_delete_output(self, *, outbox_id):
+        from src.apps.core.business_logs.execution_output import delete_execution_output
+        return delete_execution_output(self._business_logs_owner(), outbox_id=outbox_id)
+
+    def _business_logs_execution_search(self, **params):
+        from src.apps.core.business_logs.execution_search import dispatch
+        return dispatch(self._business_logs_owner(), **params)
+
+    def _business_logs_execution_view(self, **params):
+        from src.apps.core.business_logs.execution_view import read_execution_view
+        return read_execution_view(self._business_logs_owner(), **params)
+
+    def _business_logs_search(
+        self,
+        *,
+        scope_id: str,
+        execution_id: str,
+        keyword: str,
+        stream: str | None = None,
+        limit: int = 100,
+    ) -> dict:
+        from src.apps.core.business_logs.contracts import LogScope
+        from src.apps.core.business_logs.service import BusinessLogService
+
+        owner = self._business_logs_owner()
+        res = BusinessLogService().search_execution(
+            self._business_log_scope(scope_id),
+            execution_id=str(execution_id),
+            keyword=str(keyword),
+            stream=stream,
+            limit=limit,
+        )
+        return {
+            "hits": [
+                {
+                    "execution_id": h.execution_id,
+                    "stream": h.stream,
+                    "seq_start": h.seq_start,
+                    "seq_end": h.seq_end,
+                    "line_start": h.line_start,
+                    "match_start": h.match_start,
+                    "match_end": h.match_end,
+                    "text": h.text,
+                    "refresh_index": h.refresh_index,
+                    "display_ranges": [list(r) for r in h.display_ranges],
+                }
+                for h in res.hits
+            ],
+            "coverage": res.coverage,
+            "scanned_bytes": str(res.scanned_bytes),
+            "total_bytes": str(res.total_bytes) if res.total_bytes is not None else None,
+            "matched_count": res.matched_count,
+            "state": res.state,
+        }
+
+    def _business_logs_delete_scope(
+        self,
+        *,
+        scope_id: str,
+        kind: str,
+        selector_type: str,
+        resource_ref: str | None = None,
+        event_id: str | None = None,
+        cutoff_at: str | None = None,
+    ) -> dict:
+        from datetime import datetime, timezone as _tz
+        from src.apps.core.business_logs.contracts import LogDeletionSelector, LogScope
+        from src.apps.core.business_logs.service import BusinessLogService
+
+        owner = self._business_logs_owner()
+        dt = (
+            datetime.fromisoformat(str(cutoff_at).replace("Z", "+00:00")).astimezone(_tz.utc)
+            if cutoff_at
+            else None
+        )
+        selector = LogDeletionSelector(
+            selector_type=selector_type,  # type: ignore[arg-type]
+            kind=str(kind),
+            resource_ref=resource_ref,
+            event_id=event_id,
+            cutoff_at=dt,
+        )
+        if not self._plugin.context or not self._plugin.context.has_permission("business_logs.delete"):
+            raise PermissionError("当前插件无日志删除权限")
+        return BusinessLogService().delete_scope(
+            self._business_log_scope(scope_id),
+            selector,
+            created_by=f"plugin:{owner}",
+        )
 
     def _settings_get(self, key, default=None):
         """读取插件设置项；key 必须为字符串。"""
@@ -2111,6 +2391,17 @@ class PluginCapabilityGateway:
 
     def _telemetry_write_metrics(self, stream, samples, *, project_id=""):
         """以本插件身份写入已声明的指标流。"""
+        return self._telemetry_submit_metrics(stream, samples, project_id=project_id, enqueue=False)
+
+    def _telemetry_enqueue_metrics(self, stream, samples, *, project_id=""):
+        """提交尽力而为的历史指标，返回入队数量。"""
+        return self._telemetry_submit_metrics(stream, samples, project_id=project_id, enqueue=True)
+
+    def _telemetry_write_history_metrics(self, stream, samples, *, project_id=""):
+        """同步写入可选历史，返回已确认落盘数量。"""
+        return self._telemetry_submit_metrics(stream, samples, project_id=project_id, enqueue=False, history=True)
+
+    def _telemetry_submit_metrics(self, stream, samples, *, project_id, enqueue, history=False):
         self._require_exact_plugin_permission("plugin.telemetry.write")
         self._check_rate("telemetry.write_metrics", max_calls=60, window_seconds=10.0)
         with trusted_internal_imports():
@@ -2126,7 +2417,11 @@ class PluginCapabilityGateway:
                 else:
                     raise TypeError("telemetry 样本必须是 TelemetryMetricSample")
         with host_runtime_context():
-            return default_telemetry_port_adapter().write_metrics(
+            adapter = default_telemetry_port_adapter()
+            submit = adapter.write_history_metrics if history else (
+                adapter.enqueue_metrics if enqueue else adapter.write_metrics
+            )
+            return submit(
                 plugin_id=self._plugin.plugin_id,
                 project_id=str(project_id or ""),
                 stream=str(stream or ""),
@@ -3089,6 +3384,21 @@ class PluginCapabilityGateway:
             project_id__in=["", *map(str, identity.project_ids)],
         ).first()
 
+    def _packages_os_preheat(self, *, group_id, architecture, packages_text, idempotency_key):
+        from src.apps.plugin.base import BasePlugin
+        from src.apps.os_package_proxy.services.plugin_access import preheat
+        BasePlugin._require_permission(self._plugin,"package.os.preheat")
+        self._check_rate("packages.os_preheat",max_calls=10,window_seconds=60.0)
+        return preheat(self._plugin.plugin_id,self._trusted_invocation_identity(),group_id,
+                       architecture,packages_text,idempotency_key)
+
+    def _packages_os_session(self, *, operation_id, repositories):
+        from src.apps.plugin.base import BasePlugin
+        from src.apps.os_package_proxy.services.plugin_access import issue
+        BasePlugin._require_permission(self._plugin,"package.os.session")
+        self._check_rate("packages.os_session",max_calls=10,window_seconds=60.0)
+        return issue(self._plugin.plugin_id,self._trusted_invocation_identity(),operation_id,repositories)
+
     def _packages_preheat(self, **kwargs):
         """插件创建预热任务（声明 package.install；身份从插件上下文推导）。
 
@@ -3490,12 +3800,14 @@ class PluginCapabilityGateway:
 
     def _guarded_call(self, permission, operation):
         """执行 guarded 存储操作并把冲突 / 不可用映射为 SDK 稳定错误。"""
-        from src.apps.plugin.core.guarded_object_storage import GuardedStorageConflict, GuardedStorageUnavailable
+        from src.apps.plugin.core.guarded_object_storage import GuardedStorageConflict, GuardedStorageUnavailable, GuardedStorageMissing
         from botocore.exceptions import BotoCoreError, ClientError
         try:
             return operation(self._guarded_storage(permission))
         except GuardedStorageConflict as exc:
             raise PluginConflictError("Guarded object identity or lifecycle conflict") from exc
+        except GuardedStorageMissing as exc:
+            raise PluginUnavailableError("Guarded object absent", code="GUARDED_OBJECT_MISSING") from exc
         except (GuardedStorageUnavailable, BotoCoreError, ClientError) as exc:
             raise PluginUnavailableError("Guarded object storage unavailable") from exc
 
@@ -3563,6 +3875,14 @@ class PluginCapabilityGateway:
         """按前缀列出插件命名空间下的对象。"""
         BasePlugin._require_permission(self._plugin, "plugin.storage.read")
         return self._object_storage_port().list_objects(self._plugin.plugin_id, prefix)
+
+    def _object_storage_list_page(self, prefix="", *, cursor=None, limit=1000):
+        """Read one complete bounded page under the existing storage.read scope."""
+        BasePlugin._require_permission(self._plugin, "plugin.storage.read")
+        page = self._object_storage_port().list_objects_page(
+            self._plugin.plugin_id, prefix, cursor=cursor, limit=limit,
+        )
+        return {"items": page.items, "next_cursor": page.next_cursor}
 
     def _webhooks_validate_url(self, url):
         """校验 Webhook 目标 URL 合法性。"""
@@ -5135,7 +5455,7 @@ class PluginCapabilityGateway:
                 raise PluginUnavailableError(f"SFTP 上传暂不可用（{reason}）")
             settings_snapshot = sftpgo_settings()
             remaining = self._object_storage_port().remaining_bucket_bytes(self._plugin.plugin_id)
-            if remaining <= 0:
+            if remaining is not None and remaining <= 0:
                 raise PluginQuotaError("插件存储配额不足")
             issued = credentials.issue_credential(
                 plugin_id=self._plugin.plugin_id,
@@ -5145,7 +5465,7 @@ class PluginCapabilityGateway:
                 ttl_seconds=req.ttl_seconds or None,
                 max_total_bytes=req.max_total_bytes,
                 max_files=req.max_files or int(settings_snapshot.get("MAX_FILES") or 0),
-                bucket_remaining_bytes=remaining,
+                bucket_remaining_bytes=0 if remaining is None else remaining,
             )
             public_host = resolve_public_host(
                 req.public_host,
@@ -5309,8 +5629,8 @@ class PluginCapabilityGateway:
             if not is_s3_configured():
                 raise PluginUnavailableError("Git 直推需要 S3 对象存储（当前为本地存储模式）")
             storage_port = self._object_storage_port()
-            remaining = int(storage_port.remaining_bucket_bytes(self._plugin.plugin_id))
-            if remaining <= 0:
+            remaining = storage_port.remaining_bucket_bytes(self._plugin.plugin_id)
+            if remaining is not None and remaining <= 0:
                 raise PluginQuotaError("插件存储配额不足")
             try:
                 storage_key = StoragePortAdapter._normalize_object_key(
@@ -5318,7 +5638,7 @@ class PluginCapabilityGateway:
                     req.object_key,
                 )
                 requested = int(req.max_bytes) if req.max_bytes > 0 else DEFAULT_MAX_BUNDLE_BYTES
-                max_bytes = min(requested, remaining)
+                max_bytes = requested if remaining is None else min(requested, remaining)
                 if max_bytes <= 0:
                     raise PluginQuotaError("插件存储配额不足")
                 issued = issue_grant(

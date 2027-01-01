@@ -9,6 +9,7 @@
 - 页面与仪表盘卡片以插件前端组件形式声明，权限按路由分别绑定。
 """
 import hashlib
+import math
 import re
 import time
 from collections.abc import Mapping
@@ -114,20 +115,24 @@ def cleanup_stale_device_patrol_temp_uploads(
     limit = _cleanup_limit(payload)
     cutoff = int(time.time() if now_epoch is None else now_epoch) - TEMP_UPLOAD_TTL_SECONDS
     scanned = deleted = recent_skipped = invalid_timestamp_skipped = 0
-    for metadata in tuple(ctx.object_storage.list(TEMP_UPLOAD_PREFIX))[:MAX_TEMP_UPLOAD_CLEANUP_SCAN]:
+    scan_limited = False
+    page = ctx.object_storage.list_page(TEMP_UPLOAD_PREFIX, limit=MAX_TEMP_UPLOAD_CLEANUP_SCAN)
+    scan_limited = page["next_cursor"] is not None
+    for metadata in page["items"]:
         key = _relative_object_storage_key(_storage_metadata_value(metadata, "key"))
         if not key.startswith(TEMP_UPLOAD_PREFIX):
             # 即使宿主适配器异常返回越界条目，也绝不删除它。
             continue
         scanned += 1
         last_modified = _storage_metadata_value(metadata, "last_modified")
-        if type(last_modified) not in {int, float}:
+        if type(last_modified) not in {int, float} or not math.isfinite(last_modified) or last_modified <= 0:
             invalid_timestamp_skipped += 1
             continue
-        if int(last_modified) >= cutoff:
+        if last_modified >= cutoff:
             recent_skipped += 1
             continue
         if deleted >= limit:
+            scan_limited = True
             break
         # 失败应进入 Worker 的受控重试，不能静默吞掉而留下无限期对象。
         ctx.object_storage.delete(key)
@@ -137,6 +142,7 @@ def cleanup_stale_device_patrol_temp_uploads(
         "deleted": deleted,
         "recent_skipped": recent_skipped,
         "invalid_timestamp_skipped": invalid_timestamp_skipped,
+        "scan_limited": int(scan_limited),
     }
 
 

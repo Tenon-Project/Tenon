@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import uuid
+import ipaddress
 from datetime import timedelta
 from typing import Any
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -53,6 +55,49 @@ def _publish_plugin_event(
         Log.warning(f"[GatewayEvents] 发布插件事件失败 name={event_name}: {exc}")
 
 
+def _lifecycle_record(node_uuid: str,session_id: str,user_id: int,*,closed: bool,client_ip: str=""):
+    """Resolve the exact ownership, serialize same-node lifecycle creation."""
+    from src.apps.node_manager.models import Node,Node_TerminalRecord
+    from src.apps.user_manager.models import User
+    if not node_uuid or not session_id or len(session_id)>100 or user_id<=0:
+        return None,None,False
+    try:node_uuid=str(uuid.UUID(node_uuid))
+    except (TypeError,ValueError):return None,None,False
+    try:client_ip=str(ipaddress.ip_address(client_ip))
+    except ValueError:client_ip="127.0.0.1"
+    with transaction.atomic():
+        node=Node.objects.select_for_update().filter(uuid=node_uuid).first()
+        if node is None or not User.objects.filter(pk=user_id).exists():
+            return None,None,False
+        records=list(Node_TerminalRecord.objects.filter(node=node,session_id=session_id)[:2])
+        if len(records)>1 or records and records[0].user_id!=user_id:
+            Log.warning("[GatewayEvents] rejected inconsistent terminal session ownership")
+            return None,None,False
+        now=timezone.now()
+        if not records:
+            record=Node_TerminalRecord.objects.create(node=node,user_id=user_id,session_id=session_id,
+                user_ip_address=client_ip or "127.0.0.1",opened_at=None if closed else now,
+                ended_at=now if closed else None)
+            return node,record,True
+        record=records[0]
+        if closed and record.ended_at is None:
+            record.ended_at=now
+            record.save(update_fields=["ended_at"])
+            return node,record,True
+        if not closed and record.opened_at is None and not any((
+                record.ended_at,record.close_event_dispatched_at,record.close_audit_written_at,
+                record.close_event_dispatch_claimed_at)):
+            record.opened_at=now
+            record.save(update_fields=["opened_at"])
+            return node,record,True
+        return node,record,False
+
+
+def _notify_terminal_tree(node_uuid: str) -> None:
+    from src.apps.node_manager.services.terminal_audit_live import publish_terminal_lifecycle
+    transaction.on_commit(lambda:publish_terminal_lifecycle(node_uuid))
+
+
 def handle_terminal_session_created(node_uuid: str, payload: dict[str, Any]) -> None:
     """处理终端会话创建事件：确保终端记录存在并发布插件事件。
 
@@ -60,23 +105,17 @@ def handle_terminal_session_created(node_uuid: str, payload: dict[str, Any]) -> 
         node_uuid: 节点 UUID，为空时从 payload 的 node_uuid 字段解析。
         payload: 创建事件载荷（session_id、user_id、client_ip）。
     """
-    from src.apps.node_manager.models import Node, Node_TerminalRecord
-
     resolved_uuid = str(node_uuid or payload.get("node_uuid") or "").strip()
     session_id = str(payload.get("session_id") or "").strip()
     user_id = _safe_int(payload.get("user_id"), default=0)
-    if not resolved_uuid or not session_id or not user_id:
+    node,record,changed=_lifecycle_record(resolved_uuid,session_id,user_id,closed=False,
+        client_ip=_extract_ip(str(payload.get("client_ip") or "")))
+    if record is None:
         return
-    if not Node.objects.filter(uuid=resolved_uuid).exists():
-        return
-    Node_TerminalRecord.objects.get_or_create(
-        session_id=session_id[:100],
-        defaults={
-            "user_id": user_id,
-            "node_id": resolved_uuid,
-            "user_ip_address": _extract_ip(str(payload.get("client_ip") or "")) or "127.0.0.1",
-        },
-    )
+    if record.ended_at or record.close_event_dispatched_at or record.close_audit_written_at:
+        return  # creation replay arriving after close never reopens the session
+    if changed:
+        _notify_terminal_tree(str(node.uuid))
     _publish_plugin_event("terminal.session_created", {
         "node_uuid": resolved_uuid,
         "session_id": session_id,
@@ -100,18 +139,11 @@ def handle_terminal_session_closed(node_uuid: str, payload: dict[str, Any]) -> N
     resolved_uuid = str(node_uuid or payload.get("node_uuid") or "").strip()
     session_id = str(payload.get("session_id") or "").strip()
     user_id = _safe_int(payload.get("user_id"), default=0)
-    node = Node.objects.filter(uuid=resolved_uuid).first()
-    if node is None or not session_id or not user_id:
+    node,terminal_record,changed=_lifecycle_record(resolved_uuid,session_id,user_id,closed=True)
+    if terminal_record is None:
         return
-
-    terminal_record, _ = Node_TerminalRecord.objects.get_or_create(
-        session_id=session_id[:100],
-        defaults={
-            "user_id": user_id,
-            "node": node,
-            "user_ip_address": "127.0.0.1",
-        },
-    )
+    if changed:
+        _notify_terminal_tree(str(node.uuid))
 
     try:
         uuid.UUID(session_id)

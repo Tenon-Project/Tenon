@@ -10,6 +10,7 @@ locks 支持幂等加解锁；cleanup 幂等。凭证只可替换不回显；跨
 
 from __future__ import annotations
 
+import hashlib
 from urllib.parse import urlsplit, urlunsplit
 
 from django.db import IntegrityError, transaction
@@ -34,7 +35,7 @@ from src.apps.package_proxy.services import locks as locks_svc
 from src.apps.package_proxy.services import maintenance, policy as policy_svc, preheats
 from src.apps.package_proxy.services.locks import LockError
 from src.apps.package_proxy.services.preheats import PreheatError
-from src.apps.package_proxy.services.preheat_presentation import job_summary, requester_names, summary_query
+from src.apps.package_proxy.services.preheat_presentation import job_summary, plugin_display_names, requester_names, summary_query
 from src.apps.permission_manager.util.api_permission import api_permission
 from src.util.logger import Log
 from src.util.pageUtils import parse_positive_int
@@ -179,6 +180,8 @@ class GroupDetailView(APIView):
                 "health_status": m.health_status,
                 "health_checked_at": m.health_checked_at.isoformat() if m.health_checked_at else None,
                 "has_credentials": m.has_credentials,
+                "proxy_url": m.proxy_url,
+                "has_proxy_credentials": m.has_proxy_credentials,
             }
             for m in group.mirrors.all()
         ]
@@ -267,6 +270,8 @@ class MirrorsView(APIView):
                 "enabled": m.enabled,
                 "health_status": m.health_status,
                 "has_credentials": m.has_credentials,
+                "proxy_url": m.proxy_url,
+                "has_proxy_credentials": m.has_proxy_credentials,
             }
             for m in _page(group.mirrors.order_by("index_url"), request)
         ]
@@ -283,9 +288,12 @@ class MirrorsView(APIView):
         credentials = payload.get("_credentials", ("", ""))
         try:
             from ..services.mirrors import save_mirror
-            mirror = save_mirror(group_id, payload["index_url"], credentials, enabled=payload.get("enabled", True))
+            mirror = save_mirror(group_id, payload["index_url"], credentials, enabled=payload.get("enabled", True),
+                                 proxy_url=payload.get("proxy_url"), proxy_credentials=payload.get("proxy_credentials"))
         except SourceGroup.DoesNotExist:
             return _not_found()
+        except ValueError:
+            return _bad_request("代理配置无效")
         except IntegrityError as exc:
             return _conflict("镜像地址已登记", payload["index_url"], exc)
         _audit("package_proxy.mirror.create", actor=_actor(request), target=str(mirror.pk))
@@ -299,8 +307,10 @@ class MirrorsView(APIView):
 
         payload = _validated(ser.parse_rotation, _body(request))
         try:
-            mirror = save_mirror(group_id, payload["index_url"], payload["_credentials"],
-                                 revision=payload["expected_revision"])
+            mirror = save_mirror(group_id, payload["index_url"], payload.get("_credentials"), revision=payload["expected_revision"],
+                                 proxy_url=payload.get("proxy_url"), proxy_credentials=payload.get("proxy_credentials"))
+        except ValueError:
+            return _bad_request("代理配置无效")
         except (SourceGroup.DoesNotExist, Mirror.DoesNotExist):
             return _not_found()
         except StaleRevision:
@@ -475,6 +485,28 @@ class PreheatsView(APIView):
     def post(self, request: Request) -> Response:
         """创建预热任务（异步；幂等键同载荷复用）。"""
         payload = _validated(ser.parse_preheat_input, _body(request))
+        if "targets" in payload:
+            actor = _actor(request)
+            prefix = "batch:" + hashlib.sha256(payload["idempotency_key"].encode()).hexdigest() + ":"
+            try:
+                with transaction.atomic():
+                    # 批次重试不得增加、移除或更换原有目标，子任务沿用既有幂等校验。
+                    existing = PreheatJob.objects.filter(idempotency_key__startswith=prefix).count()
+                    if existing not in (0, len(payload["targets"])):
+                        raise PreheatError("幂等键已存在且目标数量不同")
+                    results = []
+                    for index, target in enumerate(payload["targets"]):
+                        job, created = preheats.create_preheat_job(
+                            requested_by=actor, requirements_text=payload["requirements_text"],
+                            idempotency_key=f"{prefix}{index}", group_id=payload.get("group_id") or None,
+                            project_id=payload.get("project_id", ""), target=target,
+                        )
+                        results.append({"job_id": str(job.id), "status": job.status, "created": created})
+                        _audit("package_proxy.preheat.create" if created else "package_proxy.preheat.replay",
+                               actor=actor, target=str(job.id))
+            except (ValueError, PreheatError) as exc:
+                return _bad_request(str(exc))
+            return api_success(data={"jobs": results})
         try:
             job, created = preheats.create_preheat_job(
                 requested_by=_actor(request),
@@ -668,9 +700,11 @@ class ArtifactsView(APIView):
                 artifact_id__in=[a.pk for a in page], holder_kind="plugin"
         ).values_list("artifact_id", "holder_id"):
             holders.setdefault(artifact_id, set()).add(owner.partition(":preheat:")[0])
+        names = plugin_display_names({pid for ids in holders.values() for pid in ids})
         return api_success(data=[
             {"id": str(a.pk), "filename": a.original_filename, "size": a.size_bytes,
-             "locked": a.mine, "locked_by_plugins": sorted(holders.get(a.pk, ()))}
+             "locked": a.mine, "locked_by_plugins": sorted(holders.get(a.pk, ())),
+             "locked_by_plugin_names": [names[pid] for pid in sorted(holders.get(a.pk, ()))]}
             for a in page
         ])
 

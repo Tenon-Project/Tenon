@@ -27,9 +27,7 @@ from django.db.models.functions import TruncHour
 from src.apps.agent.models import (
     AgentActivity,
     AgentArtifact,
-    AgentRun,
     AgentUsageRollup,
-    RunStatus,
 )
 from src.apps.agent.repositories import artifacts as artifact_repo
 from src.apps.agent.services import audit as audit_service
@@ -117,32 +115,15 @@ def rollup_hourly(*, hours: int = DEFAULT_ROLLUP_HOURS, now=None) -> RollupResul
 
 
 def reclaim_stale_runs(*, minutes: int = STALE_RUN_MINUTES, now=None) -> int:
-    """把卡住的运行收敛为失败。
+    """回收失去心跳的运行和超时未被领取的委托。"""
+    from src.apps.agent import repositories as repo
+    from src.apps.agent.services.run_failure import record_run_failure
 
-    为什么必须有这个任务：流式运行由 consumer 的 asyncio 任务持有，进程
-    重启或异常退出会让运行永远停在 running/waiting_approval，前端一直
-    显示"生成中"且无法重新发消息。
-
-    Args:
-        minutes: 超过多少分钟未完成视为卡住。
-        now: 判定时刻。
-
-    Returns:
-        int：收敛的运行数。
-    """
     moment = now or datetime.now(_timezone.utc)
     cutoff = moment - timedelta(minutes=max(1, int(minutes)))
-    stale = list(
-        AgentRun.objects.filter(
-            status__in=(RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.WAITING_APPROVAL),
-            created_at__lt=cutoff,
-        ).order_by("id")[:500]
-    )
     reclaimed = 0
-    for run in stale:
-        from src.apps.agent import repositories as repo
-
-        if repo.cancel_run(run.pk, reason="运行超时未完成，已由回收任务收敛"):
+    for run in repo.list_stale_runs(before=cutoff, limit=500):
+        if record_run_failure(run.pk, stale_before=cutoff, error="执行服务心跳超时，请核对已执行的操作后继续。"):
             reclaimed += 1
     if reclaimed:
         Log.info(f"[Agent] 回收卡住运行：{reclaimed} 条")
@@ -189,7 +170,7 @@ def reclaim_stale_extension_installs(
     task_limit = max(1, min(int(limit), 500))
     candidates = list(
         AgentJob.objects.filter(
-            scope="extension_install",
+            scope__in=("extension_install", "mcp_discovery"),
             status__in=("queued", "running"),
         ).order_by("id")[:task_limit]
     )
@@ -205,7 +186,7 @@ def reclaim_stale_extension_installs(
         if repo.advance_job(
             job.pk,
             "failed",
-            error_message="安装任务超时未完成，已由回收任务收敛；请放弃后重新提交安装",
+            error_message="工具发现超时" if job.scope == "mcp_discovery" else "安装任务超时未完成，已由回收任务收敛；请放弃后重新提交安装",
         ):
             reclaimed += 1
     if reclaimed:

@@ -364,7 +364,11 @@ class PluginCacheGateway:
             result: 操作结果标识。
             started: 操作开始的单调时钟时间。
         """
-        emit = _LOG.debug if not grant.sensitive and operation == "get" and result in {"hit", "miss"} else _LOG.info
+        routine = (operation, result) in {
+            ("get", "hit"), ("get", "miss"), ("set", "stored"),
+            ("add", "stored"), ("add", "exists"),
+        }
+        emit = _LOG.debug if not grant.sensitive and routine else _LOG.info
         emit(
             "plugin cache plugin=%s namespace=%s operation=%s result=%s latency_ms=%d",
             self._plugin_id, grant.name, operation, result, int((monotonic() - started) * 1000),

@@ -164,3 +164,15 @@ def test_unknown_legacy_maps_to_plan():
     """未知旧值按最保守处理。"""
     assert from_legacy_confirm_mode("") == PermissionMode.PLAN
     assert from_legacy_confirm_mode("something-else") == PermissionMode.PLAN
+
+@pytest.mark.parametrize("mode", sorted(PermissionMode.WRITE_ALLOWED))
+def test_automatic_writes_never_bypass_danger_or_required_verification(mode):
+    from dataclasses import replace
+
+    assert decide_for_mode(_spec(RiskLevel.DANGER), mode=mode, has_two_factor=False).requires_approval
+    for risk in (RiskLevel.READ, RiskLevel.WRITE):
+        spec = replace(_spec(risk), requires_two_factor=True)
+        decision = decide_for_mode(spec, mode=mode, has_two_factor=True)
+        assert decision.requires_approval and decision.requires_two_factor
+        with pytest.raises(PermissionError):
+            decide_for_mode(spec, mode=mode, has_two_factor=False)

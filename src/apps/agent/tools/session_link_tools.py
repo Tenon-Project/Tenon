@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import session_link
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -89,12 +90,12 @@ SESSION_LINK_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "session_id": {
                     "type": "integer",
-                    "description": "目标会话 ID（来自 session_list）",
+                    "description": PARAMETERS["session_id"],
                     "minimum": 1,
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "返回最近多少条消息",
+                    "description": PARAMETERS["message_count"],
                     "default": 20,
                     "minimum": 1,
                     "maximum": session_link.MAX_CONTEXT_MESSAGES,
@@ -121,12 +122,12 @@ SESSION_LINK_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "target_session_id": {
                     "type": "integer",
-                    "description": "目标会话 ID（来自 session_list）",
+                    "description": PARAMETERS["session_id"],
                     "minimum": 1,
                 },
                 "content": {
                     "type": "string",
-                    "description": "消息内容",
+                    "description": PARAMETERS["message"],
                     "minLength": 1,
                     "maxLength": 20000,
                 },
@@ -134,12 +135,11 @@ SESSION_LINK_TOOLS: tuple[ToolSpec, ...] = (
             "required": ["target_session_id", "content"],
             "additionalProperties": False,
         },
-        risk_level=RiskLevel.READ,
+        risk_level=RiskLevel.WRITE,
         required_permission="agent.use",
         category=CATEGORY,
         timeout_seconds=20,
         handler=_tool_send,
-        plan_mode_allowed=True,
     ),
     ToolSpec(
         name="session_inbox",

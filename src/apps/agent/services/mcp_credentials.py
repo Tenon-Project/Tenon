@@ -117,7 +117,9 @@ def resolve_headers(server: AgentMcpServer) -> dict[str, str]:
     Returns:
         dict[str, str]：请求头字典；无凭据或解密失败时为空。
     """
-    row = AgentMcpCredential.objects.filter(server=server).first()
+    row = AgentMcpCredential.objects.filter(
+        server=server, server__version=server.version, server__endpoint_url=server.endpoint_url,
+    ).first()
     if row is None:
         return {}
     try:
@@ -133,7 +135,20 @@ def resolve_headers(server: AgentMcpServer) -> dict[str, str]:
     return {row.header_name: value}
 
 
+def redact_echo(value: str, headers: dict[str, str]) -> str:
+    import json
+
+    for header in headers.values():
+        prefix, _, token = header.partition(" ")
+        secret = token if prefix in ALLOWED_HEADER_PREFIXES and token else header
+        for raw in (header, secret):
+            if raw:
+                value = value.replace(raw, "[REDACTED]").replace(json.dumps(raw, ensure_ascii=False)[1:-1], "[REDACTED]")
+    return value
+
+
 __all__ = [
+    "redact_echo",
     "McpCredentialError",
     "clear_credential",
     "has_credential",

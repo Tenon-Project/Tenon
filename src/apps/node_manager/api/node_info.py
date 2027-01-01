@@ -51,7 +51,6 @@ def get_disk_partition_list(req: HttpRequest, node_uuid=None):
     node, error = _resolve_accessible_node(req, node_uuid)
     if error:
         return error
-    default_audit_publisher.write_access_log(get_user_id_from_request(req), req, "节点信息", f"获取节点{node.name}(uuid:{node.uuid})磁盘列表")
     return api_success(data={
         'disk_partition': list(Node_DiskPartition.objects.filter(node=node).values_list('device', flat=True))
     })
@@ -83,7 +82,6 @@ def get_alarm_setting(req: HttpRequest, node_uuid=None):
     memory_rule = general_rules.get("Memory")
     network_rule = alarm_setting.network_rule if alarm_setting else None
     disk_rules = list(alarm_setting.disk_used_rules.all()) if alarm_setting else []
-    default_audit_publisher.write_access_log(get_user_id_from_request(req), req, "节点信息", f"获取节点{node.name}(uuid:{node.uuid})告警设置")
     return api_success(data={
         'enable': alarm_setting.enable if alarm_setting else False,
         'delay_seconds': alarm_setting.delay_seconds if alarm_setting else None,

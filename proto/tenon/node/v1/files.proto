@@ -9,7 +9,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 
 // FileService 承载节点文件管理、分块上传、集群文件下载、V2 Bundle 分发与制品上传。
 service FileService {
-  // file_manager:list
+  // file_manager:list 目录列表。
   rpc List(FileListRequest) returns (FileListResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -20,7 +20,7 @@ service FileService {
     };
   }
 
-  // file_manager:read
+  // file_manager:read 读取文件。
   rpc Read(FileReadRequest) returns (FileReadResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -31,7 +31,7 @@ service FileService {
     };
   }
 
-  // file_manager:write
+  // file_manager:write 写入文件。
   rpc Write(FileWriteRequest) returns (FileOperationResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -42,7 +42,7 @@ service FileService {
     };
   }
 
-  // file_manager:mkdir
+  // file_manager:mkdir 创建目录。
   rpc Mkdir(FileMkdirRequest) returns (FileOperationResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -53,7 +53,7 @@ service FileService {
     };
   }
 
-  // file_manager:delete
+  // file_manager:delete 删除文件/目录。
   rpc Delete(FileDeleteRequest) returns (FileOperationResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -64,7 +64,7 @@ service FileService {
     };
   }
 
-  // file_manager:rename
+  // file_manager:rename 重命名/移动。
   rpc Rename(FileRenameRequest) returns (FileOperationResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -75,7 +75,7 @@ service FileService {
     };
   }
 
-  // file_manager:chmod
+  // file_manager:chmod 修改权限。
   rpc Chmod(FileChmodRequest) returns (FileOperationResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -86,7 +86,7 @@ service FileService {
     };
   }
 
-  // file_manager:upload
+  // file_manager:upload 分块上传。
   rpc UploadChunk(FileUploadRequest) returns (FileOperationResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -97,7 +97,7 @@ service FileService {
     };
   }
 
-  // download_file:add_tasks
+  // download_file:add_tasks 添加集群文件下载任务。
   rpc DownloadTasks(DownloadTasksRequest) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -108,7 +108,7 @@ service FileService {
     };
   }
 
-  // file:deploy_bundle
+  // file:deploy_bundle 分发文件 Bundle。
   rpc DeployBundle(DeployBundleRequest) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -119,7 +119,7 @@ service FileService {
     };
   }
 
-  // node:artifact_upload
+  // node:artifact_upload 制品上传。
   rpc ArtifactUpload(ArtifactUploadRequest) returns (ArtifactUploadResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -131,52 +131,66 @@ service FileService {
   }
 }
 
+// 目录列表请求。
 message FileListRequest {
   string request_id = 1;
   string path = 2;
   bool show_hidden = 3;
 }
 
+// 目录项。
 message FileEntry {
   string name = 1;
   string path = 2;
   string type = 3; // "dir" | "file" | "other" | "unknown"
+  // 文件大小（字节）。
   uint64 size = 4;
   string mode = 5;
+  // 修改时间（Unix 时间戳，秒）。
   double mtime = 6;
   bool is_symlink = 7;
+  // 节点侧是否可读 / 可写。
   bool readable = 8;
   bool writable = 9;
+  // 条目信息获取失败时的错误说明。
   string error = 10;
 }
 
+// 目录列表响应。
 message FileListResponse {
   string request_id = 1;
   bool ok = 2;
   string error = 3;
   string path = 4;
+  // 上级目录路径。
   string parent = 5;
   repeated FileEntry entries = 6;
 }
 
+// 文件读取请求。
 message FileReadRequest {
   string request_id = 1;
   string path = 2;
 }
 
+// 文件读取响应。
 message FileReadResponse {
   string request_id = 1;
   bool ok = 2;
   string error = 3;
   string path = 4;
   string name = 5;
+  // 文件大小（字节）。
   uint64 size = 6;
   string encoding = 7; // "utf-8" | "base64"
   bool binary = 8;
+  // 文本内容（encoding 为 utf-8 时填充）。
   string content = 9;
+  // 原始字节（二进制文件时使用）。
   bytes raw_bytes = 10;
 }
 
+// 文件写入请求。
 message FileWriteRequest {
   string request_id = 1;
   string path = 2;
@@ -185,44 +199,55 @@ message FileWriteRequest {
   bytes raw_bytes = 5;
 }
 
+// 创建目录请求。
 message FileMkdirRequest {
   string request_id = 1;
   string path = 2;
   bool parents = 3;
 }
 
+// 删除文件/目录请求。
 message FileDeleteRequest {
   string request_id = 1;
   string path = 2;
   bool recursive = 3;
 }
 
+// 重命名/移动请求。
 message FileRenameRequest {
   string request_id = 1;
   string path = 2;
   string target_path = 3;
 }
 
+// 修改权限请求。
 message FileChmodRequest {
   string request_id = 1;
   string path = 2;
   string mode = 3;
 }
 
+// 分块上传请求。
 message FileUploadRequest {
   string request_id = 1;
   string target_dir = 2;
   string path = 3;
   string file_name = 4;
   string download_url = 5;
+  // 文件校验哈希。
   string hash = 6;
+  // 分块索引（从 0 开始）。
   uint32 chunk_index = 7;
+  // 总分块数。
   uint32 total_chunks = 8;
+  // 块在文件中的偏移（字节）。
   uint64 offset = 9;
   bytes chunk_data = 10;
+  // 是否为最后一块。
   bool is_last = 11;
 }
 
+// 文件操作通用响应。
 message FileOperationResponse {
   string request_id = 1;
   string action = 2;
@@ -235,39 +260,53 @@ message FileOperationResponse {
   string mode = 9;
 }
 
+// 待下载文件条目。
 message DownloadFileItem {
+  // 文件哈希（S3 对象标识）。
   string hash = 1;
   string file_name = 2;
 }
 
+// 集群文件下载任务请求。
 message DownloadTasksRequest {
   string task = 1; // UUID
+  // 节点侧保存目录。
   string save_path = 2;
   repeated DownloadFileItem files = 3;
 }
 
+// 文件 Bundle 分发请求。
 message DeployBundleRequest {
   string task_uuid = 1;
   string bundle_type = 2; // "file" | "dir" | "archive"
+  // Bundle 清单地址（节点据此下载文件列表）。
   string manifest_url = 3;
+  // 清单校验哈希。
   string manifest_hash = 4;
   string target_dir = 5;
+  // 部署前是否备份目标文件。
   bool backup = 6;
   bool rollback_on_fail = 7;
 }
 
+// 制品上传请求。
 message ArtifactUploadRequest {
   string request_id = 1;
+  // 节点本地待上传文件路径。
   string local_path = 2;
+  // 对象存储预签名上传地址。
   string presigned_url = 3;
+  // 预签名请求头。
   repeated tenon.common.v1.KeyValue presigned_headers = 4;
   uint64 max_size_bytes = 5;
   string checksum_algo = 6; // "sha256" | "sha512"
 }
 
+// 制品上传响应。
 message ArtifactUploadResponse {
   string request_id = 1;
   string status = 2; // "uploading" | "completed" | "failed"
+  // 校验和（十六进制）。
   string checksum_hex = 3;
   uint64 size_bytes = 4;
   string error = 5;

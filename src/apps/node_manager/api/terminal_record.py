@@ -1,8 +1,6 @@
 """节点终端录像 API：节点/用户/会话列表检索、录像文件下载与会话回放、AI 审计端点。"""
 
-import os.path
 import re
-from django.apps import apps
 from django.http import HttpRequest, HttpResponse, FileResponse
 from src.apps.node_manager.models import Node, Node_TerminalRecord
 from src.apps.node_manager.utils.nodeUtil import (
@@ -25,7 +23,7 @@ from src.util.messages import (
     MSG_PARAMS_INCOMPLETE,
     MSG_USER_NOT_FOUND,
 )
-from src.util.asgi_file import get_file_response
+from src.apps.node_manager.services.terminal_record_io import open_local_recording,session_status
 from src.util.logger import Log
 
 UUID_RE = re.compile(r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$')
@@ -50,26 +48,6 @@ def _resolve_accessible_node(req: HttpRequest, node_uuid: str) -> tuple[Node | N
             http_status=403,
         )
     return node, None
-
-
-def _safe_session_file(node_record: str, session_id: str) -> str | None:
-    """解析指定会话的录像文件路径并防路径穿越。
-
-    Args:
-        node_record: 节点录像目录。
-        session_id: 会话 ID。
-
-    Returns:
-        解析后的文件路径；目标路径逃逸出节点目录时返回 None。
-    """
-    base = os.path.realpath(node_record)
-    target = os.path.realpath(os.path.join(base, f"{session_id}.txt"))
-    try:
-        if os.path.commonpath([base, target]) != base:
-            return None
-    except ValueError:
-        return None
-    return target
 
 
 @api_permission(PERM_VIEW_AUDIT)
@@ -133,6 +111,9 @@ def load_terminal_session_list(req: HttpRequest) -> HttpResponse:
     node, error = _resolve_accessible_node(req, node_uuid)
     if error:
         return error
+    try:user_id=int(user_id)
+    except (TypeError,ValueError):
+        return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
     if not uid_exists(user_id):
         return api_fail(message=i18n_text(MSG_USER_NOT_FOUND, fallback="用户不存在"))
     user = get_user_by_id(user_id)
@@ -144,22 +125,33 @@ def load_terminal_session_list(req: HttpRequest) -> HttpResponse:
             "user_id": user_id,
             "session_uuid": item.session_id
         },
-        'node_type': 'select_session'
-    } for item in Node_TerminalRecord.objects.filter(node=node, user=user)]
+        'node_type': 'select_session',
+        'status': session_status(item),
+        'opened_at': item.opened_at.isoformat() if item.opened_at else None,
+        'ended_at': item.ended_at.isoformat() if item.ended_at else None,
+    } for item in Node_TerminalRecord.objects.filter(node=node, user=user).order_by('-timestamp','-id')]
     return api_success(data=temp)
+
+
+def _load_recording_from_s3(node_uuid: str, session_id: str) -> bytes | None:
+    """当本地终端录像副本已清理时，按对象存储键回退读取原始录像字节。"""
+    from src.util.s3Utils import open_s3_read_stream
+    for prefix in ("node_terminal_records","terminal_session_record"):
+        try:
+            stream=open_s3_read_stream(f"{prefix}/{node_uuid}/{session_id}.cast")
+            if stream is None:continue
+            try:return stream.read()
+            finally:
+                close=getattr(stream,"close",None)
+                if callable(close):close()
+        except Exception:
+            continue
+    return None
 
 
 @api_permission(PERM_VIEW_AUDIT)
 def load_terminal_session_record(req: HttpRequest) -> HttpResponse | FileResponse:
-    """下载指定会话的终端录像文件。
-
-    Args:
-        req: 请求对象（查询参数 node_uuid、session_uuid）。
-
-    Returns:
-        成功时返回录像文件响应；参数缺失、会话 ID 非法、节点无权限、
-        会话不存在或路径非法时返回对应失败响应。
-    """
+    """下载指定会话的终端录像文件（本地副本清理后回退至 S3 读取）。"""
     node_uuid: str = req.query_params.get('node_uuid', None)
     session_id: str = req.query_params.get('session_uuid', None)
     if not node_uuid or not session_id:
@@ -171,13 +163,19 @@ def load_terminal_session_record(req: HttpRequest) -> HttpResponse | FileRespons
         return error
     if not Node_TerminalRecord.objects.filter(node=node, session_id=session_id).exists():
         return api_fail(message=i18n_text(MSG_NODE_SESSION_NOT_FOUND, fallback="会话不存在"), http_status=404)
-    node_record = os.path.join(apps.get_app_config('node_manager').terminal_record_save_dir, node_uuid)
-    session_file = _safe_session_file(node_record, session_id)
-    if not session_file:
+    try:
+        recording=open_local_recording(str(node.uuid),session_id)
+    except OSError:
         return api_fail(message=i18n_text(MSG_ILLEGAL_PATH, fallback="非法路径"), http_status=403)
-    if not os.path.exists(session_file):
+    if recording is not None:
+        return FileResponse(recording,as_attachment=True,filename=f"{session_id}.cast",
+                            content_type="application/octet-stream")
+    s3_bytes = _load_recording_from_s3(str(node.uuid), session_id)
+    if s3_bytes is None:
         return api_fail(message=i18n_text(MSG_NODE_SESSION_NOT_FOUND, fallback="会话不存在"), http_status=404)
-    return get_file_response(session_file)
+    resp = HttpResponse(s3_bytes, content_type="application/octet-stream")
+    resp["Content-Disposition"] = f'attachment; filename="{session_id}.cast"'
+    return resp
 
 
 # 单会话维度的终端回放与 AI 审计端点（AI 分析尚未启用）
@@ -194,12 +192,18 @@ def get_session_cast(req: HttpRequest, session_uuid: str) -> HttpResponse:
         return error
     if not Node_TerminalRecord.objects.filter(node=node, session_id=session_uuid).exists():
         return api_fail(message=i18n_text(MSG_NODE_SESSION_NOT_FOUND, fallback="会话不存在"), http_status=404)
-    node_record = os.path.join(apps.get_app_config('node_manager').terminal_record_save_dir, node_uuid)
-    session_file = _safe_session_file(node_record, session_uuid)
-    if not session_file or not os.path.exists(session_file):
-        return api_fail(message=i18n_text(MSG_NODE_SESSION_NOT_FOUND, fallback="会话不存在"), http_status=404)
-    with open(session_file, 'r', encoding='utf-8', errors='replace') as f:
-        cast_content = f.read()
+    try:
+        recording=open_local_recording(str(node.uuid),session_uuid)
+    except OSError:
+        return api_fail(message=i18n_text(MSG_ILLEGAL_PATH, fallback="非法路径"), http_status=403)
+    if recording is not None:
+        with recording:
+            cast_content=recording.read().decode("utf-8",errors="replace")
+    else:
+        s3_bytes = _load_recording_from_s3(str(node.uuid), session_uuid)
+        if s3_bytes is None:
+            return api_fail(message=i18n_text(MSG_NODE_SESSION_NOT_FOUND, fallback="会话不存在"), http_status=404)
+        cast_content = s3_bytes.decode('utf-8', errors='replace')
     return api_success(data={"cast": cast_content, "session_uuid": session_uuid})
 
 
@@ -216,18 +220,24 @@ def get_session_commands(req: HttpRequest, session_uuid: str) -> HttpResponse:
         return error
     if not Node_TerminalRecord.objects.filter(node=node, session_id=session_uuid).exists():
         return api_fail(message=i18n_text(MSG_NODE_SESSION_NOT_FOUND, fallback="会话不存在"), http_status=404)
-    node_record = os.path.join(apps.get_app_config('node_manager').terminal_record_save_dir, node_uuid)
-    session_file = _safe_session_file(node_record, session_uuid)
-    if not session_file or not os.path.exists(session_file):
-        return api_fail(message=i18n_text(MSG_NODE_SESSION_NOT_FOUND, fallback="会话不存在"), http_status=404)
+    try:
+        recording=open_local_recording(str(node.uuid),session_uuid)
+    except OSError:
+        return api_fail(message=i18n_text(MSG_ILLEGAL_PATH, fallback="非法路径"), http_status=403)
 
     items = []
     high_risk_count = 0
     duration_seconds = None
     try:
         import json
-        with open(session_file, 'r', encoding='utf-8', errors='replace') as f:
-            lines = f.readlines()
+        if recording is not None:
+            with recording:
+                lines=recording.read().decode("utf-8",errors="replace").splitlines(keepends=True)
+        else:
+            s3_bytes = _load_recording_from_s3(str(node.uuid), session_uuid)
+            if s3_bytes is None:
+                return api_fail(message=i18n_text(MSG_NODE_SESSION_NOT_FOUND, fallback="会话不存在"), http_status=404)
+            lines = s3_bytes.decode('utf-8', errors='replace').splitlines(keepends=True)
         if not lines:
             return api_success(data={"items": [], "command_count": 0, "high_risk_command_count": 0, "duration_seconds": None})
 

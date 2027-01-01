@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from graphlib import CycleError, TopologicalSorter
 
 from django.db import transaction
 from rest_framework import serializers
@@ -19,6 +20,9 @@ PLAN_STATUSES = ("pending", "in_progress", "completed", "blocked", "cancelled")
 class PlanStepSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     """计划中的一个步骤。"""
 
+    id = serializers.RegexField(r"^[A-Za-z0-9_-]+$", max_length=64, required=False)
+    depends_on = serializers.ListField(child=serializers.CharField(max_length=64), required=False, max_length=50)
+    artifacts = serializers.ListField(child=serializers.CharField(max_length=512), required=False)
     step = serializers.CharField(max_length=500)
     status = serializers.ChoiceField(choices=PLAN_STATUSES)
 
@@ -30,10 +34,34 @@ class PlanUpdateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     explanation = serializers.CharField(max_length=2000, allow_blank=True, default="")
     expected_version = serializers.IntegerField(min_value=0)
 
-    def validate_plan(self, value: list[dict[str, str]]) -> list[dict[str, str]]:
-        """拒绝多个同时进行的步骤。"""
-        if sum(item["status"] == "in_progress" for item in value) > 1:
-            raise serializers.ValidationError("同一时刻只能有一个进行中的任务项")
+    def validate_plan(self, value: list[dict[str, object]]) -> list[dict[str, object]]:
+        for item in value:
+            for path in item.get("artifacts", ()):
+                if path.startswith("/") or "\\" in path or ":" in path or any(
+                    part in ("", ".", "..") for part in path.split("/")
+                ):
+                    raise serializers.ValidationError("产物必须使用工作区内的相对路径", code="artifact_path")
+        if not any("id" in step or "depends_on" in step for step in value):
+            if sum(item["status"] == "in_progress" for item in value) > 1:
+                raise serializers.ValidationError("并行步骤需要提供步骤 ID 和依赖关系", code="parallel_steps")
+            return value
+        steps = {step.get("id"): step for step in value}
+        if None in steps or len(steps) != len(value):
+            raise serializers.ValidationError("每个步骤都需要唯一的 ID", code="step_ids")
+        graph = TopologicalSorter()
+        for key, step in steps.items():
+            dependencies = step.get("depends_on", [])
+            if len(set(dependencies)) != len(dependencies) or set(dependencies) - steps.keys():
+                raise serializers.ValidationError("前置步骤不存在或重复", code="invalid_dependency")
+            graph.add(key, *dependencies)
+            if step["status"] in ("in_progress", "completed") and any(
+                steps[dep]["status"] != "completed" for dep in dependencies
+            ):
+                raise serializers.ValidationError("前置步骤尚未完成", code="unfinished_dependency")
+        try:
+            graph.prepare()
+        except CycleError as exc:
+            raise serializers.ValidationError("步骤之间存在循环依赖", code="cycle") from exc
         return value
 
 

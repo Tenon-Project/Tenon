@@ -174,6 +174,21 @@ class WorkerRuntimeTests(TestCase):
         with patch.dict(os.environ, {"TENON_WORKER_MODE": "standalone"}, clear=True), patch("src.apps.workers.runtime.settings", new=settings):
             self.assertEqual(runtime.resolve_worker_mode(), "standalone")
 
+    def test_only_package_preheat_and_download_have_additional_bounded_lanes(self):
+        from src.apps.workers.runtime import worker_queue_lanes
+
+        queues = ("default", "package_proxy", "package_download", "telemetry")
+        with patch.dict(os.environ, {}, clear=True):
+            lanes = worker_queue_lanes(queues)
+            self.assertEqual(lanes, (("default", 1), ("package_proxy", 1), ("package_download", 1),
+                                     ("telemetry", 1), ("package_proxy", 2), ("package_download", 2)))
+            self.assertEqual(worker_queue_lanes(queues, max_concurrent=4), lanes[:4])
+            self.assertEqual(worker_queue_lanes(("default", "default")), (("default", 1), ("default", 2)))
+        with patch.dict(os.environ, {"TENON_PACKAGE_PROXY_WORKERS": "1", "TENON_PACKAGE_DOWNLOAD_WORKERS": "100"}, clear=True):
+            lanes = worker_queue_lanes(queues)
+            self.assertEqual(sum(queue == "package_proxy" for queue, _ in lanes), 1)
+            self.assertEqual(sum(queue == "package_download" for queue, _ in lanes), 4)
+
     def test_resolve_embedded_worker_queues_include_node_install(self):
         """嵌入式 worker 的默认队列应包含 node-install。"""
         from src.apps.workers import runtime
@@ -274,7 +289,7 @@ class WorkerRuntimeTests(TestCase):
         worker_thread = object()
         runner = WorkerRunner("default", {}, poll_timeout=0)
 
-        def dequeue_once(queue, *, timeout):
+        def dequeue_once(queue, *, timeout, on_idle=None):
             """首次出队即请求停止，让 run 循环只走一轮。"""
             runner.stop()
             return None
@@ -301,19 +316,23 @@ class WorkerRuntimeTests(TestCase):
             None,
         ]
 
-        def dequeue_until_stopped(queue, *, timeout):
+        def dequeue_until_stopped(queue, *, timeout, on_idle=None):
             """按预置序列依次抛出队列故障或返回空结果，耗尽后停止 runner。"""
             outcome = outcomes.pop(0)
             if not outcomes:
                 runner.stop()
             if isinstance(outcome, Exception):
                 raise outcome
+            if on_idle is not None and outcome is None:
+                on_idle()
             return outcome
 
         with patch(
             "src.apps.workers.task_queue.TaskQueue.claim",
             side_effect=dequeue_until_stopped,
-        ), patch("src.apps.workers.runner.time.sleep") as sleep, patch(
+        ), patch(
+            "src.apps.performance.db_connections.release_idle_connection"
+        ) as release_idle, patch("src.apps.workers.runner.time.sleep") as sleep, patch(
             "src.apps.workers.runner.Log.warning"
         ) as warning_log, patch("src.apps.workers.runner.Log.error") as error_log:
             runner.run()
@@ -321,6 +340,7 @@ class WorkerRuntimeTests(TestCase):
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 1])
         self.assertEqual(warning_log.call_count, 3)
         error_log.assert_not_called()
+        self.assertEqual(release_idle.call_count, 5)
 
     def test_run_worker_loads_plugins_before_collecting_handlers(self) -> None:
         """run_worker 应先加载已启用插件，再读取 worker handler 注册表。"""

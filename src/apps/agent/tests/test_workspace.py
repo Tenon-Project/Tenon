@@ -779,6 +779,45 @@ def test_move_rejects_bad_targets(fake_store, users, session):
 
 
 @pytest.mark.django_db
+def test_move_metadata_scan_limit_precedes_object_copy(fake_store, users, session, monkeypatch):
+    alice, _ = users
+    workspace.create_file(alice, session.pk, "proj/f.txt", b"payload")
+    initial = dict(fake_store.objects)
+    monkeypatch.setattr(workspace, "MAX_PACK_MEMBERS", 1)
+    original = workspace.repo.list_session_files_under_prefix
+    monkeypatch.setattr(workspace.repo, "list_session_files_under_prefix",
+                        lambda *args, **kwargs: original(*args, **kwargs) * 5)
+    with pytest.raises(ArtifactValidationError, match="目录内容过多"):
+        workspace.move_entry(alice, session.pk, "proj", "archive")
+    assert fake_store.objects == initial
+
+
+@pytest.mark.django_db
+def test_pack_rejects_source_and_listing_overflow_without_writes(fake_store, users, session, monkeypatch):
+    alice, _ = users
+    workspace.create_file(alice, session.pk, "proj/f.txt", b"payload")
+    for i in range(5):
+        workspace.make_directory(alice, session.pk, f"proj/dir{i}")
+    initial = dict(fake_store.objects)
+    monkeypatch.setattr(workspace, "MAX_PACK_SOURCES", 1)
+    with pytest.raises(ArtifactValidationError, match="来源过多"):
+        workspace.pack_entries(alice, session.pk, ["proj", "proj/f.txt"], "out.zip")
+    monkeypatch.setattr(workspace, "MAX_PACK_MEMBERS", 1)
+    with pytest.raises(ArtifactValidationError, match="无法完整打包"):
+        workspace.pack_entries(alice, session.pk, ["proj"], "out.zip")
+    assert fake_store.objects == initial
+
+
+@pytest.mark.django_db
+def test_pack_overlapping_sources_charge_member_once(fake_store, users, session, monkeypatch):
+    alice, _ = users
+    workspace.create_file(alice, session.pk, "proj/f.txt", b"payload")
+    monkeypatch.setattr(workspace, "MAX_PACK_INPUT_BYTES", 7)
+    result = workspace.pack_entries(alice, session.pk, ["proj", "proj/f.txt"], "out.zip")
+    assert result["members"] == 1
+
+
+@pytest.mark.django_db
 def test_pack_zip(fake_store, users, session):
     """打包 zip：成员齐全、路径结构保留、容器落回工作区并带链接。"""
     alice, _ = users

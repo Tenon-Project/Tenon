@@ -411,6 +411,27 @@ class PluginFrontendAPIView(SerializerAPIView):
         return plugin_api.get_plugin_frontend(request, plugin_id=plugin_id)
 
 
+class PluginFrontendManifestAPIView(SerializerAPIView):
+    """插件预编译前端产物清单接口：返回经哈希校验的 manifest 与构建状态。"""
+
+    def get(self, request, plugin_id):
+        return plugin_api.get_plugin_frontend_manifest(request, plugin_id=plugin_id)
+
+
+class PluginRuntimeStateAPIView(SerializerAPIView):
+    """插件运行时版本指纹与权限修订号接口：供前端重连/切回可见/导航复核。"""
+
+    def get(self, request):
+        return plugin_api.get_plugin_runtime_state(request)
+
+
+class PluginRuntimeEventsTicketAPIView(SerializerAPIView):
+    """插件运行时事件 SSE 票据签发接口。"""
+
+    def post(self, request):
+        return plugin_api.issue_plugin_runtime_events_ticket(request)
+
+
 class PluginConfigAPIView(SerializerAPIView):
     """插件配置接口：读取与更新单个插件的配置值。"""
 
@@ -1087,6 +1108,18 @@ class PluginRouteAPIView(SerializerAPIView):
         "patch": PluginRoutePayloadSerializer,
         "delete": PluginRoutePayloadSerializer,
     }
+
+    def perform_content_negotiation(self, request, force=False):
+        """Only the exact host-owned execution search SSE route bypasses JSON Accept negotiation."""
+        path = str(self.kwargs.get("route_path", "")).strip("/")
+        from src.apps.core.business_logs.execution_binding import is_event_path
+        if (request.method == "GET"
+                and is_event_path(self.kwargs.get("plugin_id"), path)
+                and "text/event-stream" in request.headers.get("Accept", "")):
+            # The host constructs StreamingHttpResponse, which DRF does not render.
+            # Ordinary errors still use the normal JSON renderer.
+            return super().perform_content_negotiation(request, force=True)
+        return super().perform_content_negotiation(request, force=force)
 
     def initial(self, request: Request, *args: object, **kwargs: object) -> None:
         """在 DRF 解析前缓存原始请求体，供受控代理类插件路由读取。"""

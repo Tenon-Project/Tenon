@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from urllib.parse import urlsplit
 
 from src.apps.package_proxy.services.target_platform import preheat_platform_tags
+from src.apps.core.outbound.proxy import proxy_endpoint
 
 
 class ValidationError(ValueError):
@@ -134,7 +136,7 @@ class MirrorInput:
 
 def parse_mirror_input(payload: dict, *, partial: bool = False) -> dict:
     """校验镜像写入载荷。"""
-    reject_unknown(payload, {"index_url", "enabled", "username", "secret"})
+    reject_unknown(payload, {"index_url", "enabled", "username", "secret", "proxy_url", "proxy_username", "proxy_secret"})
     result: dict = {}
     if "index_url" in payload or not partial:
         result["index_url"] = validate_https_url(
@@ -150,20 +152,44 @@ def parse_mirror_input(payload: dict, *, partial: bool = False) -> dict:
             optional_str(payload, "username", max_length=200),
             optional_str(payload, "secret", max_length=500),
         )
+    result.update(_proxy_options(payload))
+    return result
+
+
+def _proxy_options(payload: dict) -> dict:
+    """缺省保留代理配置；代理用户名/密码必须成对替换或清除。"""
+    result = {}
+    if "proxy_url" in payload:
+        url = optional_str(payload, "proxy_url", max_length=500)
+        if url:
+            try:
+                proxy_endpoint(url)
+            except ValueError as exc:
+                raise ValidationError("代理端点无效") from exc
+        result["proxy_url"] = url
+    if "proxy_username" in payload or "proxy_secret" in payload:
+        if not {"proxy_username","proxy_secret"} <= payload.keys():
+            raise ValidationError("代理用户名与密码必须一起填写")
+        pair = optional_str(payload,"proxy_username",max_length=200), optional_str(payload,"proxy_secret",max_length=500)
+        if bool(pair[0]) != bool(pair[1]) or pair[0] and result.get("proxy_url") == "":
+            raise ValidationError("代理凭证配置不完整")
+        result["proxy_credentials"] = pair
     return result
 
 
 def parse_rotation(payload: dict) -> dict:
     """校验镜像凭证轮转载荷（凭证必填并携带乐观版本）。"""
-    reject_unknown(payload, {"index_url", "username", "secret", "expected_revision"})
+    reject_unknown(payload, {"index_url","username","secret","expected_revision","proxy_url","proxy_username","proxy_secret"})
     revision = payload.get("expected_revision")
     if type(revision) is not int or not 1 <= revision < 2**31:
         raise ValidationError("配置版本无效")
+    options = _proxy_options(payload)
+    if not options or "username" in payload or "secret" in payload:
+        options["_credentials"] = (require_str(payload,"username",max_length=200), require_str(payload,"secret",max_length=500))
     return {
         "index_url": validate_https_url(require_str(payload, "index_url", max_length=500), key="index_url"),
         "expected_revision": revision,
-        "_credentials": (require_str(payload, "username", max_length=200),
-                         require_str(payload, "secret", max_length=500)),
+        **options,
     }
 
 
@@ -236,7 +262,7 @@ def parse_preheat_input(payload: dict) -> dict:
     """校验预热创建载荷。"""
     reject_unknown(
         payload,
-        {"requirements_text", "idempotency_key", "group_id", "target", "project_id"},
+        {"requirements_text", "idempotency_key", "group_id", "target", "targets", "project_id"},
     )
     result: dict = {
         "requirements_text": require_str(payload, "requirements_text", max_length=2 * 1024 * 1024),
@@ -246,24 +272,33 @@ def parse_preheat_input(payload: dict) -> dict:
         result["group_id"] = optional_str(payload, "group_id", max_length=64)
     if "project_id" in payload:
         result["project_id"] = optional_str(payload, "project_id", max_length=64)
-    if "target" in payload:
-        target = payload["target"]
+    def parse_target(target, *, batch=False):
         if not isinstance(target, dict):
             raise ValidationError("字段 target 必须是对象")
         reject_unknown(target, {
             "platform", "architecture", "python_version", "implementation", "abi", "accelerator", "glibc_version",
         })
-        clean_target = {k: require_str(target, k, max_length=64) for k in target}
-        if "glibc_version" in clean_target:
+        clean = {k: require_str(target, k, max_length=64) for k in target}
+        if batch and (not {"platform", "architecture", "python_version"} <= clean.keys()
+                      or not re.fullmatch(r"3\.\d{1,2}", clean["python_version"])):
+            raise ValidationError("每个预热目标必须声明平台、架构和 Python 版本")
+        if batch or "glibc_version" in clean:
             try:
-                preheat_platform_tags(
-                    clean_target.get("platform", "linux").lower(),
-                    clean_target.get("architecture", "").lower(),
-                    clean_target["glibc_version"],
-                )
+                preheat_platform_tags(clean.get("platform", "linux").lower(),
+                    clean.get("architecture", "").lower(), clean.get("glibc_version"))
             except ValueError as exc:
-                raise ValidationError("目标 glibc 配置无效", str(exc)) from exc
-        result["target"] = clean_target
+                raise ValidationError("目标平台配置无效", str(exc)) from exc
+        return clean
+    if "targets" in payload:
+        targets = payload["targets"]
+        if "target" in payload or type(targets) is not list or not 1 <= len(targets) <= 12:
+            raise ValidationError("请选择 1 至 12 个预热目标")
+        cleaned = [parse_target(target, batch=True) for target in targets]
+        if len({tuple(sorted(target.items())) for target in cleaned}) != len(cleaned):
+            raise ValidationError("预热目标不能重复")
+        result["targets"] = cleaned
+    elif "target" in payload:
+        result["target"] = parse_target(payload["target"])
     return result
 
 

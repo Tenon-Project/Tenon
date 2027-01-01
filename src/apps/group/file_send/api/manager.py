@@ -4,12 +4,12 @@ from django.db import transaction
 from django.db.models import Count, Q
 from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.group.file_send.constants import is_valid_sha256_hex
-from src.apps.group.file_send.models import File_DistributionTask, FileDistribution_FileList
+from src.apps.group.file_send.models import File_DistributionTask
+from src.apps.group.file_send.services.legacy_task_records import associate_files, create_progress
 from src.apps.group.file_send.utils.taskUtils import exists_task_by_uuid, get_task_by_uuid, exists_file_by_task, \
     exists_node_in_task, get_task_file_name
 from src.apps.group.manager.models import Node_Group
 from src.apps.group.manager.utils.groupUtil import node_group_id_exists, get_node_group_by_id, GroupUtil
-from src.apps.node_manager.models import Node_BaseInfo
 from src.apps.node_manager.utils.nodeUtil import get_node_by_uuid
 from src.apps.permission_manager.util.api_permission import api_permission
 from src.util.permissions import PERM_CLUSTER_FILE_SEND
@@ -80,12 +80,6 @@ def get_distribution_tasks(request: HttpRequest) -> HttpResponse:
                 'offline': task.offline_count,
             }
         })
-    default_audit_publisher.write_access_log(
-        get_user_id_from_request(request),
-        request,
-        "集群文件分发",
-        f"获取文件分发任务列表(页码: {page_index} 页大小: {page_size})"
-    )
     return api_success(data={
         "maxPage": get_max_page(total, page_size),
         "currentPage": page_index,
@@ -108,6 +102,7 @@ def create_distribution_task(request: HttpRequest) -> HttpResponse:
         return api_fail(message=i18n_text(MSG_ILLEGAL_ACCESS, fallback="非法访问"), http_status=403)
     if not isinstance(files, list):
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    checked_hashes = set()
     for file in files:
         file_name = file.get('file_name') if isinstance(file, dict) else None
         file_hash = file.get('hash') if isinstance(file, dict) else None
@@ -117,8 +112,10 @@ def create_distribution_task(request: HttpRequest) -> HttpResponse:
             return api_fail(message=i18n_text(MSG_FILE_NAME_TOO_LONG, fallback="文件名过长"))
         if not _validate_file_hash(file_hash):
             return api_fail(message=i18n_text(MSG_FILE_HASH_INVALID, fallback="文件哈希格式不正确"))
-        if not file_exists_in_s3(file_hash):
-            return api_fail(message=i18n_text(MSG_FILE_NOT_FOUND_IN_S3, fallback=f"文件 {file_name} 不存在于S3存储中！", fileName=file_name))
+        if file_hash not in checked_hashes:
+            if not file_exists_in_s3(file_hash):
+                return api_fail(message=i18n_text(MSG_FILE_NOT_FOUND_IN_S3, fallback=f"文件 {file_name} 不存在于S3存储中！", fileName=file_name))
+            checked_hashes.add(file_hash)
     with transaction.atomic():
         task: File_DistributionTask = File_DistributionTask.objects.create(
             group=group,
@@ -126,30 +123,8 @@ def create_distribution_task(request: HttpRequest) -> HttpResponse:
             creator=user
         )
         gutil = GroupUtil(group)
-        for node in gutil.get_node_list():
-            node_info = Node_BaseInfo.objects.filter(node=node)
-            status: str = 'Activity'
-            if not node_info.exists():
-                status = 'Failure'
-            elif not node_info.first().online:
-                status = 'Offline'
-            task.progress.add(File_DistributionTask.Progress.objects.create(
-                node=node,
-                status=status
-            ))
-        for file in files:
-            file_name = file.get('file_name')
-            file_hash = file.get('hash')
-            f = FileDistribution_FileList.objects.filter(file_hash=file_hash)
-            fn = FileDistribution_FileList.FileName.objects.create(name=file_name, task=task)
-            if f.exists():
-                f = f.first()
-                f.file_name.add(fn)
-            else:
-                f = FileDistribution_FileList.objects.create(file_hash=file_hash, uploader=user)
-                f.file_name.add(fn)
-            f.save()
-            task.files.add(f)
+        create_progress(task, gutil.get_node_list())
+        associate_files(task, user, files)
     default_audit_publisher.write_audit(
         user,
         '创建任务',

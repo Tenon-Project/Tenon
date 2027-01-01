@@ -912,7 +912,6 @@ class AdminCLI:
                 _bump_user_revision(user.id)
                 changed.append("role")
             transaction.on_commit(PermissionSeedService().invalidate_all_permission_cache)
-            transaction.on_commit(lambda: cache.delete(f"user_disabled:{user.id}"))
             transaction.on_commit(lambda: _write_cli_system_log("用户管理", f"管理员CLI更新用户: {user.userName}"))
 
         return {"data": {"item": _serialize_user(user), "changedFields": changed}}

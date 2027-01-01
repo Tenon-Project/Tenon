@@ -587,3 +587,114 @@ class FileDistributionExtendedTests(BaseTestCase):
             self.assertEqual(task['group']['id'], self.group.id)
             self.assertIn('creator', task)
             self.assertIn('ctime', task)
+
+
+class FileDistributionV1ScaleTests(BaseTestCase):
+    """批量文件分发仍通过 V1 API 维护节点状态与同内容异名文件。"""
+
+    @patch('src.apps.group.file_send.api.manager.file_exists_in_s3', return_value=True)
+    @patch('src.apps.group.manager.utils.groupUtil.GroupUtil.send_event_to_all_nodes')
+    def test_create_queries_bounded_at_cluster_scale(self, dispatch, exists):
+        from collections import Counter
+        from time import perf_counter
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from src.apps.group.file_send.models import File_DistributionTask, FileDistribution_FileList
+        from src.apps.group.manager.models import NodeGroupMembership
+        from src.apps.node_manager.models import Node, Node_BaseInfo
+
+        self.auth_client()
+        query_counts = []
+        head_counts = []
+        for number in (1, 20, 300):
+            group = self.create_group(f'scale-{number}')
+            nodes = Node.objects.bulk_create([
+                Node(name=f'scale-{number}-{index}', creator=self.admin_user,
+                     token_hash=f'hash-{number}-{index}', token_salt=f'salt-{number}-{index}')
+                for index in range(number)
+            ])
+            NodeGroupMembership.objects.bulk_create([
+                NodeGroupMembership(group=group, node=node) for node in nodes
+            ])
+            Node_BaseInfo.objects.bulk_create([
+                Node_BaseInfo(node=node, online=(index % 3 == 0))
+                for index, node in enumerate(nodes) if index % 3 != 2
+            ])
+            hashes = [f'{number * 100 + index:064x}' for index in range(10)]
+            old = FileDistribution_FileList.objects.create(file_hash=hashes[0], uploader=self.regular_user)
+            files = [{'file_name': f'file-{index}.txt', 'hash': key} for index, key in enumerate(hashes)]
+            files.extend([{'file_name': 'alias.txt', 'hash': hashes[0]}, {'file_name': 'alias2.txt', 'hash': hashes[1]}])
+            exists.reset_mock()
+            dispatch.reset_mock()
+            started = perf_counter()
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.post('/api/files/tasks', {
+                    'group_id': group.id, 'files': files, 'receive_directory': '/tmp/receive'
+                }, format='json')
+            elapsed_ms = (perf_counter() - started) * 1000
+            assert response.status_code == 200, response.json()
+            assert response.json()['status'] == 1, response.json()
+            task = File_DistributionTask.objects.get(group=group)
+            expected = Counter('Activity' if i % 3 == 0 else 'Offline' if i % 3 == 1 else 'Failure'
+                               for i in range(number))
+            assert Counter(task.progress.values_list('status', flat=True)) == expected
+            assert set(task.files.values_list('file_hash', flat=True)) == set(hashes)
+            assert FileDistribution_FileList.FileName.objects.filter(task=task).count() == len(files)
+            assert set(old.file_name.filter(task=task).values_list('name', flat=True)) == {'file-0.txt', 'alias.txt'}
+            old.refresh_from_db()
+            assert old.uploader_id == self.regular_user.id
+            dispatch.assert_called_once()
+            assert dispatch.call_args.args[1]['files'] == files
+            query_counts.append(len(queries))
+            head_counts.append(exists.call_count)
+            print(f'V1 n={number} SQL={len(queries)} heads={exists.call_count} ms={elapsed_ms:.2f}')
+        assert query_counts[-1] <= query_counts[0] + 12, query_counts
+        assert head_counts == [10, 10, 10], head_counts
+
+    def test_unauthorized_group_rejected_before_storage_or_mutation(self):
+        from src.apps.group.file_send.models import File_DistributionTask
+        from src.util.jwtUtils import generate_access_token
+
+        group = self.create_group('unauthorized-v1-group')
+        role = self.create_role('file-v1-permission-role', permissions=['clusterFileSend'])
+        actor = self.create_user('file-v1-no-group-access', role=role)
+        self.auth_client(generate_access_token(actor.id, actor.userName))
+        with patch('src.apps.group.file_send.api.manager.file_exists_in_s3') as exists, \
+             patch('src.apps.group.manager.utils.groupUtil.GroupUtil.send_event_to_all_nodes') as dispatch:
+            response = self.client.post('/api/files/tasks', {
+                'group_id': group.id, 'files': [{'file_name': 'a.txt', 'hash': HASH_A}],
+                'receive_directory': '/tmp/receive',
+            }, format='json')
+        assert response.status_code == 403
+        assert not File_DistributionTask.objects.filter(group=group).exists()
+        exists.assert_not_called()
+        dispatch.assert_not_called()
+
+    def test_association_error_rolls_back_task_and_progress(self):
+        from django.db import DatabaseError, connection
+        from src.apps.group.file_send.models import File_DistributionTask, FileDistribution_FileList
+        from src.apps.group.manager.models import NodeGroupMembership
+
+        self.auth_client()
+        group = self.create_group('rollback-v1-group')
+        node = self.create_node(name='rollback-v1-node')
+        NodeGroupMembership.objects.create(group=group, node=node)
+
+        def fail_name_insert(execute, sql, params, many, context):
+            if 'INSERT INTO "file_distribution:file_name"' in sql:
+                raise DatabaseError('fixture rejects file name INSERT')
+            return execute(sql, params, many, context)
+
+        with patch('src.apps.group.file_send.api.manager.file_exists_in_s3', return_value=True), \
+             patch('src.apps.group.manager.utils.groupUtil.GroupUtil.send_event_to_all_nodes') as dispatch, \
+             connection.execute_wrapper(fail_name_insert):
+            self.client.raise_request_exception = False
+            response = self.client.post('/api/files/tasks', {
+                'group_id': group.id, 'files': [{'file_name': 'a.txt', 'hash': HASH_A}],
+                'receive_directory': '/tmp/receive',
+            }, format='json')
+        assert response.status_code >= 400 or response.json()['status'] != 1
+        assert not File_DistributionTask.objects.filter(group=group).exists()
+        assert not File_DistributionTask.Progress.objects.filter(node=node).exists()
+        assert not FileDistribution_FileList.objects.filter(file_hash=HASH_A).exists()
+        dispatch.assert_not_called()

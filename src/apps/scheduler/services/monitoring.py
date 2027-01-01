@@ -55,6 +55,13 @@ BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
         description="关闭长期未再评估的 GPU 告警事件",
     ),
     BuiltinJobDescriptor(
+        job_id="plugin.install_snapshot.retention",
+        owner="plugin",
+        kind="interval",
+        schedule="every 86400s",
+        description="清理超出保留窗口的插件安装元数据快照",
+    ),
+    BuiltinJobDescriptor(
         job_id="plugin.gateway.sweep_expired",
         owner="plugin",
         kind="interval",
@@ -335,6 +342,14 @@ BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
         description="S3 降级登记保留清理：migrated 保留 7 天、failed 保留 30 天",
     ),
     # 管理页展示的 Agent 运行时任务，便于运维监控用量折叠与清理状态。
+    BuiltinJobDescriptor(
+        job_id="agent.trigger_tick", owner="agent", kind="interval", schedule="every 15s",
+        description="检查到期的 Agent 周期任务并派发到后台执行",
+    ),
+    BuiltinJobDescriptor(
+        job_id="os_package_proxy.maintenance", owner="os_package_proxy", kind="interval", schedule="every 300s",
+        description="清理系统软件包代理过期的上传、下载和缓存记录",
+    ),
     BuiltinJobDescriptor(
         job_id="agent.rollup_usage_hourly",
         owner="agent",

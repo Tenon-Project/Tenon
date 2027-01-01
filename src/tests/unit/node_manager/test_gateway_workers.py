@@ -167,6 +167,7 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
                 b"2-0",
                 {
                     b"event_type": b"node.inventory_reported",
+                    b"gateway_id": b"gateway-fixture",
                     b"node_uuid": node_uuid.encode(),
                     b"payload": json.dumps({
                         "refresh_info": {
@@ -243,6 +244,8 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
         self.assertEqual(node.safe_flags, {"system_maintenance": True})
         self.assertTrue(NodeSystemProfile.objects.filter(node=node, product_name="Debian").exists())
         mock_enqueue.assert_called_once()
+        self.assertEqual(mock_enqueue.call_args.kwargs["payload"]["stream_id"], "2-0")
+        self.assertEqual(mock_enqueue.call_args.kwargs["payload"]["stream_gateway_id"], "gateway-fixture")
         self.assertTrue(Node_TerminalRecord.objects.filter(node=node, session_id="term-gw-1").exists())
         audit_row = Audit.objects.filter(action_id="node_manager.terminal_session_closed").first()
         self.assertIsNotNone(audit_row)
@@ -279,7 +282,8 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
         fake_redis.xreadgroup.return_value = [(b"sm:gateway:telemetry_fallback", entries)]
         consumer = TelemetryFallbackConsumer(redis_factory=lambda: fake_redis)
 
-        inserted = consumer.run_once(count=50, block_ms=10)
+        with patch("src.apps.tdengine.degradation.is_tdengine_enabled", return_value=False):
+            inserted = consumer.run_once(count=50, block_ms=10)
         self.assertEqual(inserted, 7)
         fake_redis.xack.assert_called_once_with(
             consumer.stream_key,
@@ -289,7 +293,8 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
 
         # 重放同一批次，应幂等成功不报错不翻倍
         fake_redis.xack.reset_mock()
-        consumer.run_once(count=50, block_ms=10)
+        with patch("src.apps.tdengine.degradation.is_tdengine_enabled", return_value=False):
+            consumer.run_once(count=50, block_ms=10)
         self.assertEqual(TelemetryNodeUsage.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
         self.assertEqual(TelemetryCpuCoreUsage.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
         self.assertEqual(TelemetryNetworkUsage.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
@@ -340,7 +345,8 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
         fake_redis.xreadgroup.return_value = [(b"sm:gateway:telemetry_fallback", entries)]
         consumer = TelemetryFallbackConsumer(redis_factory=lambda: fake_redis)
 
-        inserted = consumer.run_once(count=50, block_ms=10)
+        with patch("src.apps.tdengine.degradation.is_tdengine_enabled", return_value=False):
+            inserted = consumer.run_once(count=50, block_ms=10)
         self.assertEqual(inserted, 3)
         self.assertEqual(
             TelemetryNodeUsage.objects.filter(node_uuid=node_uuid).count(),

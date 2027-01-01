@@ -188,6 +188,7 @@ def test_builtin_scheduler_registration_is_shared_by_all_runtime_modes():
         "package_proxy.maintenance_cleanup",
         "package_proxy.enqueue_recovery",
         "node_manager.alarm_trends",
+        "plugin.install_snapshot.retention",
         "plugin.gateway.sweep_expired",
         "node_manager.sweep_stale_online_nodes",
         "node_manager.dispatch_gpu_health_collection",
@@ -234,6 +235,8 @@ def test_builtin_scheduler_registration_is_shared_by_all_runtime_modes():
         # Agent 运行时：用量折叠、卡住运行收敛、审计正文与产物清理。
         # 过期审批收敛已移出内置调度（见「移除过期审批任务」提交），不再注册间隔任务。
         "agent.rollup_usage_hourly",
+        "os_package_proxy.maintenance",
+        "agent.trigger_tick",
         "agent.reclaim_stale_runs",
         "agent.purge_audit_bodies",
         "agent.purge_artifacts",
@@ -357,7 +360,8 @@ def test_run_scheduler_command_uses_single_instance_runner():
         "package_proxy.maintenance_cleanup",
         "package_proxy.enqueue_recovery",
         "node_manager.alarm_trends",
-            "plugin.gateway.sweep_expired",
+            "plugin.install_snapshot.retention",
+        "plugin.gateway.sweep_expired",
             "node_manager.sweep_stale_online_nodes",
             "node_manager.dispatch_gpu_health_collection",
             "node_manager.expire_gpu_alerts",
@@ -402,6 +406,8 @@ def test_run_scheduler_command_uses_single_instance_runner():
             # Agent 运行时：用量折叠、卡住运行收敛、审计正文与产物清理。
             # 过期审批收敛已移出内置调度，不再注册间隔任务。
             "agent.rollup_usage_hourly",
+            "os_package_proxy.maintenance",
+            "agent.trigger_tick",
             "agent.reclaim_stale_runs",
             "agent.purge_audit_bodies",
             "agent.purge_artifacts",

@@ -42,6 +42,7 @@ from typing import Any, Awaitable, Callable, Mapping
 ReplayReceive = Callable[[], Awaitable[dict]]
 
 from asgiref.sync import sync_to_async
+from src.util.async_utils import owned_database_sync_to_async
 from django.conf import settings
 
 from src.apps.core.api_key.services import keys as key_service
@@ -58,6 +59,7 @@ from src.apps.mcp.services.auth import (
 from src.util.logger import Log
 
 MCP_PATH = "/api/mcp"
+MCP_EVENTS_PATH = "/api/mcp/events"
 MCP_TASK_PATH = "/api/mcp/task"
 _MAX_BODY = 1024 * 1024  # 1MiB
 #: 异步任务结果保留（秒）单源在 :data:`apps.mcp.services.tasks.ASYNC_RESULT_TTL`
@@ -343,8 +345,12 @@ async def _resolve_identity(scope) -> tuple[McpAuthIdentity | None, int | None, 
             {"error": "invalid_token", "error_description": "Missing bearer token"},
             {"WWW-Authenticate": f'Bearer resource_metadata="{_resource_metadata_url(scope)}"'},
         )
+    def resolve():
+        token = mcp_tokens.parse_token(raw)
+        return token, key_service.get_by_client_id(token.client_id)
+
     try:
-        token = await sync_to_async(mcp_tokens.parse_token, thread_sensitive=False)(raw)
+        token, key = await owned_database_sync_to_async(resolve, thread_sensitive=False)()
     except McpTokenError as error:
         desc = {
             "expired": "Token expired",
@@ -360,9 +366,6 @@ async def _resolve_identity(scope) -> tuple[McpAuthIdentity | None, int | None, 
             {"error": "invalid_token", "error_description": desc},
             {"WWW-Authenticate": f'Bearer resource_metadata="{_resource_metadata_url(scope)}"'},
         )
-    key = await sync_to_async(
-        key_service.get_by_client_id, thread_sensitive=False
-    )(token.client_id)
     if key is None:
         return (
             None,
@@ -405,9 +408,9 @@ def _required_scope_of_tool(tool_name: str) -> str | None:
     Returns:
         所需 scope 字符串；工具未注册或无实现时返回 ``None``。
     """
-    from src.apps.agent.tools import registry
+    from src.apps.mcp.services.catalog import lookup_tool
 
-    found = registry.find_tool(str(tool_name or "").strip())
+    found = lookup_tool(str(tool_name or "").strip())
     if found is None or found.spec.handler is None:
         return None
     spec = found.spec
@@ -603,14 +606,14 @@ async def _check_throttle(
         key_service.check_rate_window(snapshot.credential, identity.client_id)
 
     try:
-        await sync_to_async(_rate_probe, thread_sensitive=False)()
+        await owned_database_sync_to_async(_rate_probe, thread_sensitive=False)()
     except key_service.RateLimited as error:
         return 429, {"Retry-After": str(error.retry_after)}, False
 
     if _body_has_async_call(body):
         return None, None, False
 
-    snapshot = await sync_to_async(_read_throttle_snapshot, thread_sensitive=False)(identity.client_id)
+    snapshot = await owned_database_sync_to_async(_read_throttle_snapshot, thread_sensitive=False)(identity.client_id)
     if snapshot.missing or snapshot.credential is None:
         return 429, {"Retry-After": "1"}, False
 
@@ -684,6 +687,9 @@ async def _handle_task_query(scope, send) -> None:
         data["error"] = str(result.get("error") or "")[:_MAX_ERROR_TEXT]
     elif task_status in ("denied", "timeout", "failed"):
         data["error"] = str(result.get("error") or task_status)[:_MAX_ERROR_TEXT]
+        if isinstance(result.get("message"), str):
+            from src.apps.agent.security.sanitizer import sanitize_text
+            data["message"] = sanitize_text(result["message"])
     elif task_status == "skipped":
         data["reason"] = str(result.get("reason") or "")
     # running / deferred / queued：无附加字段（客户端继续轮询）。
@@ -731,6 +737,18 @@ async def _handle(scope: dict, receive, send, *, task_query: bool = False) -> No
         await _send_json(send, status or 401, payload or {}, headers=headers or {})
         return
 
+    event = None
+    if path == MCP_EVENTS_PATH:
+        from src.apps.mcp.services import webhooks
+
+        try:
+            event = webhooks.parse_event(scope.get("headers", ()), body)
+        except ValueError:
+            await _send_json(send, 400, {"error": "invalid_event"})
+            return
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": webhooks.TOOL, "arguments": event.model_dump()}}).encode()
+
     # 节流：速率窗口恒查；含异步调用/纯目录的请求不占并发槽（异步槽由
     # worker 持执行期，同步/目录槽在 finally 释放）。
     status_code, retry_headers, hold_cc = await _check_throttle(identity, body)
@@ -738,19 +756,24 @@ async def _handle(scope: dict, receive, send, *, task_query: bool = False) -> No
         await _send_json(send, status_code, {"error": "rate_limited"}, headers=retry_headers or {})
         return
 
-    # scope 预检（step-up 引导）。
-    insufficient = await _scope_precheck(body, identity, scope)
-    if insufficient is not None:
-        await _send_json(send, insufficient["status"], insufficient["payload"], headers=insufficient["headers"])
-        return
-
-    # 协议委托：逐请求 manager（run() 一次性 lifespan——见 manager_for_request
-    # 头部说明），run() 上下文包住**这一次**请求的处理。
-    manager = manager_for_request()
-    # identity contextvar：SDK 回调（tools/list、tools/call）在 run() 任务组里
-    # 派生的子任务上读它（anyio 子任务继承父任务上下文）——run() 进入前设置。
-    set_current_identity(identity)
     try:
+        # scope 预检（step-up 引导）。
+        insufficient = await _scope_precheck(body, identity, scope)
+        if insufficient is not None:
+            await _send_json(send, insufficient["status"], insufficient["payload"], headers=insufficient["headers"])
+            return
+
+        if event is not None:
+            status, payload = await webhooks.receive_event(identity, event)
+            await _send_json(send, status, payload)
+            return
+
+        # 协议委托：逐请求 manager（run() 一次性 lifespan——见 manager_for_request
+        # 头部说明），run() 上下文包住**这一次**请求的处理。
+        manager = manager_for_request()
+        # identity contextvar：SDK 回调（tools/list、tools/call）在 run() 任务组里
+        # 派生的子任务上读它（anyio 子任务继承父任务上下文）——run() 进入前设置。
+        set_current_identity(identity)
         async with manager.run():
             # 协议层拿**重放** receive：body 已被门禁消费过一次，SDK 无状态传输层
             # 需要**再读一遍** body 完成握手（ASGI receive 仅支持单次消费——
@@ -791,7 +814,7 @@ class McpHttpRouter:
             await self.fallback_app(scope, receive, send)
             return
         path: str = scope.get("path") or ""
-        if path not in (self.PREFIX, MCP_TASK_PATH):
+        if path not in (self.PREFIX, MCP_TASK_PATH, MCP_EVENTS_PATH):
             await self.fallback_app(scope, receive, send)
             return
         try:

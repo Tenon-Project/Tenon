@@ -6,7 +6,7 @@ plugin_api / plugin_hook、前端组件）覆盖插件框架的主要契约，�
 """
 import time
 
-from src.plugin_sdk import CacheKey, CreateRecord, DataFilter, DataQuery, DataSort, Plugin, UpdateRecord
+from src.plugin_sdk import AccessDecision, CacheKey, CreateRecord, DataFilter, DataQuery, DataSort, Plugin, UpdateRecord
 from src.plugin_sdk.logger import Log
 from src.plugin_sdk.request import RequestLoadJson
 from src.plugin_sdk.response import api_fail, api_success
@@ -14,6 +14,15 @@ from src.plugin_sdk.response import api_fail, api_success
 
 plugin = Plugin("test_plugin")
 _state = {"load_time": 0.0, "load_count": 0, "events": []}
+
+
+@plugin.gateway_authorizer("preview_access")
+def preview_access(principal, request):
+    return AccessDecision(allow=(
+        request.service == "preview"
+        and request.action == "connect"
+        and request.resource_id == f"user-{principal.user_id}"
+    ))
 
 
 @plugin.lifecycle("load")

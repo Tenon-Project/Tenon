@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone as utc_timezone
 import ipaddress
+import json
 import re
 import time
 import uuid
@@ -15,6 +16,7 @@ from django.utils import timezone
 
 from src.apps.core.guard.contracts import (
     ActorKind,
+    CodeBlock,
     ExecuteResult,
     GuardActor,
     GuardDenied,
@@ -49,11 +51,12 @@ from src.apps.plugin.services.gateway.endpoints import (
 )
 from src.apps.plugin.services.gateway.lifecycle import reconcile_plugin_gateway_services
 from src.apps.plugin.services.gateway.repository import (
+    GatewayReplicaWatermark,
     list_ready_gateway_watermarks,
     normalize_host_ascii,
     normalize_path_prefix,
     normalize_zone_ascii,
-    panel_public_scheme_and_host,
+    panel_public_address,
     run_idempotent_mutation,
     write_gateway_audit,
 )
@@ -131,12 +134,61 @@ class GatewayGuardChallengeError(Exception):
         self.guard_id = guard_id
 
 
+def _policy_guard_mutation(payload: Mapping[str, object]):
+    """把 Guard 审批对象与实际业务参数绑定，避免确认 A 后改写 B。"""
+    from src.apps.plugin.api.gateway_serializers import parse_policy_create, parse_policy_patch
+
+    mutation = payload.get("mutation")
+    try:
+        if not isinstance(mutation, Mapping):
+            raise GuardDenied("缺少已批准的策略变更内容")
+        operation = payload.get("operation")
+        if operation == "create" and payload.get("policy_id") is None:
+            dto = parse_policy_create(mutation)
+            expected = (dto.owner_plugin_id, dto.service, dto.allow_public)
+        elif operation == "patch" and isinstance(payload.get("policy_id"), str):
+            dto = parse_policy_patch(mutation)
+            existing = get_visible_policy(str(payload["policy_id"]))
+            expected = (existing["owner_plugin_id"], existing["service"],
+                        existing["allow_public"] if dto.allow_public is None else dto.allow_public)
+        else:
+            raise GuardDenied("策略操作与目标标识不一致")
+        if expected != (payload.get("plugin_id"), payload.get("service"), payload.get("allow_public")):
+            raise GuardDenied("策略审批摘要与变更目标不一致")
+        return dto
+    except (PluginValidationError, PluginNotFoundError) as exc:
+        raise GuardDenied("策略审批参数无效") from exc
+
+
+def _route_guard_mutation(payload: Mapping[str, object]):
+    """确保撤销审批绑定版本、原因和幂等键。"""
+    from src.apps.plugin.api.gateway_serializers import parse_revoke_request
+
+    try:
+        dto = parse_revoke_request(payload.get("mutation"))
+        uuid.UUID(str(payload.get("route_id")))
+        if dto.expected_version != payload.get("expected_version"):
+            raise GuardDenied("路由审批版本与变更内容不一致")
+        return dto
+    except (PluginValidationError, ValueError, TypeError) as exc:
+        raise GuardDenied("路由撤销审批参数无效") from exc
+
+
+def _mutation_preview(payload: Mapping[str, object], *, action: str, object_kind: str) -> PreviewBundle:
+    """无凭据的策略规则与撤销参数显示在确认/审批预览中。"""
+    return PreviewBundle(
+        headline=Headline(action=action, object_kind=object_kind),
+        blocks=(CodeBlock(code=json.dumps(payload.get("mutation"), ensure_ascii=False, indent=2, sort_keys=True),
+                          language="json"),),
+    )
+
+
 class _GatewayPolicyGuardHandlers:
     """网关策略写操作的 Guard 处理器实现。"""
 
     def resolve_scope(self, payload: Mapping[str, object]):
         """策略属全局系统配置，不绑定节点/集群资源范围。"""
-        _ = payload
+        _policy_guard_mutation(payload)
         return None
 
     def summary(self, payload: Mapping[str, object]) -> str:
@@ -149,9 +201,7 @@ class _GatewayPolicyGuardHandlers:
     def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle:
         """生成策略变更预览包。"""
         _ = risk
-        return PreviewBundle(
-            headline=Headline(action=self.summary(payload), object_kind="gateway_policy")
-        )
+        return _mutation_preview(payload, action=self.summary(payload), object_kind="gateway_policy")
 
     def invalidation(self, payload: Mapping[str, object]) -> InvalidationVerdict:
         """校验目标插件仍存在。"""
@@ -161,14 +211,25 @@ class _GatewayPolicyGuardHandlers:
         return InvalidationVerdict(valid=True)
 
     def execute(self, ctx) -> ExecuteResult:
-        """交互式接口由视图通过 X-Guard-Receipt 核销执行；outbox 路径仅做权限复核登记。"""
+        """团队审批后执行已批准的完整参数，复核原发起人权限并使用业务幂等键。"""
         from src.apps.core.authz.service import default_authorization_service as authz
         from src.apps.user_manager.models import User
 
         user = User.objects.filter(pk=ctx.actor.user_id, disable=False).first()
         if user is None or not (authz.is_superuser(user) or authz.check_user_permission(user, "plugin.gateway.manage")):
             return ExecuteResult(ok=False, status="denied")
-        return ExecuteResult(ok=True, accepted=True, status="receipt_ready")
+        try:
+            dto = _policy_guard_mutation(ctx.payload)
+            approval_ref = uuid.UUID(ctx.guard_id)
+            if ctx.payload["operation"] == "create" and isinstance(dto, PolicyCreateDTO):
+                detail = create_policy(user.pk, dto, approval_ref=approval_ref)
+            elif isinstance(dto, PolicyPatchDTO):
+                detail = change_policy(user.pk, str(ctx.payload["policy_id"]), dto, approval_ref=approval_ref)
+            else:
+                raise GuardDenied("策略审批参数无效")
+        except (GuardDenied, PluginValidationError, PluginConflictError, PluginNotFoundError) as exc:
+            return ExecuteResult(ok=False, status="rejected", detail={"message": str(exc)})
+        return ExecuteResult(ok=True, status="succeeded", detail=detail)
 
     def on_terminal(self, ctx) -> None:
         """终态无需额外补偿。"""
@@ -191,7 +252,7 @@ class _GatewayRouteRevokeGuardHandlers:
 
     def resolve_scope(self, payload: Mapping[str, object]):
         """全局路由管控，无节点作用域。"""
-        _ = payload
+        _route_guard_mutation(payload)
         return None
 
     def summary(self, payload: Mapping[str, object]) -> str:
@@ -202,9 +263,7 @@ class _GatewayRouteRevokeGuardHandlers:
     def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle:
         """生成路由撤销预览包。"""
         _ = risk
-        return PreviewBundle(
-            headline=Headline(action=self.summary(payload), object_kind="gateway_route")
-        )
+        return _mutation_preview(payload, action=self.summary(payload), object_kind="gateway_route")
 
     def invalidation(self, payload: Mapping[str, object]) -> InvalidationVerdict:
         """核对路由是否存在。"""
@@ -224,7 +283,12 @@ class _GatewayRouteRevokeGuardHandlers:
         user = User.objects.filter(pk=ctx.actor.user_id, disable=False).first()
         if user is None or not (authz.is_superuser(user) or authz.check_user_permission(user, "plugin.gateway.revoke")):
             return ExecuteResult(ok=False, status="denied")
-        return ExecuteResult(ok=True, accepted=True, status="receipt_ready")
+        try:
+            dto = _route_guard_mutation(ctx.payload)
+            detail = admin_revoke_route(user.pk, str(ctx.payload["route_id"]), dto, approval_ref=uuid.UUID(ctx.guard_id))
+        except (GuardDenied, PluginValidationError, PluginConflictError, PluginNotFoundError) as exc:
+            return ExecuteResult(ok=False, status="rejected", detail={"message": str(exc)})
+        return ExecuteResult(ok=True, status="succeeded", detail=detail)
 
     def on_terminal(self, ctx) -> None:
         """终态空回调。"""
@@ -251,18 +315,20 @@ def build_gateway_policy_write_guard_kind() -> GuardKindSpec:
         payload_schema={
             "type": "object",
             "additionalProperties": False,
-            "required": ["operation", "plugin_id", "service", "allow_public"],
+            "required": ["operation", "plugin_id", "service", "allow_public", "policy_id", "mutation"],
             "properties": {
                 "operation": {"type": "string", "enum": ["create", "patch"]},
                 "plugin_id": {"type": "string", "minLength": 1, "maxLength": 100},
                 "service": {"type": "string", "minLength": 1, "maxLength": 64},
                 "allow_public": {"type": "boolean"},
+                "policy_id": {"type": ["string", "null"]},
+                "mutation": {"type": "object"},
             },
         },
         base_risk=Risk.LOW,
         scope_kind=None,
         assessors=(),
-        grant_match_fields=("operation", "plugin_id", "service", "allow_public"),
+        grant_match_fields=("operation", "plugin_id", "service", "allow_public", "policy_id", "mutation"),
         handlers=_GatewayPolicyGuardHandlers,
     )
 
@@ -276,16 +342,17 @@ def build_gateway_route_revoke_guard_kind() -> GuardKindSpec:
         payload_schema={
             "type": "object",
             "additionalProperties": False,
-            "required": ["route_id", "expected_version"],
+            "required": ["route_id", "expected_version", "mutation"],
             "properties": {
                 "route_id": {"type": "string", "minLength": 1, "maxLength": 64},
                 "expected_version": {"type": "integer", "minimum": 1},
+                "mutation": {"type": "object"},
             },
         },
         base_risk=Risk.LOW,
         scope_kind=None,
         assessors=(),
-        grant_match_fields=("route_id", "expected_version"),
+        grant_match_fields=("route_id", "expected_version", "mutation"),
         handlers=_GatewayRouteRevokeGuardHandlers,
     )
 
@@ -315,7 +382,10 @@ def consume_gateway_guard_receipt(
                 challenge_id=str(preflight.challenge_id) if preflight.challenge_id else None,
             )
         if preflight.outcome == Outcome.APPROVAL:
-            submitted = entry.submit(intent, actor)
+            mutation = guard_payload.get("mutation")
+            if not isinstance(mutation, Mapping):
+                raise GuardDenied("缺少审批变更参数")
+            submitted = entry.submit(intent, actor, idempotency_key=str(mutation.get("idempotency_key") or ""))
             raise GatewayGuardChallengeError(
                 "操作已进入审批流程，审批通过后携带回执执行",
                 outcome="approval",
@@ -412,7 +482,7 @@ def validate_and_normalize_entry_rules(
     if len(raw_rules) > 32:
         raise PluginValidationError("单个策略最多配置 32 条入口规则")
 
-    _, panel_host = panel_public_scheme_and_host()
+    _, panel_host, _ = panel_public_address()
     seen_bindings: set[str] = set()
     normalized: list[dict[str, object]] = []
     for idx, item in enumerate(raw_rules):
@@ -710,12 +780,20 @@ def serialize_policy_detail(policy: GatewayPolicy) -> dict[str, object]:
     }
 
 
-def serialize_route_detail(route: GatewayRoute, *, now: datetime | None = None) -> dict[str, object]:
+def serialize_route_detail(
+    route: GatewayRoute,
+    *,
+    now: datetime | None = None,
+    watermarks: tuple[GatewayReplicaWatermark, ...] | None = None,
+) -> dict[str, object]:
     """序列化管理员可见的路由详情视图（含归属、代次、各副本同步水位与剩余容错秒数）。"""
     current_now = now or timezone.now()
     eff_state = effective_route_state(route, now=current_now)
-    applied_replicas, required_replicas, availability = compute_route_replica_progress(route, now=current_now)
-    watermarks = list_ready_gateway_watermarks()
+    if watermarks is None:
+        watermarks = list_ready_gateway_watermarks()
+    applied_replicas, required_replicas, availability = compute_route_replica_progress(
+        route, now=current_now, watermarks=watermarks,
+    )
     now_ms = int(time.time() * 1000)
 
     replicas_info: list[dict[str, object]] = []
@@ -728,7 +806,7 @@ def serialize_route_detail(route: GatewayRoute, *, now: datetime | None = None) 
             "boot_id": wm.boot_id,
             "applied_revision": wm.applied_revision,
             "in_sync": wm.applied_revision >= int(route.revision) and not wm.errors,
-            "last_ack_at": datetime.fromtimestamp(wm.updated_at_ms / 1000.0, tz=timezone.utc).isoformat()
+            "last_ack_at": datetime.fromtimestamp(wm.updated_at_ms / 1000.0, tz=utc_timezone.utc).isoformat()
             if wm.updated_at_ms > 0
             else None,
             "errors": list(wm.errors),
@@ -750,7 +828,7 @@ def serialize_route_detail(route: GatewayRoute, *, now: datetime | None = None) 
         remaining_outage_seconds = max(0, int((route.expires_at - current_now).total_seconds()))
 
     last_sync_at = (
-        datetime.fromtimestamp(latest_ack_ms / 1000.0, tz=timezone.utc).isoformat()
+        datetime.fromtimestamp(latest_ack_ms / 1000.0, tz=utc_timezone.utc).isoformat()
         if latest_ack_ms > 0
         else None
     )
@@ -1158,8 +1236,11 @@ def list_visible_routes(query: RouteFilterDTO) -> dict[str, object]:
     rows = list(qs.order_by(*order_fields)[offset : offset + query.page_size])
     rev_row = GatewayRevision.objects.filter(id=1).first()
     head_revision = int(rev_row.current) if rev_row is not None else 0
+    # Read once per request, not twice for every route. No cross-request caching:
+    # the next request reflects newly acknowledged/restarted/expired replicas.
+    watermarks = list_ready_gateway_watermarks() if rows else ()
     return {
-        "items": [serialize_route_detail(item, now=now) for item in rows],
+        "items": [serialize_route_detail(item, now=now, watermarks=watermarks) for item in rows],
         "total": total,
         "page": query.page,
         "page_size": query.page_size,

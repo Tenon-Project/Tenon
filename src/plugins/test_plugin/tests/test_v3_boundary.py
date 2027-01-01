@@ -4,6 +4,7 @@ from pathlib import Path
 
 import yaml
 
+from src.plugin_sdk import AccessRequest, VerifiedPrincipal
 from src.plugin_sdk.runtime import bind_context
 from src.plugin_sdk.testing import FakeHost
 
@@ -22,6 +23,16 @@ def _backend_module():
     assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
+
+
+def test_preview_access_is_scoped_to_the_authenticated_owner():
+    service = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text())["gateway_services"][1]
+    authorize = _backend_module().plugin.get_gateway_authorizer(service["authorize"])
+    owner = VerifiedPrincipal(9, "tester")
+    request = AccessRequest(service["name"], "user-9", "route-1")
+    assert authorize(owner, request).allow
+    assert not authorize(VerifiedPrincipal(10, "other"), request).allow
+    assert not authorize(owner, AccessRequest("docs", "user-9", "route-1")).allow
 
 
 def _host():

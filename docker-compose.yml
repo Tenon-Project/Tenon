@@ -295,7 +295,12 @@ services:
     environment: &tenon_app_environment
       DEBUG: 'False'
       DJANGO_SETTINGS_MODULE: 'Tenon.settings'
-      TENON_AUDIT_DURABLE_DELIVERY: '${TENON_AUDIT_DURABLE_DELIVERY:-false}'
+      TENON_HTTP_ACTIVE_BUDGET: '${TENON_HTTP_ACTIVE_BUDGET:-20}'
+      TENON_HTTP_READ_CONCURRENCY: '${TENON_HTTP_READ_CONCURRENCY:-12}'
+      TENON_HTTP_WRITE_CONCURRENCY: '${TENON_HTTP_WRITE_CONCURRENCY:-8}'
+      TENON_HTTP_PENDING_PER_LANE: '${TENON_HTTP_PENDING_PER_LANE:-64}'
+      TENON_HTTP_QUEUE_TIMEOUT_SECONDS: '${TENON_HTTP_QUEUE_TIMEOUT_SECONDS:-20}'
+      TENON_AUDIT_DURABLE_DELIVERY: '${TENON_AUDIT_DURABLE_DELIVERY:-true}'
       # Operator-reviewed grant receipt; shared by Panel, Worker and Scheduler.
       TENON_HOST_GRANT_POLICY_REQUIRED: '${TENON_HOST_GRANT_POLICY_REQUIRED:-0}'
       TENON_HOST_GRANT_POLICY_INSTALLATION_ID: '${TENON_HOST_GRANT_POLICY_INSTALLATION_ID:-}'
@@ -373,10 +378,15 @@ services:
       PLUGIN_VENV_ROOT: /app/data/plugin-venvs-py313
       PIP_INDEX_URL: ${PLUGIN_PIP_INDEX_URL:-https://pypi.org/simple}
       PIP_EXTRA_INDEX_URL: ${PLUGIN_PIP_EXTRA_INDEX_URL:-}
+      GATEWAY_PANEL_PUBLIC_URL: ${GATEWAY_PANEL_PUBLIC_URL:-}
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:?TENON_GATEWAY_INTERNAL_SECRET is required}
       TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
       TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-}
       TENON_PIP_PROXY_INDEX_URL: ${TENON_PIP_PROXY_INDEX_URL:-http://node_gateway:8091/pip/simple/}
+      TENON_OS_REPO_PUBLIC_ORIGIN: ${TENON_OS_REPO_PUBLIC_ORIGIN:-}
+      TENON_OS_PREHEAT_GLOBAL: ${TENON_OS_PREHEAT_GLOBAL:-4}
+      TENON_OS_PREHEAT_PER_HOST: ${TENON_OS_PREHEAT_PER_HOST:-2}
+      TENON_OS_PREHEAT_WORKERS: ${TENON_OS_PREHEAT_WORKERS:-4}
       TENON_PIP_PROXY_DIRECT_DOWNLOAD: ${TENON_PIP_PROXY_DIRECT_DOWNLOAD:-false}
     volumes: &tenon_app_volumes
       - Tenon_app:/app/data
@@ -644,9 +654,19 @@ services:
       GATEWAY_WS_ALLOWED_ORIGINS: ${GATEWAY_WS_ALLOWED_ORIGINS:-}
       GATEWAY_TERMINAL_RECORD_DIR: /app/data/terminal_records
       GATEWAY_PIP_ADDR: ${GATEWAY_PIP_ADDR:-:8091}
+      TENON_OS_REPO_STORAGE_ORIGIN: ${TENON_OS_REPO_STORAGE_ORIGIN:-http://rustfs:9000}
       GATEWAY_PIP_BASE_PATH: ${GATEWAY_PIP_BASE_PATH:-/pip}
       GATEWAY_PIP_OBJECT_BASE_URL: ${GATEWAY_PIP_OBJECT_BASE_URL:-}
+      GATEWAY_SERVICE_PROXY_ADDR: ${GATEWAY_SERVICE_PROXY_ADDR:-}
+      # Dedicated gateway-to-gateway mTLS; all five values empty keeps relay disabled.
+      GATEWAY_RELAY_ADDR: ${GATEWAY_RELAY_ADDR:-}
+      GATEWAY_RELAY_ADVERTISE_ADDR: ${GATEWAY_RELAY_ADVERTISE_ADDR:-}
+      GATEWAY_RELAY_CA_CERT_PATH: ${GATEWAY_RELAY_CA_CERT_PATH:-}
+      GATEWAY_RELAY_TLS_CERT_PATH: ${GATEWAY_RELAY_TLS_CERT_PATH:-}
+      GATEWAY_RELAY_TLS_KEY_PATH: ${GATEWAY_RELAY_TLS_KEY_PATH:-}
+      GATEWAY_PANEL_PUBLIC_URL: ${GATEWAY_PANEL_PUBLIC_URL:-}
     volumes:
+      - ${GATEWAY_RELAY_TLS_HOST_PATH:-./deploy/gateway/relay-tls-empty}:/run/tenon-relay:ro
       - Tenon_app:/app/data:ro
       - Tenon_node_gateway_records:/app/data/terminal_records
     ports:
@@ -689,11 +709,18 @@ services:
       WORKSPACE_GATEWAY_WORKSPACE_ORIGIN: ${WORKSPACE_GATEWAY_WORKSPACE_ORIGIN:?WORKSPACE_GATEWAY_WORKSPACE_ORIGIN is required}
       WORKSPACE_GATEWAY_WORKSPACE_URL_STYLE: ${WORKSPACE_GATEWAY_WORKSPACE_URL_STYLE:-base_path}
       WORKSPACE_GATEWAY_WORKSPACE_BASE_PATH: ${WORKSPACE_GATEWAY_WORKSPACE_BASE_PATH:-/panel/plugins/training}
+      GATEWAY_SERVICE_PROXY_ENABLED: ${GATEWAY_SERVICE_PROXY_ENABLED:-0}
+      SERVICE_PROXY_APPS_ZONE: ${SERVICE_PROXY_APPS_ZONE:-}
+      SERVICE_PROXY_CUSTOM_DOMAIN: ${SERVICE_PROXY_CUSTOM_DOMAIN:-}
+      SERVICE_PROXY_PATH_PREFIX: ${SERVICE_PROXY_PATH_PREFIX:-/plugins-gw}
+      SERVICE_PROXY_UPSTREAMS: ${SERVICE_PROXY_UPSTREAMS:-node_gateway:8095}
     secrets:
       - workspace_ingress_proxy_secret
     volumes:
       - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./deploy/nginx/default.conf:/opt/tenon/nginx/default.conf.template:ro
+      - ./deploy/nginx/service-proxy.conf.template:/opt/tenon/nginx/service-proxy.conf.template:ro
+      - ${SERVICE_PROXY_TLS_HOST_PATH:-./deploy/nginx/tls-empty}:/run/tenon-service-tls:ro
       - ./deploy/nginx/entrypoint.sh:/opt/tenon/nginx/entrypoint.sh:ro
       - Tenon_panel_trust:/run/tenon-panel-trust
       - ${PANEL_TLS_DIRECTORY_HOST_PATH:-./deploy/nginx/tls-empty}:/run/tenon-tls:ro

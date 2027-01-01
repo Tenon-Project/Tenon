@@ -2,10 +2,12 @@ import asyncio
 import hashlib
 import math
 import re
+import time
+import threading
 from datetime import datetime, timezone as datetime_timezone
 from typing import Mapping
 
-from src.apps.tdengine.client import tdengine_client
+from src.apps.tdengine.client import TDengineHistoryBusyError, TDengineHistoryTimeoutError, tdengine_client
 from src.apps.tdengine import degradation, fallback
 from src.apps.tdengine.exceptions import TDengineConnectionError, TDengineQueryError
 from src.apps.tdengine.schema import (
@@ -23,6 +25,10 @@ from src.util.cache_keys import (
 )
 from src.util.logger import Log
 from src.util.datetime_utils import datetime_to_unix_milliseconds, parse_datetime_as_aware
+
+_HISTORY_UNAVAILABLE_LOG_LOCK = threading.Lock()
+_HISTORY_UNAVAILABLE_LAST_LOG = 0.0
+
 
 _UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.IGNORECASE)
 _PORT_NAME_RE = re.compile(r'^[A-Za-z0-9_.\-]{1,40}$')
@@ -194,8 +200,8 @@ async def _write_with_fallback(
 ) -> bool:
     """TDengine 写入的降级包装。
 
-    核心原则：**任何 TDengine 侧失败都必须把数据补写进主库降级表**——数据
-    不能丢。是否把 TDengine 判为"整体不可用"（置全局降级键，让后续写入
+    核心原则：未配置 TDengine 时使用主库；已配置时历史节点采样可丢弃，
+    真实插件指标仍保留原降级策略。是否把 TDengine 判为"整体不可用"（置全局降级键，让后续写入
     全部改道主库）则要区分失败性质：
 
     - 连接/超时类失败（不可达、DNS、SSL、HTTP code=11）→ 补写 + 置全局
@@ -315,6 +321,19 @@ async def _read_with_fallback(
         remote_rows = await tdengine_read()
     except ValueError:
         raise
+    except (TDengineHistoryBusyError, TDengineHistoryTimeoutError) as exc:
+        # Historical admission is intentionally best-effort. Redirecting
+        # rejected queries to the business database defeats isolation.
+        global _HISTORY_UNAVAILABLE_LAST_LOG
+        log_unavailable = False
+        with _HISTORY_UNAVAILABLE_LOG_LOCK:
+            now = time.monotonic()
+            if now - _HISTORY_UNAVAILABLE_LAST_LOG >= 60:
+                _HISTORY_UNAVAILABLE_LAST_LOG = now
+                log_unavailable = True
+        if log_unavailable:
+            Log.warning(f"TDengine 历史查询暂不可用: {exc}")
+        return []
     except Exception as exc:
         if _is_connection_failure(exc):
             degradation.mark_degraded(f"{reason}: {exc}")
@@ -403,8 +422,8 @@ async def _write_single_with_fallback(tdengine_write, fallback_write, *, reason:
         else:
             Log.warning(f"{reason}（非连接类错误，仅补写降级表不置降级）: {exc}")
         try:
-            await sync_to_async(fallback_write)()
-            return True
+            outcome = await sync_to_async(fallback_write)()
+            return outcome is not False
         except Exception as fallback_exc:
             Log.error(f"TDengine 降级写入主库失败: {fallback_exc}")
             return False
@@ -412,8 +431,8 @@ async def _write_single_with_fallback(tdengine_write, fallback_write, *, reason:
         # 软失败：数据未写入 TDengine，必须补写降级表。
         Log.warning(f"{reason}（TDengine 返回软失败，补写降级表）")
         try:
-            await sync_to_async(fallback_write)()
-            return True
+            outcome = await sync_to_async(fallback_write)()
+            return outcome is not False
         except Exception as fallback_exc:
             Log.error(f"TDengine 软失败后补写降级表失败: {fallback_exc}")
             return False
@@ -546,7 +565,7 @@ class TDengineQuery:
         if allow_fallback and degradation.current_mode().use_fallback:
             from asgiref.sync import sync_to_async
 
-            await sync_to_async(fallback.write_node_usage_batch)(
+            return await sync_to_async(fallback.write_node_usage_batch)(
                 node_uuid=node_uuid,
                 cpu_usage=cpu_usage,
                 memory_used=memory_used,
@@ -561,7 +580,6 @@ class TDengineQuery:
                 accelerators=None,
                 timestamp=timestamp,
             )
-            return True
         uuid_safe = str(node_uuid).replace('-', '_')
         subtable = f"{TD_SUBTABLE_NODE_USAGE}_{uuid_safe}"
         ts = _timestamp_ms_or_now(timestamp)
@@ -584,9 +602,9 @@ class TDengineQuery:
             await ensure_node_subtables(node_uuid)
             return await tdengine_client.ainsert(sql)
 
-        def _fallback() -> None:
+        def _fallback() -> bool:
             """将当前节点使用率补写到主库降级表。"""
-            fallback.write_node_usage_batch(
+            return fallback.write_node_usage_batch(
                 node_uuid=node_uuid,
                 cpu_usage=cpu_usage,
                 memory_used=memory_used,
@@ -634,7 +652,7 @@ class TDengineQuery:
         if allow_fallback and degradation.current_mode().use_fallback:
             from asgiref.sync import sync_to_async
 
-            await sync_to_async(fallback.write_node_usage_batch)(
+            return await sync_to_async(fallback.write_node_usage_batch)(
                 node_uuid=node_uuid,
                 cpu_usage=0,
                 memory_used=0,
@@ -650,7 +668,6 @@ class TDengineQuery:
                 timestamp=timestamp,
                 write_usage_row=False,
             )
-            return True
         uuid_safe = str(node_uuid).replace('-', '_')
         subtable = f"{TD_SUBTABLE_NODE_CPU_CORE}_{uuid_safe}_{core_index}"
         ts = _timestamp_ms_or_now(timestamp)
@@ -666,9 +683,9 @@ class TDengineQuery:
             await ensure_cpu_core_subtable(node_uuid, core_index)
             return await tdengine_client.ainsert(sql)
 
-        def _fallback() -> None:
+        def _fallback() -> bool:
             """将当前 CPU 核心采样补写到主库降级表。"""
-            fallback.write_node_usage_batch(
+            return fallback.write_node_usage_batch(
                 node_uuid=node_uuid,
                 cpu_usage=0,
                 memory_used=0,
@@ -720,7 +737,7 @@ class TDengineQuery:
         if allow_fallback and degradation.current_mode().use_fallback:
             from asgiref.sync import sync_to_async
 
-            await sync_to_async(fallback.write_node_usage_batch)(
+            return await sync_to_async(fallback.write_node_usage_batch)(
                 node_uuid=node_uuid,
                 cpu_usage=0,
                 memory_used=0,
@@ -737,7 +754,6 @@ class TDengineQuery:
                 # 只写 network 族：造零值 usage 主行会在回迁后覆盖真实数据。
                 write_usage_row=False,
             )
-            return True
         subtable = network_subtable_name(node_uuid, port_name)
         ts = _timestamp_ms_or_now(timestamp)
         sql = f"INSERT INTO {subtable} VALUES ({ts}, {bytes_sent}, {bytes_recv})"
@@ -752,9 +768,9 @@ class TDengineQuery:
             await ensure_network_subtable(node_uuid, port_name)
             return await tdengine_client.ainsert(sql)
 
-        def _fallback() -> None:
+        def _fallback() -> bool:
             """将当前网卡流量采样补写到主库降级表。"""
-            fallback.write_node_usage_batch(
+            return fallback.write_node_usage_batch(
                 node_uuid=node_uuid,
                 cpu_usage=0,
                 memory_used=0,
@@ -1013,7 +1029,7 @@ class TDengineQuery:
             # 由调用方在异步上下文提供；此处直接 await 保持原有异步签名）。
             from asgiref.sync import sync_to_async
 
-            await sync_to_async(fallback.write_node_usage_batch)(
+            return await sync_to_async(fallback.write_node_usage_batch)(
                 node_uuid=node_uuid,
                 cpu_usage=cpu_usage,
                 memory_used=memory_used,
@@ -1029,7 +1045,6 @@ class TDengineQuery:
                 timestamp=timestamp,
                 write_usage_row=write_usage_row,
             )
-            return True
 
         async def _tdengine_write() -> bool:
             """调用底层批量写入方法向 TDengine 写入本批节点遥测。
@@ -1062,7 +1077,7 @@ class TDengineQuery:
             """
             from asgiref.sync import sync_to_async
 
-            await sync_to_async(fallback.write_node_usage_batch)(
+            return await sync_to_async(fallback.write_node_usage_batch)(
                 node_uuid=node_uuid,
                 cpu_usage=cpu_usage,
                 memory_used=memory_used,
@@ -1078,7 +1093,6 @@ class TDengineQuery:
                 timestamp=timestamp,
                 write_usage_row=write_usage_row,
             )
-            return True
 
         if allow_fallback:
             return await _write_with_fallback(
@@ -1798,10 +1812,9 @@ class TDengineQuery:
         if allow_fallback and degradation.current_mode().use_fallback:
             from asgiref.sync import sync_to_async
 
-            await sync_to_async(fallback.write_disk_health_batch)(
+            return await sync_to_async(fallback.write_disk_health_batch)(
                 node_uuid=node_uuid, samples=prepared, timestamp=timestamp,
             )
-            return True
         ts = _timestamp_ms_or_now(timestamp)
         uuid_safe = str(node_uuid).replace('-', '_')
         statements: list[str] = []
@@ -1836,9 +1849,9 @@ class TDengineQuery:
                     return False
             return True
 
-        def _fallback() -> None:
+        def _fallback() -> bool:
             """将本批磁盘健康采样补写到主库降级表。"""
-            fallback.write_disk_health_batch(
+            return fallback.write_disk_health_batch(
                 node_uuid=node_uuid, samples=prepared, timestamp=timestamp,
             )
 
@@ -2150,6 +2163,8 @@ class TDengineQuery:
         result = []
         for row in usage_rows:
             ts = row.get('ts', 0)
+            if device == "network" and ts not in net_map:
+                continue
             item = {"timestamp": row['timestamp']}
 
             if device == "_all" or device == "cpu":

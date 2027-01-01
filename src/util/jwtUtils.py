@@ -3,7 +3,7 @@ import hashlib
 import hmac
 import jwt
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from django.core.cache import cache
 from django.db import DatabaseError
 from django.conf import settings
@@ -59,6 +59,8 @@ class TokenPayload:
     exp: float
     session_id: str | None = None
     node_token_version: str | None = None
+    # Set only by verify_token after a successful authoritative session query.
+    session_user_disabled: bool | None = field(default=None, init=False, repr=False, compare=False)
 
     @classmethod
     def from_dict(cls, d: dict) -> 'TokenPayload':
@@ -349,7 +351,7 @@ def verify_token(token: str, token_type: str = 'access') -> TokenPayload:
     if token_payload.session_id and not token_payload.is_node:
         try:
             from src.apps.auth.services.login_devices import validate_token_session
-            validate_token_session(token_payload)
+            token_payload.session_user_disabled = validate_token_session(token_payload)
         except TokenBlacklisted:
             raise
         except TokenBackendUnavailable:

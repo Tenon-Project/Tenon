@@ -366,7 +366,13 @@ class NodeMaintenanceService:
             operation.save(update_fields=["status", "started_at"])
             node_uuid = str(operation.node_id)
         try:
-            default_system_operation_rpc.execute_maintenance(
+            repo_kwargs={}
+            if operation.operation in {"check_system_updates","check_package_updates","install_packages","upgrade_packages",
+                    "upgrade_all_packages","refresh_package_metadata","search_packages","get_package_info"}:
+                from src.apps.os_package_proxy.services.node_bindings import task_bundle
+                config=task_bundle(operation.node,str(operation.operation_id),operation.requested_by,4*3600)
+                if config is not None:repo_kwargs["ephemeral_repo"]=config
+            ack=default_system_operation_rpc.execute_maintenance(
                 node_uuid,
                 request_id=str(operation.operation_id),
                 operation=operation.operation,
@@ -376,8 +382,12 @@ class NodeMaintenanceService:
                 package_kind=operation.package_kind,
                 timeout_seconds=4 * 3600,
                 actor_user_id=operation.requested_by_id,
+                **repo_kwargs,
             )
+            if repo_kwargs and not ack.ok:raise ValueError("节点拒绝临时软件源")
         except Exception as exc:
+            from src.apps.os_package_proxy.services.sessions import revoke_task
+            revoke_task(str(operation_id))
             with transaction.atomic():
                 operation = NodeMaintenanceOperation.objects.select_for_update().select_related("node").filter(operation_id=operation_id).first()
                 if operation is None or operation.status != NodeMaintenanceOperation.Status.RUNNING:
@@ -427,6 +437,8 @@ class NodeMaintenanceService:
                 raise MaintenanceError("CANCEL_NOT_ALLOWED", "当前维护任务不能取消", 409)
             operation.status = NodeMaintenanceOperation.Status.CANCELLED
             operation.completed_at = timezone.now()
+            from src.apps.os_package_proxy.services.sessions import revoke_task
+            revoke_task(str(operation_id))
             operation.save(update_fields=["status", "completed_at"])
             cls._audit(operation, actor.id if actor else None, "取消", "已请求安全终止")
             if operation.started_at:
@@ -472,6 +484,8 @@ class NodeMaintenanceService:
             if operation is None:
                 return
             status = str(data.get("status") or "failed")
+            from src.apps.os_package_proxy.services.sessions import revoke_task
+            revoke_task(str(operation.operation_id))
             if operation.status == NodeMaintenanceOperation.Status.CANCELLED or status == "cancelled":
                 operation.status = NodeMaintenanceOperation.Status.CANCELLED
             elif status == "succeeded":

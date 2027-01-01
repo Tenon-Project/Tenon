@@ -169,3 +169,28 @@ def test_expired_reservation_is_recoverable(queue_backend):
     time.sleep(0.1)
     assert queue.enqueue("default", "test.expiry", {}, coalesce_key="one") != previous
     assert queue.queue_length("default") == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_routine_queue_logs_are_debug_and_task_still_completes(queue_backend):
+    """普通收发日志使用 DEBUG，任务仍按真实队列完成并持久化结果。"""
+    from unittest.mock import patch
+    from django.test import override_settings
+    from src.apps.workers import runner as runner_module
+
+    module, _ = queue_backend
+    queue = module.TaskQueue
+    with (
+        override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}),
+        patch.object(module.Log, "debug") as debug,
+        patch.object(module.Log, "info") as info,
+    ):
+        runner = runner_module.WorkerRunner("default", {"test.periodic-logging": lambda payload: {"synced": True}})
+        task_id = queue.enqueue("default", "test.periodic-logging", {}, idempotency_key="periodic-logging")
+        runner._process_delivery(queue.claim("default", timeout=0))
+        assert queue.get_result(task_id) == {"status": "ok", "result": {"synced": True}}
+    debug_text = "\\n".join(str(c.args[0]) for c in debug.call_args_list if c.args)
+    info_text = "\\n".join(str(c.args[0]) for c in info.call_args_list if c.args)
+    for message in ("Worker enqueue:", "Worker: received task", f"Worker: task {task_id} (test.periodic-logging) completed"):
+        assert message in debug_text
+        assert message not in info_text

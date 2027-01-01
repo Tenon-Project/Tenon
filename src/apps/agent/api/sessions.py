@@ -359,6 +359,19 @@ def _session_context(user_id: int, session_id: str) -> dict[str, object] | None:
     return latest_context(user_id, session_id)
 
 
+def steer_run(request: Request, session_id: int):
+    from src.apps.agent.services.workflow import steer
+
+    try:
+        return api_success(steer(current_user(request), session_id, **request.validated_data))
+    except repo.NotFound as error:
+        return not_found(str(error))
+    except repo.VersionConflict as error:
+        return conflict(str(error))
+    except PermissionError as error:
+        return forbidden(str(error))
+
+
 def session_workflow(request: Request, session_id: int):
     """读取当前会话的授权工作流状态。"""
     from src.apps.agent.services.workflow import read_workflow

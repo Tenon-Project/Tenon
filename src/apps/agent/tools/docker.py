@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import dev_data, docker_data
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -78,14 +79,14 @@ def _tool_docker(node_uuid_arg: str, *, read_only: bool = False):
 
 _NODE_UUID_PROPERTY = {
     "type": "string",
-    "description": "节点 UUID（来自 node_list 工具）",
+    "description": PARAMETERS["node_uuid"],
     "minLength": 1,
     "maxLength": 64,
 }
 
 _RESOURCE_PROPERTY = {
     "type": "string",
-    "description": "Docker 资源类型",
+    "description": PARAMETERS["docker_resource"],
     "enum": _RESOURCES,
 }
 
@@ -93,7 +94,7 @@ _READ_OPERATIONS = sorted(docker_data.DOCKER_READ_OPERATIONS)
 
 _PAYLOAD_PROPERTY = {
     "type": "object",
-    "description": "操作参数，例如容器 ID（container_id）、镜像名（image）等",
+    "description": PARAMETERS["docker_params"],
     "additionalProperties": True,
 }
 
@@ -116,7 +117,7 @@ DOCKER_TOOLS: tuple[ToolSpec, ...] = (
                 "resource": _RESOURCE_PROPERTY,
                 "operation": {
                     "type": "string",
-                    "description": "只读操作名",
+                    "description": PARAMETERS["read_action"],
                     "enum": _READ_OPERATIONS,
                 },
                 "payload": _PAYLOAD_PROPERTY,
@@ -147,7 +148,7 @@ DOCKER_TOOLS: tuple[ToolSpec, ...] = (
                 "resource": _RESOURCE_PROPERTY,
                 "operation": {
                     "type": "string",
-                    "description": "写操作名",
+                    "description": PARAMETERS["write_action"],
                     "enum": _ALL_OPERATIONS,
                 },
                 "payload": _PAYLOAD_PROPERTY,
@@ -240,12 +241,12 @@ FILE_TOOLS: tuple[ToolSpec, ...] = (
                 "node_uuid": _NODE_UUID_PROPERTY,
                 "operation": {
                     "type": "string",
-                    "description": "只读文件操作",
+                    "description": PARAMETERS["file_read"],
                     "enum": FILE_READ_OPERATIONS,
                 },
                 "payload": {
                     "type": "object",
-                    "description": "操作参数，例如 path",
+                    "description": PARAMETERS["read_params"],
                     "additionalProperties": True,
                 },
             },
@@ -272,12 +273,12 @@ FILE_TOOLS: tuple[ToolSpec, ...] = (
                 "node_uuid": _NODE_UUID_PROPERTY,
                 "operation": {
                     "type": "string",
-                    "description": "写文件操作",
+                    "description": PARAMETERS["file_write"],
                     "enum": FILE_WRITE_OPERATIONS,
                 },
                 "payload": {
                     "type": "object",
-                    "description": "操作参数，例如 path / content / mode",
+                    "description": PARAMETERS["write_params"],
                     "additionalProperties": True,
                 },
             },

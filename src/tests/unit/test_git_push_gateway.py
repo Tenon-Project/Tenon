@@ -49,6 +49,44 @@ def locmem(settings):
     cache.clear()
 
 
+@pytest.mark.parametrize("remaining,expected", [(None, 2048), (1024, 1024), (0, None)])
+def test_sdk_git_push_preserves_requested_limit_without_bucket_cap(locmem, monkeypatch, tmp_path, remaining, expected):
+    from types import SimpleNamespace
+    from src.apps.plugin.core.invocation import InvocationContextManager, PluginInvocationContext
+    from src.apps.s3_storage import state
+    from src.plugin_sdk.git_push import GitPushIssueRequest
+    from src.plugin_sdk.errors import PluginQuotaError
+    from src.tests.security.test_host_process_security import _make_gateway
+
+    monkeypatch.setattr(state, "is_s3_configured", lambda: True)
+    gateway = _make_gateway(
+        plugin_id="training-core", plugin_dir=tmp_path / "plugin",
+        data_dir=tmp_path / "data", permissions=("host.git.push",),
+    )
+    gateway._object_storage_port = lambda: SimpleNamespace(
+        remaining_bucket_bytes=lambda _plugin_id: remaining,
+    )
+    gateway._audit_git_push_credential = lambda **kwargs: None
+    req = GitPushIssueRequest(
+        namespace="uploads", resource_id="res1", repo="v1",
+        object_key="datasets/p/d/v1/v1.bundle", scope={"project_id": "p"},
+        max_bytes=2048,
+    )
+    with InvocationContextManager(PluginInvocationContext(
+        "training-core", "training-core", "plugin.route", "route", actor_user_id=7,
+    )):
+        if expected is None:
+            with pytest.raises(PluginQuotaError, match="配额"):
+                gateway.call("host.git.push.issue", req)
+        else:
+            result = gateway.call("host.git.push.issue", req)
+            assert result["max_bytes"] == expected
+            grant = resolve_token(result["token"])
+            assert grant.plugin_id == "training-core"
+            assert grant.actor_user_id == 7
+            assert grant.storage_object_key == "plugin/training-core/datasets/p/d/v1/v1.bundle"
+
+
 def _grant(*, repo: str = "v1", plugin_id: str = "demo", max_bytes: int = 1024 * 1024) -> GitPushGrant:
     """构造测试用的 Git 推送授权对象。"""
     return GitPushGrant(

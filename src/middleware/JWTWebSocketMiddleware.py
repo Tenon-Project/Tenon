@@ -291,17 +291,44 @@ class JWTAuthMiddleware:
             # 节点存在性与节点凭据版本。
             scope['_jwt_raw_token'] = token
         refresh_state = await refresh_websocket_authentication(scope)
+        ws_path = str(scope.get('path') or '')
+        ws_req_id = _get_header(scope, b'x-request-id')[:64]
+        try:
+            from src.apps.performance.diagnostics import get_diagnostics_engine
+
+            _diag = get_diagnostics_engine()
+        except Exception:
+            _diag = None
         if refresh_state == 'unavailable':
+            if _diag is not None:
+                _diag.record_stream_event(kind="ws", phase="rejected", path=ws_path, request_id=ws_req_id, detail="auth_unavailable")
             await send({'type': 'websocket.close', 'code': 4013})
             return
         if refresh_state == 'disabled':
+            if _diag is not None:
+                _diag.record_stream_event(kind="ws", phase="rejected", path=ws_path, request_id=ws_req_id, detail="account_disabled")
             await send({'type': 'websocket.close', 'code': 4003})
             return
         if refresh_state != 'ok':
+            if _diag is not None:
+                _diag.record_stream_event(kind="ws", phase="rejected", path=ws_path, request_id=ws_req_id, detail="unauthorized")
             await send({'type': 'websocket.close', 'code': 4001})
             return
 
-        return await self.inner(scope, receive, send)
+        ws_started = time.monotonic()
+        if _diag is not None:
+            _diag.record_stream_event(kind="ws", phase="connect", path=ws_path, request_id=ws_req_id)
+        try:
+            return await self.inner(scope, receive, send)
+        finally:
+            if _diag is not None:
+                _diag.record_stream_event(
+                    kind="ws",
+                    phase="disconnect",
+                    path=ws_path,
+                    request_id=ws_req_id,
+                    duration_ms=(time.monotonic() - ws_started) * 1000.0,
+                )
 
     def _consumer_handles_authentication(self, scope: dict) -> bool:
         """仅允许显式声明 ``allowAny`` 的动态插件路由自行校验票据。

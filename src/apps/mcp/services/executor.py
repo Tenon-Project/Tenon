@@ -27,8 +27,6 @@ import uuid
 from dataclasses import dataclass
 from typing import Mapping
 
-from asgiref.sync import sync_to_async
-
 from src.apps.agent.models import AgentApproval, AgentToolCall, ApprovalStatus, ToolCallStatus
 from src.apps.agent.tools.base import ToolContext, ToolSpec
 from src.apps.agent.tools.gate import ExecutionResult
@@ -44,6 +42,7 @@ from src.apps.mcp.services.auth import (
     scope_not_met,
 )
 from src.apps.user_manager.models import User
+from src.util.async_utils import owned_database_sync_to_async
 from src.util.logger import Log
 
 #: 同步直执行的超时上限（秒）：spec.timeout_seconds 超过此阈值的工具
@@ -137,37 +136,41 @@ def _scope_allowed_node_uuids(user, key_scope: KeyResourceScope) -> tuple[str, .
     if not key_scope.restricted:
         return None
 
-    from src.apps.agent.tools.node_data import visible_node_uuids
+    from django.db.models import Q
+
+    from src.apps.agent.tools.node_data import visible_nodes
     from src.apps.group.manager.models import NodeGroupMembership, NodeGroupResolution
     from src.apps.node_manager.models import Node
 
-    visible = set(visible_node_uuids(user))
-    allowed = set(key_scope.node_uuids) & visible
-    if key_scope.group_ids:
-        group_ids = [int(value) for value in key_scope.group_ids if str(value).isdigit()]
-        if group_ids:
-            allowed |= {
-                str(uuid_value)
-                for uuid_value in NodeGroupMembership.objects.filter(
-                    group_id__in=group_ids, node__uuid__in=visible
-                ).values_list("node__uuid", flat=True)
-            }
-            allowed |= {
-                str(uuid_value)
-                for uuid_value in NodeGroupResolution.objects.filter(
-                    group_id__in=group_ids, node__uuid__in=visible
-                ).values_list("node__uuid", flat=True)
-            }
-    if key_scope.tag_ids:
-        tag_ids = [int(value) for value in key_scope.tag_ids if str(value).isdigit()]
-        if tag_ids:
-            allowed |= {
-                str(uuid_value)
-                for uuid_value in Node.objects.filter(
-                    uuid__in=visible, tags__id__in=tag_ids
-                ).values_list("uuid", flat=True)
-            }
-    return tuple(sorted(allowed))
+    # 旧集合交集仅匹配 canonical UUID 字符串，保留非法或非规范拼写不命中的语义。
+    direct_ids = []
+    for value in key_scope.node_uuids:
+        try:
+            parsed = uuid.UUID(value)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if str(parsed) == value:
+            direct_ids.append(parsed)
+    predicate = Q(pk__in=direct_ids)
+
+    group_ids = [int(value) for value in key_scope.group_ids if str(value).isdigit()]
+    if group_ids:
+        predicate |= Q(pk__in=NodeGroupMembership.objects.filter(
+            group_id__in=group_ids,
+        ).values("node_id"))
+        predicate |= Q(pk__in=NodeGroupResolution.objects.filter(
+            group_id__in=group_ids,
+        ).values("node_id"))
+
+    tag_ids = [int(value) for value in key_scope.tag_ids if str(value).isdigit()]
+    if tag_ids:
+        predicate |= Q(pk__in=Node.tags.through.objects.filter(
+            node_tag_id__in=tag_ids,
+        ).values("node_id"))
+
+    # ACL 与令牌范围在同一 SQL 中求交；只物化允许结果，不将全集加载后回灌。
+    allowed = visible_nodes(user).filter(predicate).values_list("uuid", flat=True)
+    return tuple(sorted(str(value) for value in allowed))
 
 
 def _scope_allowed_group_ids(
@@ -291,38 +294,6 @@ def _find_pending_step_up_grant(
     )
 
 
-async def _find_registered_spec(name: str):
-    """在工作线程内按工具名查找当前注册的 ``ToolSpec``。
-
-    Args:
-        name: 工具名称。
-
-    Returns:
-        匹配的 ``ToolSpec``；未找到时返回 ``None``。
-    """
-    from src.apps.agent.tools import registry
-
-    found = await sync_to_async(registry.find_tool, thread_sensitive=False)(name)
-    if found is None:
-        return None
-    return found.spec
-
-
-async def _load_subject(user_id: int) -> User | None:
-    """在工作线程内加载未禁用的执行主体用户。
-
-    Args:
-        user_id: 主体用户 ID。
-
-    Returns:
-        有效的 ``User`` 实例；不存在或已禁用时返回 ``None``。
-    """
-    return await sync_to_async(
-        lambda: User.objects.filter(pk=user_id, disable=False).first(),
-        thread_sensitive=False,
-    )()
-
-
 def needs_async_execution(tool_name: str) -> bool:
     """判断指定工具是否必须走 worker 异步执行路径（边缘层与回调共用）。
 
@@ -336,9 +307,7 @@ def needs_async_execution(tool_name: str) -> bool:
     Returns:
         需要异步执行时返回 ``True``，否则返回 ``False``。
     """
-    from src.apps.agent.tools import registry
-
-    found = registry.find_tool(str(tool_name or "").strip())
+    found = catalog_service.lookup_tool(str(tool_name or "").strip())
     if found is None:
         return False
     spec = found.spec
@@ -346,6 +315,14 @@ def needs_async_execution(tool_name: str) -> bool:
     if risk in (_RiskMax.DANGER, _RiskMax.SYSTEM):
         return True
     return int(spec.timeout_seconds or 30) > SYNC_INLINE_SECONDS
+
+
+async def reject_mcp_arguments(identity, spec, args, error, request_id=""):
+    from src.apps.agent.tools.gate import reject_arguments
+
+    context = ToolContext(user=None, user_id=identity.subject_user_id,
+                          audit_extra={"channel": "mcp", "mcp_client_id": identity.client_id})
+    return await reject_arguments(spec, args, context, error, call_id=request_id or str(uuid.uuid4()))
 
 
 async def prepare_sync_execution(
@@ -386,26 +363,20 @@ async def prepare_sync_execution(
     if scope_not_met(identity, required_scope):
         raise McpAuthError(403, required_scope=required_scope)
 
-    # 主体实时状态：禁用即时生效；必须早于 grant 消费——主体无效就不消耗授权。
-    subject = await _load_subject(identity.subject_user_id)
-    if subject is None:
-        raise ToolExecutionError("subject_invalid", "执行主体不可用")
-
-    # 工具实现存在性：目录 300s 缓存 vs 注册表实时之间可能有瞬间漂移。
-    spec = await _find_registered_spec(tool_name)
-    if spec is None or spec.handler is None:
-        raise ToolExecutionError("tool_unavailable", f"工具 {tool_name} 暂无可用实现")
-
-    # 三层交集收口：主体用户 ResourceAuthzService 权限 ∩ ApiKey.scope_restrictions
     def _check_mcp_resource_scope():
-        """在工作线程内校验主体权限与 API Key 资源范围交集。
-
-        Returns:
-            三元组 ``(allowed, reason, key_scope)``。
-        """
+        """在同一数据库线程内依次校验主体、工具实现及资源范围交集。"""
         from src.apps.agent.tools.modes import check_tool_resource_permission
         from src.apps.core.api_key.models import ApiKey
 
+        subject = User.objects.filter(pk=identity.subject_user_id, disable=False).first()
+        if subject is None:
+            raise ToolExecutionError("subject_invalid", "执行主体不可用")
+        found = catalog_service.lookup_tool(tool_name)
+        spec = found.spec if found is not None else None
+        if spec is None or spec.handler is None:
+            raise ToolExecutionError("tool_unavailable", f"工具 {tool_name} 暂无可用实现")
+        from src.apps.agent.tools.gate import validate_arguments
+        validate_arguments(spec, tool_args)
         key_obj = ApiKey.objects.filter(client_id=identity.client_id).only("scope_restrictions").first()
         restrictions = (key_obj.scope_restrictions if key_obj else None) or {}
         key_scope = resolve_key_resource_scope(restrictions)
@@ -415,9 +386,9 @@ async def prepare_sync_execution(
             subject,
             key_scope=key_scope,
         )
-        return allowed, reason, key_scope
+        return spec, allowed, reason, key_scope
 
-    res_allowed, res_reason, key_scope = await sync_to_async(
+    spec, res_allowed, res_reason, key_scope = await owned_database_sync_to_async(
         _check_mcp_resource_scope, thread_sensitive=False
     )()
     if not res_allowed:
@@ -438,22 +409,18 @@ async def prepare_sync_execution(
     grant_id: str | None = None
     if resume_approval_id is None and _RiskMax.level(row.risk_level) >= _RiskMax.level(_RiskMax.DANGER):
         level = _RiskMax.SYSTEM if row.risk_level == _RiskMax.SYSTEM else _RiskMax.DANGER
-        candidate = await sync_to_async(
-            _find_pending_step_up_grant, thread_sensitive=False
-        )(
-            client_id=identity.client_id,
-            subject_user_id=identity.subject_user_id,
-            required_level=level,
-        )
-        if candidate is None:
-            raise McpAuthError(
-                403, required_scope=required_scope, description="step-up grant 缺失或已消费"
+        def consume_grant():
+            candidate = _find_pending_step_up_grant(
+                client_id=identity.client_id,
+                subject_user_id=identity.subject_user_id,
+                required_level=level,
             )
-        # 原子消费（过期/已消费/档不足/kind 不符/主体不符均在此处失败关闭）。
-        try:
-            await sync_to_async(
-                grant_service.validate_and_consume, thread_sensitive=False
-            )(
+            if candidate is None:
+                raise McpAuthError(
+                    403, required_scope=required_scope, description="step-up grant 缺失或已消费"
+                )
+            # 保留原有的原子消费及失败关闭，不扩大事务范围。
+            grant_service.validate_and_consume(
                 candidate.pk,
                 kind=_GrantKind.STEP_UP,
                 client_id=identity.client_id,
@@ -461,13 +428,16 @@ async def prepare_sync_execution(
                 tool_name=spec.name,
                 required_level=level,
             )
+            return str(candidate.pk)
+
+        try:
+            grant_id = await owned_database_sync_to_async(consume_grant, thread_sensitive=False)()
         except grant_service.GrantError as error:
             Log.info(
                 f"[mcp] step-up grant 消费失败 client={identity.client_id} "
                 f"tool={tool_name}: {error.code}"
             )
             raise McpAuthError(403, required_scope=required_scope) from error
-        grant_id = str(candidate.pk)
 
     return PreparedCall(
         request_id=request_id or str(uuid.uuid4()),
@@ -482,6 +452,27 @@ async def prepare_sync_execution(
         token_scopes=tuple(identity.token.scopes),
         key_scope=key_scope,
     )
+
+
+def _client_session(user, call: PreparedCall):
+    from src.apps.agent.models import AgentSession, SessionState
+    from src.apps.agent.tools.registry import find_tool
+    from src.apps.core.api_key.models import ApiKey
+
+    tool = find_tool(call.tool_name)
+    if not tool or tool.module_id not in {"host.workspace", "host.todo", "host.goal", "host.session_link", "host.context", "host.skills"}:
+        return None
+    key = ApiKey.objects.select_for_update().filter(client_id=call.client_id, subject_user=user).first()
+    if not key or not key.is_usable or call.key_scope.restricted:
+        raise ToolExecutionError("credential_inactive", "凭据不可用于该会话")
+    session = AgentSession.objects.filter(
+        user=user, state=SessionState.OPEN, metadata__mcp_workspace_key=str(key.pk),
+    ).order_by("-pk").first()
+    if session is None:
+        session = AgentSession.objects.create(
+            user=user, title=f"MCP · {key.name}", metadata={"mcp_workspace_key": str(key.pk)},
+        )
+    return session.pk
 
 
 def _build_context(identity, call: PreparedCall) -> ToolContext:
@@ -509,11 +500,12 @@ def _build_context(identity, call: PreparedCall) -> ToolContext:
     return ToolContext(
         user=user,
         user_id=int(user.pk),
-        session_id=None,
+        session_id=_client_session(user, call),
         run_id=None,
         username=str(user.userName),
         is_superuser=bool(is_super_admin_user(user.pk)),
-        allowed_nodes=visible_node_uuids(user),
+        # 受限 MCP 上下文的可见节点就是已获 ACL 授权的 Key 范围。
+        allowed_nodes=scope_node_uuids if scope_node_uuids is not None else visible_node_uuids(user),
         scope_node_uuids=scope_node_uuids,
         scope_group_ids=scope_group_ids,
         confirm_mode="full_access",
@@ -555,7 +547,7 @@ def _pre_create_tool_call(
         risk_level=call.risk_level,
         source_plugin_id=(call.spec.plugin_id or "host"),
         user_id=context.user_id,
-        session_id=None,
+        session_id=context.session_id,
         call_id=call.request_id,
         metadata={
             "mcp_client_id": call.client_id,
@@ -748,16 +740,22 @@ async def execute_call(
             结果越界）。
         ToolExecutionError: 404 语义（工具不可见 / 无实现 / 主体无效 / 审批失效）。
     """
-    from src.apps.agent.tools.gate import execute_tool
+    from src.apps.agent.tools.gate import ToolArgumentError, execute_tool
 
-    call = await prepare_sync_execution(
-        identity=identity,
-        rows=rows,
-        name=name,
-        args=args,
-        resume_approval_id=resume_approval_id,
-        request_id=request_id,
-    )
+    try:
+        call = await prepare_sync_execution(
+            identity=identity,
+            rows=rows,
+            name=name,
+            args=args,
+            resume_approval_id=resume_approval_id,
+            request_id=request_id,
+        )
+    except ToolArgumentError as error:
+        found = catalog_service.lookup_tool(name)
+        if found is None:
+            raise ToolExecutionError("tool_not_found", "工具不可用") from error
+        return await reject_mcp_arguments(identity, found.spec, args, error, request_id)
 
     def _authorization_rows():
         """门禁相关的多表写入收口在单一事务边界内。
@@ -789,14 +787,14 @@ async def execute_call(
                 approval_record = None
         return context, tool_call_id, approval_record
 
-    _context, tool_call_id, approval_record = await sync_to_async(
+    _context, tool_call_id, approval_record = await owned_database_sync_to_async(
         _authorization_rows, thread_sensitive=False
     )()
     if resume_approval_id is None and approval_record is not None:
-        outcome, guard_id = await sync_to_async(
+        outcome, guard_id = await owned_database_sync_to_async(
             _submit_mcp_guard, thread_sensitive=False
         )(approval_record, call, _context)
-        await sync_to_async(_mark_approval_approved, thread_sensitive=False)(
+        await owned_database_sync_to_async(_mark_approval_approved, thread_sensitive=False)(
             approval_record, guard_id
         )
     try:
@@ -825,7 +823,7 @@ async def execute_call(
         # 注意：兜底写入也必须在 sync_to_async 线程里做（本函数运行在事件
         # 循环线程，直接 ORM 会命中 SynchronousOnlyOperation）。
         try:
-            await sync_to_async(
+            await owned_database_sync_to_async(
                 lambda: AgentToolCall.objects.filter(pk=tool_call_id).update(
                     status=ToolCallStatus.FAILED,
                     error_message="MCP 编排层非预期异常",

@@ -63,6 +63,8 @@ def worker_database_session():
         yield
         return
     db = default.copy(alias=_RECEIPT_ALIAS)
+    # 独立固定收据线程复用自身连接，不开第二个原生池。
+    db.settings_dict["OPTIONS"].pop("pool", None)
     configured = db.settings_dict.get("CONN_MAX_AGE")
     db.settings_dict["CONN_MAX_AGE"] = min(configured, 60) if configured and configured > 0 else 60
     connections[_RECEIPT_ALIAS] = db

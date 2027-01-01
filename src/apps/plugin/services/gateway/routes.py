@@ -34,6 +34,7 @@ from src.apps.plugin.services.gateway.changes import (
     serialize_route_for_sync,
 )
 from src.apps.plugin.services.gateway.repository import (
+    GatewayReplicaWatermark,
     STATIC_RESOURCE_PREFIX,
     assert_entry_path_available,
     ensure_and_lock_namespace,
@@ -42,7 +43,8 @@ from src.apps.plugin.services.gateway.repository import (
     normalize_host_ascii,
     normalize_path_prefix,
     normalize_zone_ascii,
-    panel_public_scheme_and_host,
+    gateway_public_origin,
+    panel_public_address,
     run_idempotent_mutation,
 )
 from src.plugin_sdk.errors import (
@@ -111,7 +113,7 @@ def resolve_entry_allocation(
 
     rule = _find_entry_rule(policy, spec)
     tls_binding = str(rule.get("tls_binding") or "panel_default").strip() or "panel_default"
-    _, panel_host = panel_public_scheme_and_host()
+    _, panel_host, _ = panel_public_address()
     route_token = f"rt-{str(route_id).replace('-', '')[:16]}"
 
     if spec.entry.kind == "path":
@@ -195,9 +197,8 @@ def resolve_entry_allocation(
 
 def build_route_display_url(host_ascii: str, path_prefix: str) -> str:
     """构造仅用于展示的外部规范化访问 URL。"""
-    scheme, _ = panel_public_scheme_and_host()
     suffix = "/" if path_prefix == "/" else f"{path_prefix}/"
-    return f"{scheme}://{host_ascii}{suffix}"
+    return f"{gateway_public_origin(host_ascii)}{suffix}"
 
 
 def _validate_ttl_for_policy(policy: GatewayPolicy, spec: ServiceSpec, ttl_seconds: int) -> int:
@@ -710,11 +711,13 @@ def compute_route_replica_progress(
     route: GatewayRoute,
     *,
     now: datetime | None = None,
+    watermarks: tuple[GatewayReplicaWatermark, ...] | None = None,
 ) -> tuple[int, int, str]:
-    """计算路由的已确认副本数、目标副本数与独立可用性枚举。"""
+    """计算路由副本进度；同一次管理读取可复用同一份实时确认水位。"""
     current_now = now or timezone.now()
     eff_state = effective_route_state(route, now=current_now)
-    watermarks = list_ready_gateway_watermarks()
+    if watermarks is None:
+        watermarks = list_ready_gateway_watermarks()
     wm_by_gw = {wm.gateway_id: wm for wm in watermarks if not wm.errors}
 
     req_list = [str(g) for g in (route.required_gateways or []) if type(g) is str and g.strip()]

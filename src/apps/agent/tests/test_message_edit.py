@@ -36,9 +36,15 @@ def _scoped_user(user, session_id) -> dict:
 @pytest.fixture
 def edit_user(db):
     """编辑测试专用用户。"""
-    return User.objects.create(
+    from src.tests.security.fixtures import grant_user_codes
+    from src.apps.core.authz.cache import invalidate_user_permissions
+
+    user = User.objects.create(
         userName="agent_edit_user", password="x", passwordSalt="salt-edit-user",
     )
+    grant_user_codes(user, "useAgent", group_key="agent_editor", group_name="编辑成员")
+    invalidate_user_permissions(user.pk)
+    return user
 
 
 @pytest.fixture

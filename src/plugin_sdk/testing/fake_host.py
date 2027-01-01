@@ -275,6 +275,7 @@ class FakeHostGateway:
             "object_storage.sha256": self._object_sha256,
             "object_storage.delete": self._object_delete,
             "object_storage.list": self._object_list,
+            "object_storage.list_page": self._object_list_page,
             "user_preferences.list": self._preferences_list,
             "user_preferences.upsert": self._preferences_upsert,
             "user_preferences.delete": self._preferences_delete,
@@ -1459,11 +1460,26 @@ class FakeHostGateway:
 
     def _object_list(self, prefix: str = ""):
         """按前缀列出对象及其大小与摘要。"""
-        return [
+        page = self._object_list_page(prefix)
+        if page["next_cursor"] is not None:
+            raise RuntimeError("对象数量超过完整列表上限，请使用 list_page 分页")
+        return list(page["items"])
+
+    def _object_list_page(self, prefix="", *, cursor=None, limit=1000):
+        """Mirror the host cursor contract for SDK callers in isolated tests."""
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("对象分页大小无效")
+        if cursor is not None and (type(cursor) is not str or not cursor.startswith(prefix)):
+            raise PermissionError("对象分页游标越界")
+        rows = [
             {"key": key, "size_bytes": len(value), "sha256": hashlib.sha256(value).hexdigest()}
             for key, value in sorted(self.object_storage.items())
-            if not prefix or key.startswith(str(prefix))
+            if key.startswith(prefix) and (cursor is None or key > cursor)
         ]
+        return {
+            "items": tuple(rows[:limit]),
+            "next_cursor": rows[limit - 1]["key"] if len(rows) > limit else None,
+        }
 
     def _preferences_list(self, user_id: int, *, namespace="", key=""):
         """按用户、命名空间与键过滤内存偏好设置。"""

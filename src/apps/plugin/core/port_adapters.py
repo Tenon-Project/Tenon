@@ -66,6 +66,7 @@ from src.apps.plugin.ports.scheduler import CronSchedule, IntervalSchedule, Sche
 from src.apps.plugin.ports.storage import (
     ComposeSourceSpec,
     ObjectMetadata,
+    ObjectListPage,
     PresignedPutResult,
     PresignedPutSpec,
     StorageQuotaConfig,
@@ -1485,10 +1486,13 @@ class TelemetryPortAdapter:
         with host_runtime_context():
             from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
             from src.apps.tdengine import degradation, fallback
+            from src.apps.tdengine.client import TDengineHistoryBusyError, TDengineHistoryTimeoutError
             from src.apps.tdengine.exceptions import TDengineQueryError
+            from src.plugin_sdk.errors import PluginUnavailableError
             from src.apps.tdengine.query import _is_connection_failure
             from src.apps.tdengine.schema import PLUGIN_METRIC_COLUMNS, PLUGIN_METRIC_SAMPLES_TABLE
 
+            assert_external_side_effect_allowed('telemetry.query')
             mode = degradation.current_mode()
             if mode.use_fallback:
                 return self._query_fallback(super_table, filters, time_range, aggregation, degraded=mode.degraded)
@@ -1520,15 +1524,6 @@ class TelemetryPortAdapter:
             sql += ' ORDER BY ts ASC'
             legacy_sql += ' ORDER BY ts ASC'
 
-            assert_external_side_effect_allowed('telemetry.query')
-            fallback_rows = ()
-            try:
-                fallback_rows = self._query_fallback(super_table, filters, time_range, None if metric_table else aggregation)
-            except (RuntimeError, ValueError):
-                pass
-            except Exception as exc:
-                Log.warning(f"插件遥测查询主库副本失败: {exc}")
-
             try:
                 client = self._client_or_default()
                 try:
@@ -1544,10 +1539,20 @@ class TelemetryPortAdapter:
                 rows = tuple(self._row_from_mapping({key: value for key, value in row.items()
                                                     if key not in ('sample_revision', 'storage_table')})
                              for row in remote_rows or ())
+            except (TDengineHistoryBusyError, TDengineHistoryTimeoutError) as exc:
+                raise PluginUnavailableError("历史遥测查询繁忙或超时，请稍后重试", retry_after=2) from exc
             except Exception as exc:
                 if _is_connection_failure(exc):
                     degradation.mark_degraded(f"插件遥测查询失败: {exc}")
                 return self._query_fallback(super_table, filters, time_range, aggregation)
+
+            fallback_rows = ()
+            try:
+                fallback_rows = self._query_fallback(super_table, filters, time_range, None if metric_table else aggregation)
+            except (RuntimeError, ValueError):
+                pass
+            except Exception as exc:
+                Log.warning(f"插件遥测查询主库副本失败: {exc}")
 
         identity = fallback.TELEMETRY_SERIES_FIELDS.get(super_table)
         if identity is None or (not metric_table and aggregating):
@@ -1606,14 +1611,10 @@ class TelemetryPortAdapter:
         )
         return tuple(self._row_from_mapping(row, from_fallback=degraded) for row in rows)
 
-    def write_metrics(
-        self,
-        plugin_id: str,
-        project_id: str,
-        stream: str,
+    def _metric_records(
+        self, plugin_id: str, project_id: str, stream: str,
         samples: tuple[TelemetryMetricSample, ...],
-    ) -> int:
-        """以宿主绑定的插件身份批量写入已声明的数值指标流。"""
+    ) -> list[dict[str, object]]:
         self._resolve_write_spec(plugin_id, stream)
         records: list[dict[str, object]] = []
         for sample in tuple(samples or ()):
@@ -1631,6 +1632,14 @@ class TelemetryPortAdapter:
                 'partition': sample.partition,
                 'timestamp_ms': sample.timestamp_ms,
             })
+        return records
+
+    def write_metrics(
+        self, plugin_id: str, project_id: str, stream: str,
+        samples: tuple[TelemetryMetricSample, ...],
+    ) -> int:
+        """以宿主绑定的插件身份批量写入已声明的数值指标流。"""
+        records = self._metric_records(plugin_id, project_id, stream, samples)
         if not records:
             return 0
         from src.apps.plugin.core.sandbox import host_runtime_context
@@ -1638,6 +1647,32 @@ class TelemetryPortAdapter:
             from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
             assert_external_side_effect_allowed('telemetry.write_metrics')
             return int(self._metric_writer_or_default().insert_plugin_metrics(records))
+
+    def write_history_metrics(
+        self, plugin_id: str, project_id: str, stream: str,
+        samples: tuple[TelemetryMetricSample, ...],
+    ) -> int:
+        """同步写入可选历史；不以入队成功作为写入结果。"""
+        records = self._metric_records(plugin_id, project_id, stream, samples)
+        from src.apps.plugin.core.sandbox import host_runtime_context
+        with host_runtime_context():
+            from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
+            from src.apps.plugin.core.historical_metrics import historical_metrics
+            assert_external_side_effect_allowed('telemetry.write_metrics')
+            return historical_metrics.write_now(records)
+
+    def enqueue_metrics(
+        self, plugin_id: str, project_id: str, stream: str,
+        samples: tuple[TelemetryMetricSample, ...],
+    ) -> int:
+        """提交已声明的历史数值指标；不等待持久化。"""
+        records = self._metric_records(plugin_id, project_id, stream, samples)
+        from src.apps.plugin.core.sandbox import host_runtime_context
+        with host_runtime_context():
+            from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
+            from src.apps.plugin.core.historical_metrics import historical_metrics
+            assert_external_side_effect_allowed('telemetry.write_metrics')
+            return historical_metrics.submit(records)
 
 
 def _manifest_telemetry_access(plugin_id: str) -> tuple[TelemetryAccessSpec, ...]:
@@ -3434,6 +3469,46 @@ class HostOpsPortAdapter:
             "result": result,
         }
 
+    @staticmethod
+    def _node_supports_output_batch(node_uuid: str) -> str | None:
+        from asgiref.sync import async_to_sync
+        from src.apps.core.realtime.gateway_client import default_gateway_client
+
+        try:
+            return async_to_sync(default_gateway_client.output_batch_gateway)(node_uuid)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _node_supports_output_gap(node_uuid: str) -> str | None:
+        from asgiref.sync import async_to_sync
+        from src.apps.core.realtime.gateway_client import default_gateway_client
+        try:
+            return async_to_sync(default_gateway_client.output_batch_gateway)(node_uuid,minimum_protocol=32)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _gap_probe_route(node_uuid,job_id,handle):
+        from asgiref.sync import async_to_sync
+        from src.apps.core.realtime.gateway_client import default_gateway_client,_read_gateway_route_from_redis
+        try:
+            route = _read_gateway_route_from_redis(node_uuid)
+            epoch = route.get("conn_epoch") if isinstance(route,dict) else None
+            address = route.get("internal_grpc_addr") if isinstance(route,dict) else None
+            if (type(epoch) is not str or re.fullmatch(r"[0-9]{1,16}-[0-9]{1,20}-[0-9a-f]{8}",epoch) is None
+                    or not isinstance(address,str) or not address):
+                return None
+            key = "plugin_node_operation:output-gap-probe:" + hashlib.sha256(
+                f"{node_uuid}\0{job_id}\0{handle}\0{epoch}".encode()).hexdigest()
+            if not cache.add(key,"pending",timeout=10):
+                return None
+            gateway = async_to_sync(default_gateway_client.output_batch_gateway)(
+                node_uuid,minimum_protocol=32,probe_guard=True)
+            return (gateway,epoch,key) if gateway == address else None
+        except Exception:
+            return None
+
     def dispatch_node_action(self, actor_context, node_uuid: str, action: str, payload: dict) -> dict:
         """派发插件自身命名空间的节点 action。
 
@@ -3456,7 +3531,7 @@ class HostOpsPortAdapter:
         if not action_info or action_info.get('direction') not in {'panel_to_node', 'bidirectional'}:
             raise PermissionError("插件未声明该 Panel 下发节点 action")
         payload = dict(payload or {})
-        if "output_envelope_key" in payload:
+        if set(payload) & {"output_envelope_key","output_batch_protocol","output_gap_protocol","output_gap_conn_epoch"}:
             raise PermissionError("output envelope key is supplied only by the authenticated host")
         suffix = action.removeprefix(expected_prefix)
         if "artifact_envelope_key" in payload:
@@ -3477,6 +3552,8 @@ class HostOpsPortAdapter:
         if guarded_input:
             payload=wire_action(self,PluginRegistry(),cache,actor_context,str(node_uuid),suffix,payload,action_info)
         candidate_output = PluginRegistry().get_node_action(expected_prefix + "output_frame")
+        batch_gateway = None
+        probe_authorization = None
         wants_output = (suffix == "launch" and payload.get("reliable_output") is True) or (
             suffix == "follow" and bool(candidate_output))
         if wants_output:
@@ -3497,18 +3574,75 @@ class HostOpsPortAdapter:
                 if payload.get("attempt_id") != handle:
                     raise PermissionError("reliable output attempt identity mismatch")
             payload["output_envelope_key"] = settings_public_key(str(node_uuid),output_action,payload.get("job_id"),handle)
+            batch = PluginRegistry().get_node_action(expected_prefix + "output_batch")
+            from src.apps.core.business_logs.execution_binding import BINDING, RUNNERS
+            if (self.plugin_id in RUNNERS and batch
+                    and batch.get("direction") == "node_to_panel" and batch.get("needs_signature") is True
+                    and batch.get("protocol_version") == 8
+                    and PluginRegistry().get_plugin_api(BINDING.owner, BINDING.commit_batch)):
+                from src.apps.node_manager.services.output_envelope import registered_output_gap_capable
+                if registered_output_gap_capable(self.plugin_id):
+                    batch_gateway = self._node_supports_output_gap(str(node_uuid))
+                    if batch_gateway:
+                        payload["output_gap_protocol"] = 1
+                if not batch_gateway:
+                    batch_gateway = self._node_supports_output_batch(str(node_uuid))
+                if batch_gateway:
+                    payload["output_batch_protocol"] = 1
+        from src.apps.core.business_logs.execution_binding import is_gap_runner
+        if (suffix == "probe" and is_gap_runner(self.plugin_id)
+                and action_info.get("needs_signature") is True and action_info.get("protocol_version") == 8
+                and type(payload.get("handle_id")) is str
+                and re.fullmatch(r"dispatch-[0-9a-f]{64}",payload["handle_id"])):
+            from src.apps.node_manager.services.output_envelope import registered_output_gap_capable,settings_public_key
+            if registered_output_gap_capable(self.plugin_id):
+                probe_authorization = self._gap_probe_route(str(node_uuid),payload.get("job_id"),payload["handle_id"])
+                if probe_authorization:
+                    try:
+                        public_key = settings_public_key(str(node_uuid),expected_prefix+"output_frame",
+                                                         payload.get("job_id"),payload["handle_id"])
+                    except Exception:
+                        probe_authorization = None
+                    else:
+                        batch_gateway,epoch,_ = probe_authorization
+                        payload.update(output_envelope_key=public_key,output_batch_protocol=1,
+                                       output_gap_protocol=1,output_gap_conn_epoch=epoch)
         request_id = str((payload or {}).get("request_id") or uuid.uuid4())
         request_user_id = int((actor_context or {}).get("user_id") or 0) if isinstance(actor_context, dict) else actor_context.user_id
         response_cache_key = f"node_action:{node_uuid}:{request_id}"
-        res = default_plugin_rpc.invoke(
-            str(node_uuid),
-            plugin_id=self.plugin_id,
-            action=action,
-            request_id=request_id,
-            payload=dict(payload or {}),
-            timeout_seconds=action_info.get('timeout_seconds', 30),
-            actor_user_id=request_user_id,
-        )
+        from src.apps.core.realtime.gateway_client import GatewayRpcError
+
+        def invoke(output_batch_gateway=None):
+            extra = {"output_batch_gateway": output_batch_gateway} if output_batch_gateway else {}
+            return default_plugin_rpc.invoke(
+                str(node_uuid),
+                plugin_id=self.plugin_id,
+                action=action,
+                request_id=request_id,
+                payload=dict(payload or {}),
+                timeout_seconds=action_info.get('timeout_seconds', 30),
+                actor_user_id=request_user_id,
+                **extra,
+            )
+
+        try:
+            res = invoke(batch_gateway)
+        except GatewayRpcError as exc:
+            if not batch_gateway or exc.code != "OUTPUT_BATCH_PROTOCOL_MISMATCH_BEFORE_SEND":
+                raise
+            payload.pop("output_batch_protocol")
+            payload.pop("output_gap_protocol",None)
+            if probe_authorization:
+                payload.pop("output_gap_conn_epoch",None)
+                payload.pop("output_envelope_key",None)
+                probe_authorization = None
+            res = invoke()
+        if (probe_authorization and res.get("ok") is True and
+                isinstance(res.get("result"),dict) and res["result"].get("ok") is True):
+            try:
+                cache.set(probe_authorization[2],"authorized",timeout=300)
+            except Exception:
+                pass
         if suffix == "collect_manifest" and (
                 type(res) is not dict or res.get("ok") is not True
                 or res.get("plugin_id") != self.plugin_id or res.get("action") != action
@@ -3989,6 +4123,15 @@ class _SdkClientFacade:
                 break
         return entries
 
+    def list_s3_objects_page(self, prefix: str, *, start_after: str = "", max_objects: int):
+        """Use the same strict keyset contract for an injected S3 client."""
+        from src.util.s3Utils import strict_remote_objects_page
+
+        return strict_remote_objects_page(
+            self._client, self._bucket_name(), prefix,
+            start_after=start_after, max_objects=max_objects,
+        )
+
     def open_s3_read_stream(self, object_name: str, length: int = 0):
         """打开对象读流并包装为响应守卫。"""
         response = self._client.get_object(self._bucket_name(), object_name)
@@ -4008,7 +4151,7 @@ class _SdkClientFacade:
         self._client.remove_object(self._bucket_name(), object_name)
         return True
 
-    def compose_s3_object(self, object_name: str, source_objects: list[str], *, content_type: str = "application/octet-stream") -> bool:
+    def compose_s3_object(self, object_name: str, source_objects: list[str], *, content_type: str = "application/octet-stream", expected_sources=None) -> bool:
         """把多个源对象合并为单个目标对象。"""
         # SDK compose 接受源对象名序列（minio.commonconfig.ComposeSource 的
         # 兼容形态亦为带 object_name 的命名空间），此处传裸对象名。
@@ -4265,6 +4408,9 @@ class StoragePortAdapter:
             return 0
         if isinstance(value, (int, float)):
             return int(value)
+        if value.tzinfo is None:
+            from datetime import timezone
+            value = value.replace(tzinfo=timezone.utc)
         return int(value.timestamp())
 
     @classmethod
@@ -4340,28 +4486,39 @@ class StoragePortAdapter:
             raise StorageQuotaExceededError("插件存储用量不可用")
         return total
 
-    def remaining_bucket_bytes(self, plugin_id: str) -> int:
+    def remaining_bucket_bytes(self, plugin_id: str) -> int | None:
         """返回插件命名空间当前剩余的桶配额字节数（不小于 0）。
 
         Args:
             plugin_id: 插件 ID。
 
         Returns:
-            剩余字节数；宿主配额已耗尽时为 0。
+            剩余字节数；宿主配额已耗尽时为 0；未设总容量限制时为 None。
         """
         plugin_id = self._assert_plugin_scope(plugin_id)
-        quota = self._quota()
+        limit = self._quota().bucket_quota_bytes
+        if limit is None:
+            return None
         from django.utils import timezone
         from src.apps.s3_storage.reservations import outstanding, scope_id
 
         scope = scope_id(self._bucket_name(), build_plugin_namespace(plugin_id))
         observed_at = timezone.now()
         used = self._namespace_usage_bytes(plugin_id)
-        return max(0, quota.bucket_quota_bytes - used - outstanding(scope, observed_at))
+        return max(0, limit - used - outstanding(scope, observed_at))
 
     @contextmanager
     def _reserve_upload(self, plugin_id: str, entries: tuple[tuple[str, int], ...], lifetime: int):
+        from datetime import timedelta
         from django.utils import timezone
+
+        limit = self._quota().bucket_quota_bytes
+        if limit is None:
+            deadline = timezone.now() + timedelta(seconds=60)
+            yield
+            if timezone.now() > deadline:
+                raise StorageQuotaExceededError("上传凭证签发超时")
+            return
         from src.apps.s3_storage.reservations import AdmissionDenied, measure_once, reserve_uploads, scope_id
 
         scope = scope_id(self._bucket_name(), build_plugin_namespace(plugin_id))
@@ -4377,13 +4534,42 @@ class StoragePortAdapter:
         try:
             deadline = reserve_uploads(
                 scope=scope, entries=entries, observed_at=observed_at, used=used,
-                limit=self._quota().bucket_quota_bytes, lifetime=lifetime,
+                limit=limit, lifetime=lifetime,
             )
         except AdmissionDenied as exc:
             raise StorageQuotaExceededError(str(exc)) from exc
         yield
         if timezone.now() > deadline:
             raise StorageQuotaExceededError("上传凭证签发超时")
+
+    @contextmanager
+    def _admit_synchronous_write(self, plugin_id: str, key: str, size: int):
+        limit = self._quota().bucket_quota_bytes
+        if limit is None:
+            yield
+            return
+        from django.utils import timezone
+        from src.apps.s3_storage.reservations import AdmissionDenied, admit_synchronous_write, scope_id
+
+        identity = None
+        if self._s3_facade is None and self._s3_client_factory is None:
+            from src.util.s3Utils import _batch_presign_config_identity
+            identity = _batch_presign_config_identity()
+        observed_at = timezone.now()
+        previous = self.head_object(plugin_id, key)
+        previous_size = previous.size_bytes if previous is not None else 0
+        used = self._namespace_usage_bytes(plugin_id)
+        scope = scope_id(self._bucket_name(), build_plugin_namespace(plugin_id))
+        if identity is not None and identity != _batch_presign_config_identity():
+            raise StorageQuotaExceededError("存储配置已变化")
+        try:
+            with admit_synchronous_write(scope=scope, binding=key, observed_at=observed_at,
+                                         used=used, previous_size=previous_size, size=size, limit=limit):
+                if identity is not None and identity != _batch_presign_config_identity():
+                    raise StorageQuotaExceededError("存储配置已变化")
+                yield
+        except AdmissionDenied as exc:
+            raise StorageQuotaExceededError(str(exc)) from exc
 
     def presigned_put_url(
         self,
@@ -4573,30 +4759,59 @@ class StoragePortAdapter:
         return self._metadata_from_info(object_key, info)
 
     def list_objects(self, plugin_id: str, prefix: str = "") -> tuple[ObjectMetadata, ...]:
-        """列举插件命名空间（可加前缀）下的对象元数据。"""
+        """Legacy complete-list contract, explicitly failing above 1000 objects."""
+        page = self.list_objects_page(plugin_id, prefix, limit=1000)
+        if page.next_cursor is not None:
+            raise RuntimeError("对象数量超过完整列表上限，请使用 list_page 分页")
+        return page.items
+
+    def list_objects_page(
+        self, plugin_id: str, prefix: str = "", *, cursor: str | None = None, limit: int = 1000,
+    ) -> ObjectListPage:
+        """List scoped objects with an exclusive key cursor and bounded response."""
         plugin_id = self._assert_plugin_scope(plugin_id)
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("对象分页大小必须在 1 到 1000 之间")
+        namespace = build_plugin_namespace(plugin_id)
         prefix = str(prefix or "").strip()
-        object_prefix = build_plugin_namespace(self._clean_plugin_id(plugin_id))
+        object_prefix = namespace
         if prefix:
             if prefix.endswith("/"):
                 object_prefix = f"{self._normalize_object_key(plugin_id, prefix[:-1])}/"
             else:
                 object_prefix = self._normalize_object_key(plugin_id, prefix)
+        start_after = ""
+        if cursor is not None:
+            if type(cursor) is not str or not cursor.startswith(object_prefix):
+                raise PermissionError("对象分页游标越界或无效")
+            start_after = self._normalize_object_key(plugin_id, cursor)
+            if start_after != cursor:
+                raise ValueError("对象分页游标无效")
+        entries = self._s3().list_s3_objects_page(
+            object_prefix, start_after=start_after, max_objects=limit + 1,
+        )
+        if not isinstance(entries, list) or len(entries) > limit + 1:
+            raise RuntimeError("对象分页返回无效或不完整")
         rows = []
-        s3Utils = self._s3()
-
-        for item in s3Utils.list_s3_objects(object_prefix, recursive=True) or ():
-            key = str(item.get("name") or "")
-            if not key.startswith(build_plugin_namespace(self._clean_plugin_id(plugin_id))):
-                continue
+        previous = start_after
+        for item in entries:
+            key = item.get("name")
+            if type(key) is not str or not key.startswith(object_prefix) or key <= previous:
+                raise RuntimeError("对象分页顺序或前缀无效")
+            # Names which cannot be used by this capability must not produce a
+            # successful listing/cleanup that silently omits them.
+            if self._normalize_object_key(plugin_id, key) != key:
+                raise RuntimeError("对象列表含非法对象键")
+            size = item.get("size")
+            if type(size) is not int or size < 0:
+                raise RuntimeError("对象列表大小无效")
             rows.append(ObjectMetadata(
-                key=key,
-                size_bytes=int(item.get("size") or 0),
-                content_type="",
-                etag="",
-                last_modified=0,
+                key=key, size_bytes=size, content_type="", etag="",
+                last_modified=self._last_modified_epoch(item.get("last_modified")),
             ))
-        return tuple(rows)
+            previous = key
+        next_cursor = rows[limit - 1].key if len(rows) > limit else None
+        return ObjectListPage(tuple(rows[:limit]), next_cursor)
 
     def read_object(
         self,
@@ -4770,13 +4985,13 @@ class StoragePortAdapter:
         object_key = self._normalize_object_key(plugin_id, key)
         s3Utils = self._s3()
 
-        uploaded = s3Utils.upload_bytes_to_s3(payload, object_key, content_type=content_type)
-        if not uploaded:
-            raise RuntimeError(f'S3 对象写入失败: {object_key}')
-        meta = self.head_object(plugin_id, object_key)
-        if meta is None:
-            # 上传报告成功但读不到：不允许伪造元数据，按失败处理。
-            raise RuntimeError(f'S3 对象写入后不可读: {object_key}')
+        with self._admit_synchronous_write(plugin_id, object_key, len(payload)):
+            uploaded = s3Utils.upload_bytes_to_s3(payload, object_key, content_type=content_type)
+            if not uploaded:
+                raise RuntimeError(f'S3 对象写入失败: {object_key}')
+            meta = self.head_object(plugin_id, object_key)
+            if meta is None or meta.size_bytes != len(payload):
+                raise RuntimeError(f'S3 对象写入后不可确认: {object_key}')
         return meta
 
     def sha256_object(self, plugin_id: str, key: str) -> str:
@@ -4854,6 +5069,7 @@ class StoragePortAdapter:
         content_type = self._validate_write_constraints(content_type=content_type, max_size_bytes=1)[0]
         object_key = self._normalize_object_key(plugin_id, target_key)
         source_keys = []
+        source_metadata = []
         for source in sources or ():
             source_key = self._normalize_object_key(plugin_id, source.key)
             meta = self.head_object(plugin_id, source_key)
@@ -4862,17 +5078,25 @@ class StoragePortAdapter:
             if meta.size_bytes != int(source.size_bytes):
                 raise ValueError("源对象大小不匹配")
             source_keys.append(source_key)
+            source_metadata.append((meta.size_bytes, meta.etag))
         if not source_keys:
             raise ValueError("compose sources 不能为空")
+        total_size = sum(size for size, _ in source_metadata)
+        self._validate_write_constraints(content_type=content_type, max_size_bytes=total_size or 1)
 
-        # 经门面合成：S3 模式走服务端 compose，本地模式由门面 copy 链式实现。
         s3Utils = self._s3()
-
-        if not s3Utils.compose_s3_object(object_key, source_keys, content_type=content_type):
-            raise ValueError("compose 失败")
-        meta = self.head_object(plugin_id, object_key)
-        if meta is None:
-            raise ValueError("compose 完成后无法读取目标对象元数据")
+        with self._admit_synchronous_write(plugin_id, object_key, total_size):
+            # Only the production facade and SDK compatibility facade accept
+            # checked source metadata; older explicitly injected test facades
+            # retain their original call shape.
+            kwargs = {"content_type": content_type}
+            if self._s3_facade is None or isinstance(s3Utils, _SdkClientFacade):
+                kwargs["expected_sources"] = tuple(source_metadata)
+            if not s3Utils.compose_s3_object(object_key, source_keys, **kwargs):
+                raise ValueError("compose 失败")
+            meta = self.head_object(plugin_id, object_key)
+            if meta is None or meta.size_bytes != total_size:
+                raise ValueError("compose 完成后无法确认目标对象大小")
         return meta
 
 

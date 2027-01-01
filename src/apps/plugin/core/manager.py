@@ -1027,7 +1027,6 @@ class PluginManager:
             'running',
             metadata={'operation': operation, 'was_enabled': bool(was_enabled)},
         )
-        self._create_install_snapshot(plugin_id, rollback_path=f'runtime-snapshot:{plugin_id}')
 
         try:
             manifest_info = self._get_manifest_for_plugin(plugin_id)
@@ -1205,6 +1204,12 @@ class PluginManager:
                     confirm_sandbox_disable=confirm_sandbox_disable,
                 )
             self._notify_nodes_plugin_sync(plugin_id)
+            try:
+                from src.apps.plugin.services.runtime_events import publish_plugin_updated
+
+                publish_plugin_updated(plugin_id, reason="enabled")
+            except Exception as exc:
+                Log.debug(f"[PluginManager] 发布插件启用事件失败: {exc}")
         except (
             SandboxNotConfirmedError,
             PermissionNotApprovedError,
@@ -1239,6 +1244,12 @@ class PluginManager:
             except Exception as exc:
                 Log.warning(f"[PluginManager] 插件 {plugin_id} 停止托管子进程失败: {exc}")
             self._notify_nodes_plugin_uninstall(plugin_id)
+            try:
+                from src.apps.plugin.services.runtime_events import publish_plugin_revoked
+
+                publish_plugin_revoked(reason="plugin_disabled", plugin_id=plugin_id)
+            except Exception as exc:
+                Log.debug(f"[PluginManager] 发布插件禁用事件失败: {exc}")
             self._finish_lifecycle_run(lifecycle_run, 'succeeded')
             self._record_lifecycle_run(plugin_id, 'post_disable', 'succeeded')
         except Exception as exc:
@@ -2246,6 +2257,12 @@ class PluginManager:
             Log.error(f"[PluginManager] 插件 {plugin_id} 因缺少必要权限自动禁用失败: {e}")
         try:
             self._notify_nodes_plugin_uninstall(plugin_id)
+            try:
+                from src.apps.plugin.services.runtime_events import publish_plugin_revoked
+
+                publish_plugin_revoked(reason="plugin_disabled", plugin_id=plugin_id)
+            except Exception as exc:
+                Log.debug(f"[PluginManager] 发布插件禁用事件失败: {exc}")
         except Exception as e:
             Log.warning(f"[PluginManager] 通知节点卸载缺权限插件 {plugin_id} 失败: {e}")
 
@@ -2857,8 +2874,11 @@ class PluginManager:
     ):
         """创建插件安装快照，作为回滚证据。"""
         try:
-            from src.apps.plugin.models import Plugin as PluginModel, PluginInstallSnapshot
+            from src.apps.plugin.models import Plugin as PluginModel
+            from src.apps.plugin.services.install_snapshots import create_install_snapshot
 
+            if str(rollback_path or '').startswith("runtime-snapshot:"):
+                return None
             db_plugin = PluginModel.objects.filter(name=plugin_id).first()
             if not db_plugin:
                 return None
@@ -2866,8 +2886,8 @@ class PluginManager:
             plugin_dir, _is_builtin = self.resolve_plugin_dir(db_plugin.directory_name or plugin_id)
             if not package_hash:
                 package_hash = self._plugin_dir_digest(plugin_dir)
-            return PluginInstallSnapshot.objects.create(
-                plugin=db_plugin,
+            return create_install_snapshot(
+                plugin_id=db_plugin.pk,
                 version=db_plugin.version or snapshot_manifest.get('version', ''),
                 manifest=_json_safe_manifest(snapshot_manifest),
                 permissions=list(db_plugin.permissions or get_manifest_permission_names(snapshot_manifest)),
@@ -3297,17 +3317,34 @@ class PluginManager:
                 Log.error(f"[PluginManager] 记录插件 {plugin_id} 压缩包安装用户失败（安装审计记录丢失）: {exc}")
 
             self._create_install_snapshot(plugin_id, manifest=manifest, package_hash=archive_hash)
+            from src.apps.plugin.core.frontend_builder import build_plugin_frontend
+            from src.apps.plugin.services.frontend_build_tasks import persist_frontend_build_status
+
+            packaged_dist = os.path.join(dest_dir, "frontend", "dist")
+            if os.path.isdir(packaged_dist):
+                shutil.rmtree(packaged_dist)
+            frontend_build_result = build_plugin_frontend(dest_dir, plugin_id=plugin_id)
+            frontend_build_record = persist_frontend_build_status(plugin_id, frontend_build_result)
             self._record_build_artifact(
                 plugin_id,
                 package_hash=archive_hash,
                 signature_verified=False,
                 sbom={'source': 'upload', 'filename': filename},
-                build_metadata={'package_format': manifest.get('package_format', 1), 'sdk_version': manifest.get('sdk_version', '')},
+                build_metadata={
+                    'package_format': manifest.get('package_format', 1),
+                    'sdk_version': manifest.get('sdk_version', ''),
+                    'frontend_build': frontend_build_record,
+                },
             )
             self._finish_lifecycle_run(lifecycle_run, 'succeeded')
-            self._record_lifecycle_run(plugin_id, 'post_install', 'succeeded', metadata={'source': 'upload'})
+            self._record_lifecycle_run(plugin_id, 'post_install', 'succeeded', metadata={'source': 'upload', 'frontend_build': frontend_build_record})
             Log.success(f"[PluginManager] 插件 {plugin_id} 从压缩包安装成功")
-            return {'status': 'success', 'plugin_id': plugin_id, 'manifest': manifest}
+            return {
+                'status': 'success',
+                'plugin_id': plugin_id,
+                'manifest': manifest,
+                'frontend_build': frontend_build_record,
+            }
         except Exception as exc:
             if lifecycle_run is not None and lifecycle_run.status == 'running':
                 self._finish_lifecycle_run(lifecycle_run, 'failed', error_message=str(exc))
@@ -3379,7 +3416,7 @@ class PluginManager:
         if repo_name.endswith('.git'):
             repo_name = repo_name[:-4]
 
-        tmpdir = tempfile.mkdtemp(prefix='plugin_git_')
+        tmpdir = tempfile.mkdtemp(prefix='.plugin_git_', dir=plugins_dir)
         lifecycle_run = None
         try:
             clone_cmd = ['git', 'clone', '--depth', '1']
@@ -3427,6 +3464,25 @@ class PluginManager:
                 migrate_plugin_data(dest_dir, plugin_id)
                 self._create_install_snapshot(plugin_id, rollback_path=dest_dir)
 
+            os.makedirs(os.path.dirname(staging_dir), exist_ok=True)
+            self._assert_no_symlinks_or_special_files(plugin_subdir)
+            self._assert_no_hidden_runtime_downloads(plugin_subdir)
+            shutil.copytree(plugin_subdir, staging_dir, symlinks=False)
+
+            # 在独立 staging 目录预编译前端并校验完整性：
+            # - 升级场景若编译失败，直接拒绝发布新版本，原前后端完整保留、绝不混用新旧资源；
+            # - 首次安装场景若编译失败，允许记录插件但标记前端不可用并保存失败原因。
+            from src.apps.plugin.core.frontend_builder import build_plugin_frontend
+            from src.apps.plugin.services.frontend_build_tasks import persist_frontend_build_status
+            from src.apps.plugin.services.runtime_events import publish_plugin_updated
+
+            packaged_dist = os.path.join(staging_dir, "frontend", "dist")
+            if os.path.isdir(packaged_dist):
+                shutil.rmtree(packaged_dist)
+            staging_build_result = build_plugin_frontend(staging_dir, plugin_id=plugin_id)
+            if existing_plugin and staging_build_result.has_frontend and not staging_build_result.ok:
+                raise ValueError(f"插件 {plugin_id} 前端预编译失败，已拒绝升级并保留原版本: {staging_build_result.error}")
+
             self._sync_manifest_to_db(
                 manifest,
                 plugin_id,
@@ -3441,11 +3497,6 @@ class PluginManager:
                 'running',
                 metadata={'source': 'git', 'commit': commit, 'branch': branch or '', 'url': git_url},
             )
-
-            os.makedirs(os.path.dirname(staging_dir), exist_ok=True)
-            self._assert_no_symlinks_or_special_files(plugin_subdir)
-            self._assert_no_hidden_runtime_downloads(plugin_subdir)
-            shutil.copytree(plugin_subdir, staging_dir, symlinks=False)
 
             backup_dir = None
             try:
@@ -3465,8 +3516,17 @@ class PluginManager:
                         confirm_sandbox_disable=confirm_sandbox_disable or bool(existing_plugin.sandbox_confirmed),
                     )
             except Exception:
-                if backup_dir and os.path.exists(backup_dir) and not os.path.exists(dest_dir):
+                if backup_dir and os.path.exists(backup_dir):
+                    if os.path.exists(dest_dir):
+                        os.replace(dest_dir, staging_dir)
                     os.replace(backup_dir, dest_dir)
+                if existing_plugin:
+                    self._sync_manifest_to_db(
+                        existing_plugin.manifest, plugin_id,
+                        sandbox_disabled=existing_plugin.sandbox_disabled,
+                        approved_permissions_override=existing_plugin.approved_permissions,
+                        is_builtin=False,
+                    )
                 self._finish_lifecycle_run(
                     lifecycle_run,
                     'rolled_back',
@@ -3490,6 +3550,7 @@ class PluginManager:
                 Log.error(f"[PluginManager] 记录插件 {plugin_id} Git 安装用户失败（安装审计记录丢失）: {exc}")
 
             self._create_install_snapshot(plugin_id, manifest=manifest, package_hash=source_hash)
+            frontend_build_record = persist_frontend_build_status(plugin_id, staging_build_result)
             self._record_build_artifact(
                 plugin_id,
                 package_hash=source_hash,
@@ -3500,14 +3561,25 @@ class PluginManager:
                     'sdk_version': manifest.get('sdk_version', ''),
                     'host_source': 'git',
                     'branch': branch or '',
+                    'frontend_build': frontend_build_record,
                 },
             )
+            if staging_build_result.ok:
+                try:
+                    publish_plugin_updated(
+                        plugin_id,
+                        version=str(manifest.get('version') or ''),
+                        build_hash=staging_build_result.build_hash,
+                        reason='upgraded' if existing_plugin else 'installed',
+                    )
+                except Exception as exc:
+                    Log.debug(f"[PluginManager] 发布插件更新事件失败: {exc}")
             self._finish_lifecycle_run(lifecycle_run, 'succeeded')
             self._record_lifecycle_run(
                 plugin_id,
                 'post_upgrade' if existing_plugin else 'post_install',
                 'succeeded',
-                metadata={'source': 'git', 'commit': commit},
+                metadata={'source': 'git', 'commit': commit, 'frontend_build': frontend_build_record},
             )
             Log.success(f"[PluginManager] 插件 {plugin_id} 从 Git 仓库安装成功")
             return {
@@ -3515,6 +3587,7 @@ class PluginManager:
                 'plugin_id': plugin_id,
                 'manifest': manifest,
                 'source': self._build_git_install_source(git_url, branch, commit),
+                'frontend_build': frontend_build_record,
             }
         except Exception as exc:
             if lifecycle_run is not None and lifecycle_run.status == 'running':
@@ -4258,17 +4331,38 @@ class PluginManager:
     def _delete_plugin_object_storage(self, plugin_id: str, plugin_dir: str) -> dict[str, object]:
         """删除用户确认清理的插件对象存储命名空间。"""
         adapter = StoragePortAdapter(plugin_id, plugin_dir)
-        objects = adapter.list_objects(plugin_id)
+        from src.apps.plugin.ports.storage import build_plugin_namespace
+
+        namespace = build_plugin_namespace(plugin_id)
         deleted_keys: list[str] = []
-        for item in objects:
-            adapter.delete_object(plugin_id, item.key)
-            deleted_keys.append(item.key)
-        return {
-            'requested': True,
-            'deleted_count': len(deleted_keys),
-            'deleted_keys': deleted_keys[:50],
-            'truncated': len(deleted_keys) > 50,
-        }
+        deleted_count = 0
+        cursor = None
+        for _ in range(2000):
+            page = adapter.list_objects_page(plugin_id, cursor=cursor, limit=500)
+            keys = tuple(item.key for item in page.items)
+            previous = cursor or ""
+            for key in keys:
+                if not key.startswith(namespace) or key <= previous:
+                    raise RuntimeError("插件对象清理列表越界或未按顺序推进")
+                previous = key
+            if page.next_cursor is not None and (not keys or page.next_cursor != keys[-1]):
+                raise RuntimeError("插件对象清理游标无效")
+            for key in keys:
+                adapter.delete_object(plugin_id, key)
+                deleted_count += 1
+                if len(deleted_keys) < 50:
+                    deleted_keys.append(key)
+            cursor = page.next_cursor
+            if cursor is None:
+                if adapter.list_objects_page(plugin_id, limit=1).items:
+                    raise RuntimeError("插件对象清理后仍有未删除对象")
+                return {
+                    'requested': True,
+                    'deleted_count': deleted_count,
+                    'deleted_keys': deleted_keys,
+                    'truncated': deleted_count > 50,
+                }
+        raise RuntimeError("插件对象清理超过单次扫描上限，请重试")
 
     def _preserve_plugin_data_dir(self, plugin_id: str) -> dict[str, object]:
         """在未选择清理本地工作数据时迁移保留插件 data 目录。"""

@@ -30,6 +30,8 @@ class AuditRepository:
         extension = AuditRepository.extension_fields(record)
         if extension is not None:
             AuditExtension.objects.create(audit=audit, **extension)
+        from src.apps.audit.services.events import stage_audits
+        stage_audits("operation", [audit])
         return audit
 
     @staticmethod

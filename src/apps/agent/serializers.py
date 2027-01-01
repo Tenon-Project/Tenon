@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
+from src.apps.agent.contracts import MAX_CONTENT_LENGTH
+
 from src.util.drf_serializers import RejectUnknownFieldsMixin
 from src.util.drf_serializers import PaginationQuerySerializer
 from src.util.pageUtils import DEFAULT_MAX_PAGE_SIZE
@@ -67,6 +69,29 @@ class AgentSessionDeleteSerializer(RejectUnknownFieldsMixin, serializers.Seriali
     idempotency_key = serializers.CharField(
         required=False, allow_blank=True, max_length=128, default="", help_text="幂等键",
     )
+
+
+class AgentResumeSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    type = serializers.ChoiceField(choices=["chat.resume"])
+    run_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+
+
+class AgentSteerSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    run_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+    subagent_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+    request_id = serializers.RegexField(r"^[A-Za-z0-9_:.\-]+$", max_length=128)
+    content = serializers.CharField(max_length=MAX_CONTENT_LENGTH)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and not all(isinstance(data.get(key), str) for key in ("content", "request_id")):
+            raise serializers.ValidationError({"non_field_errors": ["指令和请求编号必须为字符串"]})
+        return super().to_internal_value(data)
+
+
+    def validate(self, attrs):
+        if ("run_id" in attrs) == ("subagent_id" in attrs):
+            raise serializers.ValidationError("请选择一个运行任务或子代理")
+        return attrs
 
 
 class AgentWorkflowQuerySerializer(RejectUnknownFieldsMixin, serializers.Serializer):
@@ -251,15 +276,17 @@ class ModelGrantCreateSerializer(RejectUnknownFieldsMixin, serializers.Serialize
 class AgentMcpMetadataSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     """MCP 连接的元数据。
 
-    允许 `tools`（工具清单由管理员显式录入，不从远端动态抓取——抓取会在
-    保存请求里发起外部 HTTP，违反「请求路径不做长耗时外部 IO」）与
-    `command`（stdio 连接在沙箱容器内的启动 argv；形状约束在这里做，
-    隔离参数由服务层统一追加，用户无法传 Docker 参数）。
+    工具清单可手动录入或从发现结果导入。stdio 命令按参数数组保存。
     """
 
-    tools = AgentMcpToolSerializer(many=True, max_length=128, required=False, default=list, help_text="工具清单")
+    tools = AgentMcpToolSerializer(many=True, required=False, default=list, help_text="工具清单")
+    node_uuid = serializers.UUIDField(required=False)
+
+    def validate_node_uuid(self, value):
+        return str(value)
+
     command = serializers.ListField(
-        child=serializers.CharField(max_length=4096, allow_blank=False),
+        child=serializers.CharField(max_length=4096, allow_blank=False, trim_whitespace=False),
         required=False,
         max_length=32,
         help_text="stdio 连接在沙箱内的启动命令",
@@ -290,6 +317,25 @@ class AgentMcpCredentialSerializer(RejectUnknownFieldsMixin, serializers.Seriali
     header_prefix = serializers.CharField(required=False, allow_blank=True, max_length=32, default="Bearer", help_text="请求头值前缀")
 
 
+class McpEndpointField(serializers.CharField):
+    def to_internal_value(self, data):
+        from src.apps.agent.services.mcp_endpoint import validate_endpoint
+
+        try:
+            return validate_endpoint(super().to_internal_value(data))
+        except ValueError as error:
+            raise serializers.ValidationError(str(error)) from error
+
+
+class McpDiscoveryRequest(RejectUnknownFieldsMixin, serializers.Serializer):
+    expected_version = serializers.IntegerField(min_value=1)
+    request_id = serializers.UUIDField()
+
+
+class McpDiscoveryQuery(RejectUnknownFieldsMixin, serializers.Serializer):
+    job_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+
+
 class AgentMcpCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     """创建 MCP 连接。"""
 
@@ -300,19 +346,13 @@ class AgentMcpCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer)
     )
     display_name = serializers.CharField(required=True, allow_blank=False, max_length=200, help_text="显示名称")
     transport_type = serializers.ChoiceField(choices=("http", "stdio"), required=True, help_text="传输方式")
-    endpoint_url = serializers.URLField(required=False, max_length=500, help_text="服务地址（https；stdio 连接不需要）")
+    endpoint_url = McpEndpointField(required=False, max_length=500, help_text="HTTP(S) 服务地址")
     enabled = serializers.BooleanField(required=False, default=True, help_text="是否启用")
     metadata = AgentMcpMetadataSerializer(required=False, help_text="附加信息")
     credential = AgentMcpCredentialSerializer(required=False, help_text="访问凭据（可留空）")
     idempotency_key = serializers.CharField(
         required=False, allow_blank=True, max_length=128, default="", help_text="幂等键",
     )
-
-    def validate_endpoint_url(self, value: str) -> str:
-        """只接受 https：明文传输工具参数与凭据等于把凭据交给链路中间人。"""
-        if not str(value).startswith("https://"):
-            raise serializers.ValidationError("MCP 服务地址必须使用 https")
-        return value
 
     def validate(self, attrs: dict[str, object]) -> dict[str, object]:
         """http 必须有端点；stdio 必须有启动命令且不接受凭据。
@@ -322,8 +362,12 @@ class AgentMcpCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer)
         """
         transport = attrs.get("transport_type")
         metadata = attrs.get("metadata") if isinstance(attrs.get("metadata"), dict) else {}
+        if transport == "http" and "node_uuid" in metadata:
+            raise serializers.ValidationError({"metadata": "仅 stdio 连接可选择执行节点"})
         if transport == "http" and not attrs.get("endpoint_url"):
             raise serializers.ValidationError({"endpoint_url": "HTTP 连接必须提供服务地址"})
+        if transport == "http" and attrs.get("credential") and not attrs["endpoint_url"].lower().startswith("https://"):
+            raise serializers.ValidationError({"credential": "访问凭据需要 HTTPS 连接"})
         if transport == "stdio":
             if not metadata.get("command"):
                 raise serializers.ValidationError({"metadata": "stdio 连接必须提供沙箱启动命令"})
@@ -339,18 +383,12 @@ class AgentMcpUpdateSerializer(RejectUnknownFieldsMixin, serializers.Serializer)
 
     display_name = serializers.CharField(required=False, allow_blank=False, max_length=200, help_text="显示名称")
     transport_type = serializers.ChoiceField(choices=("http", "stdio"), required=False, help_text="传输方式")
-    endpoint_url = serializers.URLField(required=False, max_length=500, help_text="服务地址（https）")
+    endpoint_url = McpEndpointField(required=False, max_length=500, help_text="HTTP(S) 服务地址")
     enabled = serializers.BooleanField(required=False, help_text="是否启用")
     metadata = AgentMcpMetadataSerializer(required=False, help_text="附加信息")
     credential = AgentMcpCredentialSerializer(required=False, help_text="新凭据（不传表示保留原凭据）")
     clear_credential = serializers.BooleanField(required=False, default=False, help_text="清除已有凭据")
     expected_version = serializers.IntegerField(required=True, min_value=1, help_text="客户端持有的版本号")
-
-    def validate_endpoint_url(self, value: str) -> str:
-        """与创建保持一致：只接受 https。"""
-        if value and not str(value).startswith("https://"):
-            raise serializers.ValidationError("MCP 服务地址必须使用 https")
-        return value
 
 
 class AgentProviderModelSerializer(RejectUnknownFieldsMixin, serializers.Serializer):

@@ -15,6 +15,7 @@ from src.apps.node_manager.services.node_installer.artifacts import (
     list_available_agent_releases,
     normalize_arch,
     normalize_os,
+    require_ordinary_agent_release,
     resolve_artifacts,
     resolve_install_artifact_version,
 )
@@ -383,6 +384,7 @@ def build_manual_deploy_guide(
 
     try:
         resolved_version = resolve_install_artifact_version(target_version or None)
+        require_ordinary_agent_release(resolved_version)
         bundle = resolve_artifacts(normalized_os, normalized_arch, version=resolved_version)
         artifacts_available = True
         if is_windows:

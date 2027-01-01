@@ -9,7 +9,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 
 // StorageService 承载节点存储清单、受控磁盘操作、数据根目录切换、对账回执与加密凭据写入。
 service StorageService {
-  // node:storage_inventory_collect
+  // node:storage_inventory_collect 存储清单采集。
   rpc CollectStorageInventory(CollectStorageInventoryRequest) returns (StorageOperationResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -20,7 +20,7 @@ service StorageService {
     };
   }
 
-  // node:storage_operation
+  // node:storage_operation 执行受控存储操作。
   rpc ExecuteStorageOperation(ExecuteStorageOperationRequest) returns (StorageOperationResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -31,7 +31,7 @@ service StorageService {
     };
   }
 
-  // node:storage_config_set
+  // node:storage_config_set 设置数据根目录。
   rpc SetStorageConfig(SetStorageConfigRequest) returns (SetStorageConfigResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -42,7 +42,7 @@ service StorageService {
     };
   }
 
-  // node:storage_config_receipt_query
+  // node:storage_config_receipt_query 查询数据根切换回执。
   rpc QueryStorageConfigReceipt(QueryStorageConfigReceiptRequest) returns (QueryStorageConfigReceiptResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -53,7 +53,7 @@ service StorageService {
     };
   }
 
-  // node:storage_credential_put
+  // node:storage_credential_put 写入存储凭据。
   rpc PutStorageCredential(PutStorageCredentialRequest) returns (PutStorageCredentialResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -65,33 +65,40 @@ service StorageService {
   }
 }
 
+// 存储清单采集请求。
 message CollectStorageInventoryRequest {
   string request_id = 1;
 }
 
+// 存储健康检测载荷（按设备指纹批量）。
 message StorageHealthOperationPayload {
   repeated string device_fingerprints = 1;
 }
 
+// 挂载设备载荷。
 message MountDevicePayload {
   string device_fingerprint = 1;
   string mount_point = 2;
   bool read_only = 3;
 }
 
+// 卸载载荷。
 message UnmountDevicePayload {
   string mount_point = 1;
 }
 
+// SMB 挂载载荷。
 message ConnectSmbPayload {
   string share = 1;
   string mount_point = 2;
+  // 凭据引用（PutStorageCredential 写入后返回）。
   string credential_ref = 3;
   bool read_only = 4;
   string domain = 5;
   string username = 6;
 }
 
+// NFS 挂载载荷。
 message ConnectNfsPayload {
   string server = 1;
   string export_path = 2;
@@ -100,6 +107,7 @@ message ConnectNfsPayload {
   bool read_only = 5;
 }
 
+// iSCSI 连接载荷。
 message ConnectIscsiPayload {
   string portal = 1;
   string target_iqn = 2;
@@ -108,24 +116,30 @@ message ConnectIscsiPayload {
   bool read_only = 5;
 }
 
+// 断开网络挂载载荷。
 message DisconnectNetworkMountPayload {
   string mount_point = 1;
 }
 
+// 创建分区载荷。
 message CreatePartitionPayload {
   string device_fingerprint = 1;
   uint64 size_bytes = 2;
   string label = 3;
+  // 分区表类型（gpt / msdos）。
   string partition_table = 4;
+  // 二次确认串（需与面板要求一致才会执行）。
   string confirmation = 5;
 }
 
+// 删除分区载荷。
 message DeletePartitionPayload {
   string device_fingerprint = 1;
   uint32 partition_number = 2;
   string confirmation = 3;
 }
 
+// 格式化设备载荷。
 message FormatDevicePayload {
   string device_fingerprint = 1;
   string filesystem = 2;
@@ -133,36 +147,45 @@ message FormatDevicePayload {
   string confirmation = 4;
 }
 
+// 创建 RAID 载荷。
 message CreateRaidPayload {
   repeated string device_fingerprints = 1;
+  // RAID 级别（如 0 / 1 / 5 / 6 / 10）。
   string level = 2;
   string name = 3;
   string confirmation = 4;
+  // 解析后的阵列唯一标识。
   string resolved_unique_id = 5;
 }
 
+// 销毁 RAID 载荷。
 message DestroyRaidPayload {
   string name = 1;
   string confirmation = 2;
   string resolved_unique_id = 3;
 }
 
+// 创建 ZFS 存储池载荷。
 message CreateZpoolPayload {
   repeated string device_fingerprints = 1;
   string name = 2;
+  // ZFS raidz 级别（如 raidz1）。
   string raid_level = 3;
   string confirmation = 4;
   string resolved_unique_id = 5;
 }
 
+// 销毁 ZFS 存储池载荷。
 message DestroyZpoolPayload {
   string name = 1;
   string confirmation = 2;
   string resolved_unique_id = 3;
 }
 
+// 存储操作执行请求。
 message ExecuteStorageOperationRequest {
   string request_id = 1;
+  // 操作类型（与 payload oneof 分支对应）。
   string operation = 2;
   string tier = 3; // "a_read" | "b_reversible" | "c_destructive"
   oneof payload {
@@ -181,17 +204,22 @@ message ExecuteStorageOperationRequest {
     CreateZpoolPayload create_zpool = 22;
     DestroyZpoolPayload destroy_zpool = 23;
   }
+  // 原始 JSON 载荷（无结构化字段的兼容通道）。
   tenon.common.v1.JsonFallback raw_payload = 30;
 }
 
+// 存储操作响应。
 message StorageOperationResponse {
   string request_id = 1;
   bool ok = 2;
   string operation = 3;
   string platform = 4;
   string tier = 5;
+  // 操作前状态快照（JSON）。
   tenon.common.v1.JsonFallback before = 6;
+  // 操作后状态快照（JSON）。
   tenon.common.v1.JsonFallback after = 7;
+  // 操作结果数据（JSON）。
   tenon.common.v1.JsonFallback data = 8;
   string error_code = 9;
   string message = 10;
@@ -200,6 +228,7 @@ message StorageOperationResponse {
   uint64 duration_ms = 13;
 }
 
+// 数据根目录设置请求。
 message SetStorageConfigRequest {
   string request_id = 1;
   string data_root = 2;
@@ -207,9 +236,11 @@ message SetStorageConfigRequest {
   repeated string expected_scopes = 4; // "workload" | "cache" | "retained"
 }
 
+// 数据根目录设置响应。
 message SetStorageConfigResponse {
   string request_id = 1;
   bool ok = 2;
+  // 配置是否有实际变更。
   bool changed = 3;
   string root = 4;
   bool migrated = 5;
@@ -219,14 +250,17 @@ message SetStorageConfigResponse {
   string error = 9;
 }
 
+// 数据根切换回执查询请求。
 message QueryStorageConfigReceiptRequest {
   string request_id = 1;
 }
 
+// 数据根切换回执。
 message StorageConfigReceipt {
   string request_id = 1;
   bool ok = 2;
   string root = 3;
+  // 迁移已提交但后续步骤被取消。
   bool cancelled_after_commit = 4;
   string error_code = 5;
   string message = 6;
@@ -234,6 +268,7 @@ message StorageConfigReceipt {
   tenon.common.v1.JsonFallback extra = 8;
 }
 
+// 数据根切换回执查询响应。
 message QueryStorageConfigReceiptResponse {
   string request_id = 1;
   bool ok = 2;
@@ -243,6 +278,7 @@ message QueryStorageConfigReceiptResponse {
   string error = 6;
 }
 
+// 存储凭据写入请求。
 message PutStorageCredentialRequest {
   string request_id = 1;
   string kind = 2;
@@ -251,9 +287,11 @@ message PutStorageCredentialRequest {
   string domain = 5;
 }
 
+// 存储凭据写入响应。
 message PutStorageCredentialResponse {
   string request_id = 1;
   bool ok = 2;
+  // 凭据引用（供挂载类操作引用）。
   string credential_ref = 3;
   string error_code = 4;
   string message = 5;

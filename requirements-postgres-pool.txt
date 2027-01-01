@@ -1,0 +1,3 @@
+# Optional ASGI PostgreSQL pool image only. Do not replace the default driver implicitly.
+psycopg[binary,pool]==3.3.11
+psycopg-pool==3.3.4

@@ -19,7 +19,7 @@ from src.apps.user_manager.models import User
 from src.apps.user_manager.plugin_services import USERS_PLUGIN_SERVICE
 from src.plugin_sdk.errors import PluginPermissionError
 from src.plugin_sdk.system.users import (
-    CurrentUserProfileRequest, UserPermissionCheckRequest, UserSummariesRequest, VisibleUsersRequest,
+    CurrentUserProfileRequest, UserDisplayNamesRequest, UserPermissionCheckRequest, UserSummariesRequest, VisibleUsersRequest,
 )
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -281,3 +281,38 @@ def test_cold_permission_compile_error_denies_other_user_data(users):
             assert not call(dispatch, "permissions.check", UserPermissionCheckRequest(actor.id, ("user.manage",))).allowed
         assert len(records) == 3
     cache.clear()
+
+def test_presentation_summaries_skip_audit_without_expanding_visibility(users, settings):
+    """常规身份展示不写审计，完整联系方式和委托访问仍留痕。"""
+    from src.apps.audit.models import Audit
+    from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
+
+    settings.TENON_AUDIT_DURABLE_DELIVERY = False
+    actor, other, membership = users
+    User.objects.filter(pk=actor.pk).update(email="actor-private@example.invalid", realName="Actor")
+    User.objects.filter(pk=other.pk).update(email="other-private@example.invalid", realName="Other")
+    dispatch = SystemServiceDispatcher(SystemServiceRegistry((USERS_PLUGIN_SERVICE,)),
+                                       audit_sink=PluginCapabilityGateway._audit_system_service_call)
+    records = Audit.objects.filter(action_id="plugin.system_service.invoke")
+    baseline = records.count()
+    with InvocationContextManager(invoke(actor)):
+        with CaptureQueriesContext(connection) as queries:
+            projected = call(dispatch, "summaries.read", UserSummariesRequest((actor.id, other.id), presentation_only=True))
+            assert {row.user_id for row in projected.users} == {actor.id, other.id}
+            assert all(row.email == "" and row.real_name for row in projected.users)
+            assert len(call(dispatch, "display_names.read", UserDisplayNamesRequest((actor.id, other.id))).users) == 2
+        assert not [q for q in queries if q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
+        assert not [q for q in queries if q["sql"].startswith("SELECT") and '"users"."email"' in q["sql"]]
+        assert records.count() == baseline
+        full = call(dispatch, "summaries.read", UserSummariesRequest((actor.id, other.id)))
+        assert {row.email for row in full.users} == {"actor-private@example.invalid", "other-private@example.invalid"}
+        assert records.count() == baseline + 1
+        membership.delete()
+        projected = call(dispatch, "summaries.read", UserSummariesRequest((actor.id, other.id), presentation_only=True))
+        assert [row.user_id for row in projected.users] == [actor.id]
+        assert records.count() == baseline + 1
+        assert not call(dispatch, "permissions.check", UserPermissionCheckRequest(actor.id, ("user.manage",))).allowed
+        assert records.count() == baseline + 2
+    with InvocationContextManager(invoke(actor, delegation="approved")):
+        call(dispatch, "summaries.read", UserSummariesRequest((actor.id,), presentation_only=True))
+        assert records.count() == baseline + 3

@@ -719,6 +719,62 @@ def _cleanup_docker_resources(push_reference: str) -> None:
         Log.warning(f"Docker 镜像清理失败: {exc}")
 
 
+def _persist_build_phase_logs(task: ContainerImageBuildTask, phase: str, stdout: str, stderr: str) -> None:
+    """将构建或推送阶段的完整双流输出写入统一业务日志后端（不做 4000/8000 截断）。"""
+    import uuid as _uuid
+    from datetime import datetime, timezone as _tz
+    from src.apps.core.business_logs.contracts import LogEventV1, LogScope
+    from src.apps.core.business_logs.service import BusinessLogService
+
+    try:
+        now = datetime.now(_tz.utc)
+        task_id = str(task.id)
+        attempt = str(getattr(task, "attempt", 1) or 1)
+        exec_id = f"{task_id}:{attempt}:{phase}"
+        events: list[LogEventV1] = []
+        seq = 0
+        for stream, content in (("stdout", stdout or ""), ("stderr", stderr or "")):
+            if not content:
+                continue
+            raw = content.encode("utf-8", errors="replace")
+            chunk_size = 64 * 1024
+            offset = 0
+            for start in range(0, len(raw), chunk_size):
+                chunk = raw[start : start + chunk_size]
+                eid = str(_uuid.uuid5(_uuid.NAMESPACE_URL, f"tenon:build:{exec_id}:{stream}:{seq}"))
+                events.append(
+                    LogEventV1(
+                        event_id=eid,
+                        owner="container_image",
+                        scope_id=task_id,
+                        kind="build_output",
+                        occurred_at=now,
+                        accepted_at=now,
+                        resource_type="build_task",
+                        resource_id=task_id,
+                        execution_id=exec_id,
+                        stream=stream,
+                        seq=seq,
+                        source_offset=offset,
+                        stored_offset=offset,
+                        record_type="fragment",
+                        body=chunk,
+                        attrs={"phase": phase},
+                    )
+                )
+                offset += len(chunk)
+                seq += 1
+        if events:
+            BusinessLogService().append_batch(
+                LogScope(owner="container_image", scope_id=task_id, is_system=True),
+                events,
+                prefer_queue=False,
+                fallback_to_staging=True,
+            )
+    except Exception as exc:
+        Log.warning(f"持久化构建输出日志失败 task={getattr(task, 'id', '')}: {type(exc).__name__}")
+
+
 def _panel_build(task: ContainerImageBuildTask, timeout_seconds: int) -> dict:
     """在面板本机通过 Docker CLI 执行镜像构建与推送。
 
@@ -751,6 +807,7 @@ def _panel_build(task: ContainerImageBuildTask, timeout_seconds: int) -> dict:
             raise ContainerImageBuildError(f"Docker 构建超时（{timeout_seconds}秒），已清理残留资源")
         except (ConnectionRefusedError, OSError) as exc:
             raise DockerDaemonConnectionError(f"Docker daemon 连接失败: {exc}")
+        _persist_build_phase_logs(task, "build", build.stdout, build.stderr)
         if build.returncode != 0:
             raise ContainerImageBuildError((build.stderr or build.stdout or "docker build failed")[-4000:])
 
@@ -766,6 +823,7 @@ def _panel_build(task: ContainerImageBuildTask, timeout_seconds: int) -> dict:
             raise ContainerImageBuildError(f"Docker 推送超时（{timeout_seconds}秒），已清理残留资源")
         except (ConnectionRefusedError, OSError) as exc:
             raise DockerDaemonConnectionError(f"Docker daemon 连接失败: {exc}")
+        _persist_build_phase_logs(task, "push", push.stdout, push.stderr)
         if push.returncode != 0:
             raise ContainerImageBuildError((push.stderr or push.stdout or "docker push failed")[-4000:])
 

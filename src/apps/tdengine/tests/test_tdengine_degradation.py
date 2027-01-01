@@ -300,7 +300,7 @@ class FallbackRoutingTests(TransactionTestCase):
             model.objects.all().delete()
         cache.delete(CACHE_KEY_TDENGINE_DEGRADED)
 
-    def test_tdengine_failure_falls_back_and_marks_degraded(self):
+    def test_tdengine_failure_discards_node_history_and_marks_degraded(self):
         """连接 TDengine 失败时标记降级并补写降级表。"""
         async def _run():
             """模拟 TDengine 连接被拒，验证降级标记与补写。"""
@@ -315,13 +315,12 @@ class FallbackRoutingTests(TransactionTestCase):
             return ok
 
         ok = asyncio.run(_run())
-        self.assertTrue(ok)
-        # 失败已标记降级，且数据补写降级表。
+        self.assertFalse(ok)
         self.assertTrue(cache.get(CACHE_KEY_TDENGINE_DEGRADED))
-        self.assertEqual(TelemetryNodeUsage.objects.count(), 1)
-        self.assertEqual(TelemetryCpuCoreUsage.objects.count(), 2)
-        self.assertEqual(TelemetryNetworkUsage.objects.count(), 1)
-        self.assertEqual(TelemetryAcceleratorUsage.objects.count(), 1)
+        self.assertEqual(TelemetryNodeUsage.objects.count(), 0)
+        self.assertEqual(TelemetryCpuCoreUsage.objects.count(), 0)
+        self.assertEqual(TelemetryNetworkUsage.objects.count(), 0)
+        self.assertEqual(TelemetryAcceleratorUsage.objects.count(), 0)
 
     def test_tdengine_success_stays_ok(self):
         """写入 TDengine 成功时保持正常态且不落降级表。"""

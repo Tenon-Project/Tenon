@@ -56,6 +56,35 @@ def test_local_prefix_and_atomic_compose(isolated_store):
     assert not s3Utils.file_exists_in_s3('group/ab')
 
 
+def test_local_checked_compose_does_not_publish_changed_source(isolated_store):
+    bucket = isolated_store['BUCKET']
+    assert s3Utils.upload_bytes_to_s3(b'new-size', 'source')
+    assert s3Utils.upload_bytes_to_s3(b'old', 'target')
+    assert not s3Utils.compose_s3_object('target', ['source'], expected_sources=((3, 'old-etag'),))
+    assert local_backend.read_bytes(bucket, 'target') == b'old'
+    assert s3Utils.compose_s3_object('target', ['source'], expected_sources=((8, 'etag'),))
+    assert local_backend.read_bytes(bucket, 'target') == b'new-size'
+
+
+def test_checked_single_source_compose_preserves_server_side_copy(settings, isolated_store):
+    settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
+    info = SimpleNamespace(content_type='application/octet-stream', size=3, etag='old')
+    with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'),             patch.object(s3Utils, 'get_s3_object_info', return_value=info):
+        assert s3Utils.compose_s3_object('target', ['one'], expected_sources=((3, 'old'),))
+    source = get_client.return_value.copy_object.call_args.args[2]
+    assert source.match_etag == 'old'
+    get_client.return_value.get_object.assert_not_called()
+
+
+def test_checked_remote_compose_rejects_changed_source_before_copy(settings, isolated_store):
+    settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
+    with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'):
+        get_client.return_value.stat_object.return_value = SimpleNamespace(size=99, etag='changed')
+        assert not s3Utils.compose_s3_object('target', ['a', 'b'], expected_sources=((3, 'old'), (4, 'old')))
+    get_client.return_value.compose_object.assert_not_called()
+    get_client.return_value.copy_object.assert_not_called()
+
+
 def test_remote_compose_uses_minio_compose_sources(settings, isolated_store):
     """验证远端合成会向 MinIO 客户端传入 ``ComposeSource`` 实例。
 

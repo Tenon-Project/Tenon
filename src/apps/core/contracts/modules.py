@@ -20,11 +20,28 @@ if TYPE_CHECKING:
 PermissionRisk = Literal["read", "write", "admin", "danger"]
 PermissionMode = Literal["all", "any", "public", "internal"]
 ResourceScopeType = Literal["global", "node_group", "node"]
+AdmissionClass = Literal["base", "standard", "heavy"]
 
 # 审计注册式 spec 的受控类型
 
 AuditSeverity = Literal["info", "warn", "critical"]
 AuditCategory = Literal["operation", "access", "system", "file", "session"]
+BusinessLogStreamMode = Literal["none", "fixed", "stdout_stderr"]
+
+
+@dataclass(frozen=True)
+class BusinessLogKindSpec:
+    """业务日志类别本地声明规格：由所属模块或插件在 manifest.py 中声明。"""
+
+    owner: str
+    kind: str
+    label_key: str
+    stream_mode: BusinessLogStreamMode = "none"
+    allowed_streams: tuple[str, ...] = ()
+    filterable_attrs: tuple[str, ...] = ()
+    critical_audit: bool = False
+    retention_days: int | None = None
+    permission_codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -102,12 +119,13 @@ class PermissionRequirement:
 
 @dataclass(frozen=True)
 class RouteSpec:
-    """路由规格：模块声明的 URL 前缀、路径、方法与权限要求。"""
+    """路由规格：模块声明的 URL 前缀、路径、方法、权限与并发准入类别。"""
 
     name: str
     path: str
     methods: tuple[str, ...] = ()
     permission: PermissionRequirement = field(default_factory=PermissionRequirement.public)
+    admission_class: AdmissionClass = "standard"
 
 
 @dataclass(frozen=True)
@@ -262,3 +280,4 @@ class ModuleManifest:
     guard_reviewer_sources: tuple["ReviewerSourceSpec", ...] = ()
     guard_risk_assessors: tuple["RiskAssessorSpec", ...] = ()
     guard_backends: tuple["GuardBackendRegistration", ...] = ()
+    business_log_kinds: tuple[BusinessLogKindSpec, ...] = ()

@@ -11,7 +11,7 @@ WORKDIR /
 
 RUN apt update
 
-RUN DEBIAN_FRONTEND=noninteractive apt install -y gcc libpq-dev libffi-dev libmagic1 g++ wget libssl-dev pkg-config tzdata git openssh-client
+RUN DEBIAN_FRONTEND=noninteractive apt install -y gcc libpq-dev libffi-dev libmagic1 g++ wget libssl-dev pkg-config tzdata git openssh-client gpgv
 
 RUN wget https://lib.storage.pigeon-server.cn/$RUST_INSTALL_PACKAGE
 

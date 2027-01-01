@@ -37,6 +37,7 @@ from src.apps.node_manager.install.event_stream import (
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeInstallTask, NodeInstallTaskLog, NodeSshCredential
 from src.apps.node_manager.services.node_installer.artifacts import (
     list_available_agent_releases,
+    require_ordinary_agent_release,
     resolve_artifacts,
     resolve_install_artifact_version,
 )
@@ -736,6 +737,7 @@ def _load_node_token(node: Node) -> str:
 def _load_artifacts(os_name: str, arch: str, version: str | None = None):
     """解析目标系统与版本对应的安装包集合。"""
     resolved_version = resolve_install_artifact_version(version)
+    require_ordinary_agent_release(resolved_version)
     return resolve_artifacts(os_name, arch, version=resolved_version)
 
 
@@ -899,6 +901,10 @@ class NodeInstallerService:
             if node is None:
                 raise ValueError("节点不存在")
             _require_node_access(actor, node)
+            resolved_version = ""
+            if action != NodeInstallTask.Action.UNINSTALL:
+                resolved_version = resolve_install_artifact_version(command.target_version or None)
+                require_ordinary_agent_release(resolved_version)
             if node.delete_state == Node.DeleteState.UNINSTALLING and not command.delete_node_on_success:
                 raise ValueError("该节点正在卸载删除中，无法发起新任务")
             if NodeInstallTask.objects.filter(node=node, status__in=[
@@ -956,7 +962,7 @@ class NodeInstallerService:
                 task_id=task.task_id,
                 node_uuid=str(node.uuid),
                 initiator_id=actor.id if actor else None,
-                target_version=str(command.target_version or "").strip(),
+                target_version=resolved_version,
             )
             ephemeral_ssh = None if command.use_saved_credential else command.ssh
             initial_sudo_password = str(command.sudo_password or "")
@@ -1531,6 +1537,10 @@ class NodeInstallerService:
                 return {"success": False, "skipped": True, "task_id": task.task_id}
             session = None
             try:
+                if task.action != NodeInstallTask.Action.UNINSTALL:
+                    requested_version = str(validated.get("target_version") or "").strip() or None
+                    resolved_version = await _call_db(resolve_install_artifact_version, requested_version)
+                    await _call_db(require_ordinary_agent_release, resolved_version)
                 credential = await _call_db(_load_task_credential, task)
                 node_token = await _call_db(_load_node_token, task.node)
                 async def report(message: str) -> None:
@@ -1647,8 +1657,7 @@ class NodeInstallerService:
                     return {"success": True, "task_id": task.task_id, "uninstalled": True}
 
                 await _call_db(_append_task_log, task, step="prepare", level="info", message="正在准备安装包", progress_current=2, progress_total=6)
-                requested_version = str(validated.get("target_version") or "").strip() or None
-                artifacts = await _call_db(_load_artifacts, platform.os_name, platform.arch, requested_version)
+                artifacts = await _call_db(_load_artifacts, platform.os_name, platform.arch, resolved_version)
                 website_url = await _call_db(_website_url)
                 trust = await _call_db(panel_trust_pem, website_url)
                 effective_enable_docker = bool(task.enable_docker or (task.safe_config or {}).get("docker_manager"))
@@ -1701,8 +1710,10 @@ class NodeInstallerService:
                 session.on_output = _emit_step
                 if platform.is_linux:
                     from .pip_session import node_pip_session
-                    async with node_pip_session(plan, session) as managed_plan:
-                        await install_linux(managed_plan, session, _emit_step)
+                    from .os_repo_session import installer_package_session
+                    async with node_pip_session(plan, session) as pip_plan:
+                        async with installer_package_session(pip_plan, session) as managed_plan:
+                            await install_linux(managed_plan, session, _emit_step)
                 elif platform.is_windows:
                     await install_windows(plan, session, _emit_step)
                 else:

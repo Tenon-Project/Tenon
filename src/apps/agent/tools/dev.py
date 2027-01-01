@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import dev_data
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -27,14 +28,14 @@ CATEGORY = "dev"
 #: 节点 UUID 参数描述。
 _NODE_UUID_PROPERTY = {
     "type": "string",
-    "description": "节点 UUID（来自 node_list 工具）",
+    "description": PARAMETERS["node_uuid"],
     "minLength": 1,
     "maxLength": 64,
 }
 
 _PATH_PROPERTY = {
     "type": "string",
-    "description": "节点上的绝对路径",
+    "description": PARAMETERS["node_path"],
     "minLength": 1,
     "maxLength": 4096,
 }
@@ -135,7 +136,7 @@ DEV_TOOLS: tuple[ToolSpec, ...] = (
                 "node_uuid": _NODE_UUID_PROPERTY,
                 "path": {
                     "type": "string",
-                    "description": "目录路径",
+                    "description": PARAMETERS["directory"],
                     "default": "/",
                     "maxLength": 4096,
                 },
@@ -182,7 +183,7 @@ DEV_TOOLS: tuple[ToolSpec, ...] = (
                 "path": _PATH_PROPERTY,
                 "content": {
                     "type": "string",
-                    "description": "要写入的完整内容",
+                    "description": PARAMETERS["full_content"],
                     "maxLength": 1000000,
                 },
             },
@@ -208,19 +209,19 @@ DEV_TOOLS: tuple[ToolSpec, ...] = (
                 "node_uuid": _NODE_UUID_PROPERTY,
                 "command": {
                     "type": "string",
-                    "description": "要执行的命令",
+                    "description": PARAMETERS["command"],
                     "minLength": 1,
                     "maxLength": 8192,
                 },
                 "base_path": {
                     "type": "string",
-                    "description": "执行目录",
+                    "description": PARAMETERS["cwd"],
                     "default": "",
                     "maxLength": 4096,
                 },
                 "timeout_seconds": {
                     "type": "integer",
-                    "description": "节点侧执行超时（秒）",
+                    "description": PARAMETERS["node_timeout"],
                     "default": 60,
                     "minimum": 1,
                     "maximum": 600,
@@ -246,7 +247,7 @@ DEV_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "request_id": {
                     "type": "string",
-                    "description": "派发时返回的 request_id",
+                    "description": PARAMETERS["request_id"],
                     "minLength": 1,
                     "maxLength": 64,
                 },

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from hashlib import sha256
 from collections.abc import Callable, Mapping
 from urllib.parse import urlsplit
 
@@ -81,6 +82,10 @@ class GiteaClient:
                 raise GiteaApiError("Gitea service token is unavailable")
             self._resolved_token = token
         return self._resolved_token
+
+    def immutable_tree_cache_scope(self) -> tuple[str, str]:
+        """Namespace immutable Git metadata by endpoint and current service identity."""
+        return self._base_url, sha256(self._service_token().encode("utf-8")).hexdigest()
 
     def request(self, method: str, path: str, *, json: object = None, params: Mapping | None = None):
         """发起一次 Gitea API 请求并解析 JSON 响应。

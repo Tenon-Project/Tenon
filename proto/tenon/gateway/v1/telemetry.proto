@@ -11,6 +11,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/gateway/v1;gatewayv1";
 // （st_node_usage, st_node_cpu_core, st_node_network, st_node_accelerator,
 //  st_node_accelerator_process, st_node_disk_health, st_plugin_metric）及 per_proc_gpu_batch。
 service NodeTelemetryService {
+  // 节点流式推送遥测批次；每批携带递增 batch_seq，网关按序确认。
   rpc PushTelemetry(stream TelemetryBatch) returns (TelemetryAck) {
     option (tenon.options.v1.security) = {
       critical: false
@@ -25,11 +26,14 @@ service NodeTelemetryService {
 // st_node_usage + 分区快照（node:upload_running_data）
 message NodeUsageSample {
   int64 ts_ms = 1;
+  // CPU 使用率（百分比）。
   double cpu_usage = 2;
+  // 内存总量 / 已用（字节）。
   uint64 memory_total = 3;
   uint64 memory_used = 4;
   uint64 swap_total = 5;
   uint64 swap_used = 6;
+  // 磁盘累计读 / 写字节数。
   uint64 disk_io_read = 7;
   uint64 disk_io_write = 8;
   double loadavg_1m = 9;
@@ -38,22 +42,26 @@ message NodeUsageSample {
   repeated tenon.common.v1.DiskPartition disk_partitions = 12;
 }
 
-// st_node_cpu_core
+// st_node_cpu_core 每核 CPU 使用率采样。
 message CpuCoreSample {
   int64 ts_ms = 1;
+  // 核心索引（从 0 开始）。
   int32 core_index = 2;
+  // 该核使用率（百分比）。
   double usage = 3;
 }
 
-// st_node_network
+// st_node_network 每网卡网络统计采样。
 message NetworkSample {
   int64 ts_ms = 1;
+  // 网卡名。
   string port_name = 2;
+  // 累计发送 / 接收字节数。
   uint64 bytes_sent = 3;
   uint64 bytes_recv = 4;
 }
 
-// st_node_accelerator
+// st_node_accelerator 加速器（GPU/NPU）使用率采样；has_* 为 false 表示对应数值不可用。
 message AcceleratorSample {
   int64 ts_ms = 1;
   string accelerator_id = 2;
@@ -61,11 +69,16 @@ message AcceleratorSample {
   string vendor = 4;
   string name = 5;
   int32 device_index = 6;
+  // 使用率（百分比）。
   double usage = 7;
+  // 显存总量 / 已用（字节）。
   uint64 memory_total = 8;
   uint64 memory_used = 9;
+  // 显存使用率（百分比）。
   double memory_usage = 10;
+  // 温度（摄氏度）。
   double temperature = 11;
+  // 功耗（瓦）。
   double power = 12;
   string source = 13;
   bool has_usage = 14;
@@ -84,8 +97,11 @@ message AcceleratorProcessSample {
   string container_id = 4;
   int64 process_start_time_ns = 5;
   uint64 gpu_mem_used_bytes = 6;
+  // SM（流式多处理器）计算利用率（百分比）。
   double sm_util_pct = 7;
+  // 编码器利用率（百分比）。
   double enc_util_pct = 8;
+  // 解码器利用率（百分比）。
   double dec_util_pct = 9;
   string job_id_hint = 10;
   bool has_gpu_mem_used_bytes = 11;
@@ -94,14 +110,17 @@ message AcceleratorProcessSample {
   bool has_dec_util_pct = 14;
 }
 
-// st_node_disk_health
+// st_node_disk_health 磁盘 SMART 健康采样；has_* 为 false 表示对应数值不可用。
 message DiskHealthSample {
   int64 ts_ms = 1;
+  // 设备指纹（跨重启稳定标识同一块磁盘）。
   string device_fingerprint = 2;
   int32 temperature_c = 3;
   int32 wear_level_percent = 4;
   int64 power_on_hours = 5;
+  // 重映射扇区数。
   int64 reallocated_sectors = 6;
+  // SMART 健康状态码。
   int32 status_code = 7;
   bool has_temperature_c = 8;
   bool has_wear_level_percent = 9;
@@ -110,7 +129,7 @@ message DiskHealthSample {
   bool has_status_code = 12;
 }
 
-// st_plugin_metric / st_plugin_metric_samples
+// st_plugin_metric / st_plugin_metric_samples 插件自定义指标采样。
 message PluginMetricSample {
   int64 ts_ms = 1;
   string plugin_id = 2;
@@ -125,8 +144,10 @@ message PluginMetricSample {
   string sample_key = 11;
 }
 
+// 遥测批次信封：一次流式推送携带的多族采样集合。
 message TelemetryBatch {
   string node_uuid = 1;
+  // 批次序号（单调递增，网关据此确认与去重）。
   uint64 batch_seq = 2;
   int64 sent_at_ms = 3;
   repeated NodeUsageSample node_usages = 4;
@@ -138,9 +159,12 @@ message TelemetryBatch {
   repeated PluginMetricSample plugin_metrics = 10;
 }
 
+// 遥测批次确认。
 message TelemetryAck {
   bool ok = 1;
+  // 最后接受的批次序号。
   uint64 last_accepted_seq = 2;
+  // 本批实际接受的样本数。
   uint64 accepted_samples = 3;
   string message = 4;
 }

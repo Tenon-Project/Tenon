@@ -385,9 +385,9 @@ class GatewayReplicaWatermark:
 def _raw_redis_client():
     """获取底层 Redis 客户端以读取 Go 网关维护的原生键；非 Redis 缓存后端返回 None。"""
     try:
-        from django_redis import get_redis_connection
+        from src.util.redis_client import get_redis_client
 
-        return get_redis_connection("default")
+        return get_redis_client(write=True)
     except Exception:
         return None
 
@@ -472,27 +472,36 @@ def is_node_connected_in_gateway(node_uuid: str | uuid.UUID | None) -> bool:
         return False
 
 
-def panel_public_scheme_and_host() -> tuple[str, str]:
+def panel_public_address() -> tuple[str, str, int | None]:
     """推导面板对外默认协议与主机名，供同源路径路由构造展示 URL。"""
     import os
     from urllib.parse import urlparse
 
-    public_base = str(os.getenv("S3_PUBLIC_BASE") or os.getenv("PANEL_PUBLIC_URL") or "").strip()
+    public_base = (
+        os.getenv("GATEWAY_PANEL_PUBLIC_URL") or os.getenv("TENON_PANEL_PUBLIC_URL")
+        or os.getenv("PANEL_PUBLIC_URL") or os.getenv("S3_PUBLIC_BASE") or ""
+    ).strip()
     if public_base and "://" in public_base:
         parsed = urlparse(public_base)
         scheme = parsed.scheme.lower() if parsed.scheme.lower() in {"http", "https"} else "https"
         host = (parsed.hostname or "").strip()
         if host:
-            return scheme, normalize_host_ascii(host)
+            return scheme, normalize_host_ascii(host), parsed.port
     allowed_hosts = getattr_safe_settings_allowed_hosts()
     for item in allowed_hosts:
         candidate = item.strip().lstrip(".")
         if candidate and candidate != "*" and ":" not in candidate:
             try:
-                return ("http" if settings.DEBUG else "https"), normalize_host_ascii(candidate)
+                return ("http" if settings.DEBUG else "https"), normalize_host_ascii(candidate), None
             except PluginValidationError:
                 continue
-    return ("http" if settings.DEBUG else "https"), "localhost"
+    return ("http" if settings.DEBUG else "https"), "localhost", None
+
+
+def gateway_public_origin(host_ascii: str) -> str:
+    scheme, _, port = panel_public_address()
+    suffix = f":{port}" if port is not None and port != {"https": 443, "http": 80}[scheme] else ""
+    return f"{scheme}://{host_ascii}{suffix}"
 
 
 def getattr_safe_settings_allowed_hosts() -> tuple[str, ...]:

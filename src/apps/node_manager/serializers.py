@@ -1940,6 +1940,9 @@ class TerminalNodeTreeChildSerializer(PassthroughRepresentationMixin, serializer
     id = TerminalTreeIdField(required=False, help_text="终端树子节点 ID")
     node_type = serializers.CharField(required=False, allow_blank=True, help_text="终端树子节点类型")
     node_uuid = serializers.CharField(required=False, allow_blank=True, help_text="终端树子节点关联节点 UUID")
+    status = serializers.ChoiceField(choices=("active", "closed", "unknown"), required=False)
+    opened_at = serializers.DateTimeField(required=False, allow_null=True)
+    ended_at = serializers.DateTimeField(required=False, allow_null=True)
 
 
 class TerminalNodeTreeItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
@@ -1950,6 +1953,9 @@ class TerminalNodeTreeItemSerializer(PassthroughRepresentationMixin, serializers
     node_type = serializers.CharField(required=False, allow_blank=True, help_text="终端树节点类型")
     children = TerminalNodeTreeChildSerializer(many=True, required=False, help_text="终端树子节点列表")
     node_uuid = serializers.CharField(required=False, allow_blank=True, help_text="终端树节点关联节点 UUID")
+    status = serializers.ChoiceField(choices=("active", "closed", "unknown"), required=False)
+    opened_at = serializers.DateTimeField(required=False, allow_null=True)
+    ended_at = serializers.DateTimeField(required=False, allow_null=True)
 
 
 class DiskPartitionDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):

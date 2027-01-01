@@ -111,6 +111,15 @@ class TestListToolsEnumeration:
         assert row.required_scope == "mcp:danger"
         assert "risk=" in row.description and "mcp:danger" in row.description
 
+    def test_approval_read_requires_danger_in_both_scope_and_ceiling(self) -> None:
+        subject = _plain_subject("approved_read")
+        spec = tc._call_spec("cat_approved_read", RiskLevel.READ, handler=tc._read_handler, requires_approval=True)
+        registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
+        for token, ceiling in (("read", "system"), ("write", "system"), ("system", "write"), ("danger", "danger")):
+            rows = cat.list_tools(subject_user_id=subject.pk, token_level=_RiskMax.level(token),
+                                  risk_max_level=_RiskMax.level(ceiling))
+            assert (cat.find_tool_row(rows, spec.name) is not None) == (token == ceiling == "danger")
+
     def test_missing_use_agent_subject_returns_empty(self) -> None:
         """验证缺少 ``agent.use`` 权限的主体返回空目录。"""
         # 无 agent.use 且非超管：available_tools 抛权限异常，目录结果绝不能泄漏工具名

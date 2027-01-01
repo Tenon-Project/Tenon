@@ -10,7 +10,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 
 // DiagnosticsService 承载网络诊断、故障包采集、系统日志查询/实时跟随、清单与 GPU/MIG/漂移采集。
 service DiagnosticsService {
-  // node:network_diagnose
+  // node:network_diagnose 网络连通性诊断。
   rpc NetworkDiagnose(NetworkDiagnoseRequest) returns (NetworkDiagnoseResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -21,7 +21,7 @@ service DiagnosticsService {
     };
   }
 
-  // node:diagnostic_collect
+  // node:diagnostic_collect 故障诊断包采集。
   rpc CollectDiagnostic(CollectDiagnosticRequest) returns (CollectDiagnosticResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -32,7 +32,7 @@ service DiagnosticsService {
     };
   }
 
-  // node:system_log_query
+  // node:system_log_query 系统日志查询。
   rpc QuerySystemLogs(QuerySystemLogsRequest) returns (QuerySystemLogsResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -43,7 +43,7 @@ service DiagnosticsService {
     };
   }
 
-  // node:system_log_follow / node:system_log_follow_stop
+  // node:system_log_follow / node:system_log_follow_stop 系统日志实时跟随。
   rpc FollowSystemLogs(FollowSystemLogsRequest) returns (stream SystemLogFollowFrame) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -54,7 +54,7 @@ service DiagnosticsService {
     };
   }
 
-  // node:inventory_collect
+  // node:inventory_collect 节点清单采集。
   rpc CollectInventory(CollectInventoryRequest) returns (CollectInventoryResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -65,7 +65,7 @@ service DiagnosticsService {
     };
   }
 
-  // node:package_inventory_collect
+  // node:package_inventory_collect 软件包清单采集。
   rpc CollectPackageInventory(CollectPackageInventoryRequest) returns (CollectPackageInventoryResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -76,7 +76,7 @@ service DiagnosticsService {
     };
   }
 
-  // node:gpu_health_collect
+  // node:gpu_health_collect GPU 健康信息采集。
   rpc CollectGpuHealth(CollectGpuHealthRequest) returns (CollectGpuHealthResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -98,7 +98,7 @@ service DiagnosticsService {
     };
   }
 
-  // drift:collect_probe
+  // drift:collect_probe 配置漂移探针采集。
   rpc CollectDriftProbe(CollectDriftProbeRequest) returns (CollectDriftProbeResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -110,106 +110,135 @@ service DiagnosticsService {
   }
 }
 
+// 网络诊断请求。
 message NetworkDiagnoseRequest {
   string request_id = 1;
   string kind = 2; // "dns"|"tcp"|"tls"|"http"|"https"|"route"|"mtu"|"ntp"|"time"
+  // 诊断目标（域名或 IP）。
   string target = 3;
   uint32 port = 4;
   uint32 timeout_seconds = 5;
+  // 面板当前时间（毫秒），用于时间偏移检测。
   int64 panel_time_unix_ms = 6;
   bool has_panel_time_unix_ms = 7;
 }
 
+// 网络诊断响应。
 message NetworkDiagnoseResponse {
   string request_id = 1;
   bool ok = 2;
+  // 诊断结果（JSON，结构随 kind 变化）。
   tenon.common.v1.JsonFallback result = 3;
   string error_code = 4;
   string error = 5;
 }
 
+// 故障诊断包采集请求。
 message CollectDiagnosticRequest {
   string request_id = 1;
   string template = 2; // "offline"|"disk"|"network"|"time"|"docker"|"gpu"|"update"|"service"|"agent"
 }
 
+// 故障诊断包采集响应。
 message CollectDiagnosticResponse {
   string request_id = 1;
   bool ok = 2;
+  // 诊断包在节点本地的存放路径。
   string local_path = 3;
   uint64 size_bytes = 4;
   string error_code = 5;
   string error = 6;
 }
 
+// 系统日志查询请求。
 message QuerySystemLogsRequest {
   string request_id = 1;
   string source = 2; // "system"|"kernel"|"agent"|"service"
+  // 查询最近 N 分钟的日志。
   uint32 since_minutes = 3;
+  // 最大返回条数。
   uint32 limit = 4;
+  // 指定服务单元（source 为 service 时使用）。
   string service_id = 5;
+  // 日志内容过滤关键字。
   string contains = 6;
   string severity = 7; // ""|"debug"|"info"|"warning"|"error"|"critical"
 }
 
+// 系统日志查询响应。
 message QuerySystemLogsResponse {
   string request_id = 1;
   bool ok = 2;
+  // 日志条目列表（JSON）。
   tenon.common.v1.JsonFallback result = 3;
   string error_code = 4;
   string error = 5;
 }
 
+// 系统日志实时跟随请求。
 message FollowSystemLogsRequest {
   string request_id = 1;
   string source = 2;
   string service_id = 3;
   string contains = 4;
+  // 最长跟随时长（秒）。
   uint32 max_seconds = 5;
 }
 
+// 日志跟随流式帧。
 message SystemLogFollowFrame {
   string event_kind = 1; // "started" | "entry" | "result"
   string request_id = 2;
+  // 日志条目序号。
   uint64 sequence = 3;
+  // 原始日志行。
   string entry = 4;
+  // 结构化日志数据（JSON）。
   tenon.common.v1.JsonFallback entry_data = 5;
   string status = 6; // "completed" | "stopped" | "failed"
   string error_code = 7;
   string error = 8;
 }
 
+// 节点清单采集请求。
 message CollectInventoryRequest {
   string request_id = 1;
 }
 
+// 节点清单采集响应。
 message CollectInventoryResponse {
   string request_id = 1;
   bool ok = 2;
+  // 清单数据（JSON）。
   tenon.common.v1.JsonFallback result = 3;
   string error_code = 4;
   string error = 5;
 }
 
+// 软件包清单采集请求。
 message CollectPackageInventoryRequest {
   string request_id = 1;
 }
 
+// 软件包条目。
 message PackageInventoryEntry {
   string name = 1;
   string version = 2;
   string source = 3;
 }
 
+// 软件包清单数据。
 message PackageInventoryData {
   string platform = 1;
   string package_manager = 2;
   string agent_version = 3;
   bool reboot_required = 4;
+  // 清单是否因超出上限被截断。
   bool truncated = 5;
   repeated PackageInventoryEntry packages = 6;
 }
 
+// 软件包清单采集响应。
 message CollectPackageInventoryResponse {
   string request_id = 1;
   bool ok = 2;
@@ -218,47 +247,61 @@ message CollectPackageInventoryResponse {
   string error = 5;
 }
 
+// GPU 健康信息采集请求。
 message CollectGpuHealthRequest {
   string request_id = 1;
 }
 
+// GPU 健康信息采集响应。
 message CollectGpuHealthResponse {
   string request_id = 1;
   bool ok = 2;
+  // GPU 健康数据（JSON）。
   tenon.common.v1.JsonFallback result = 3;
   string error_code = 4;
   string error = 5;
 }
 
+// MIG 清单主动拉取请求。
 message CollectMigInventoryRequest {
   string request_id = 1;
 }
 
+// MIG 清单主动拉取响应。
 message CollectMigInventoryResponse {
   string request_id = 1;
   bool ok = 2;
+  // MIG 清单数据。
   tenon.gateway.v1.MigInventoryReport inventory = 3;
   string error = 4;
 }
 
+// 漂移探针定义。
 message DriftProbeSpec {
   string uuid = 1;
   string type = 2;
+  // 探针配置（JSON）。
   tenon.common.v1.JsonFallback config = 3;
 }
 
+// 漂移探针采集请求。
 message CollectDriftProbeRequest {
+  // 本轮漂移检测运行 UUID。
   string run_uuid = 1;
   repeated DriftProbeSpec probes = 2;
   string request_id = 3;
 }
 
+// 单个探针的比对结果。
 message DriftProbeResultItem {
   string probe_uuid = 1;
+  // 期望值。
   string value = 2;
+  // 实测值。
   string actual_value = 3;
 }
 
+// 漂移探针采集响应。
 message CollectDriftProbeResponse {
   string run_uuid = 1;
   string request_id = 2;

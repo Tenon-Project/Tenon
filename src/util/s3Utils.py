@@ -851,15 +851,15 @@ class _S3ResponseGuard:
             self._response.release_conn()
 
 
-def compose_s3_object(object_name: str, source_objects: list[str], *, content_type: str = 'application/octet-stream') -> bool:
+def compose_s3_object(object_name: str, source_objects: list[str], *, content_type: str = 'application/octet-stream', expected_sources: tuple[tuple[int, str], ...] | None = None) -> bool:
     """把多个源对象顺序合成目标对象（S3 服务端 compose / 本地流式拼接）。"""
-    if not source_objects:
+    if not source_objects or (expected_sources is not None and len(expected_sources) != len(source_objects)):
         return False
     bucket = get_s3_bucket()
     if _prefer_local_write(object_name) or any(_has_current_local(key) for key in source_objects):
         try:
             store_local_object(object_name, lambda: _local().put_stream(
-                bucket, object_name, _object_chunks(source_objects), content_type=content_type,
+                bucket, object_name, _object_chunks(source_objects, expected_sources), content_type=content_type,
             ))
             return True
         except Exception as exc:
@@ -876,10 +876,28 @@ def compose_s3_object(object_name: str, source_objects: list[str], *, content_ty
             source_info = get_s3_object_info(source_objects[0], hash_local=False)
             if source_info is not None:
                 source_type = source_info.content_type or 'application/octet-stream'
-                if source_type == content_type and copy_s3_object(
-                        source_objects[0], object_name, allow_stream_fallback=False):
-                    return True
-        compose_sources = [ComposeSource(bucket, key) for key in source_objects]
+                if source_type == content_type:
+                    if expected_sources is None:
+                        if copy_s3_object(source_objects[0], object_name, allow_stream_fallback=False):
+                            return True
+                    else:
+                        size, etag = expected_sources[0]
+                        if source_info.size != size or not etag or source_info.etag != etag:
+                            raise ValueError("compose 源对象已变化")
+                        try:
+                            client.copy_object(bucket, object_name, CopySource(bucket, source_objects[0], match_etag=etag))
+                            return True
+                        except Exception:
+                            pass  # Fall back to checked server-side compose, not an unbounded relay.
+        if expected_sources is None:
+            compose_sources = [ComposeSource(bucket, key) for key in source_objects]
+        else:
+            compose_sources = []
+            for key, (size, etag) in zip(source_objects, expected_sources):
+                stat = client.stat_object(bucket, key)
+                if stat.size != size or not etag or stat.etag != etag:
+                    raise ValueError("compose 源对象已变化")
+                compose_sources.append(ComposeSource(bucket, key, match_etag=etag))
         client.compose_object(
             bucket,
             object_name,
@@ -893,11 +911,19 @@ def compose_s3_object(object_name: str, source_objects: list[str], *, content_ty
         return False
 
 
-def _object_chunks(object_names: list[str]):
-    """按顺序逐块读取源对象，缺失或读取失败时终止合并。"""
-    for key in object_names:
+def _object_chunks(object_names: list[str], expected_sources: tuple[tuple[int, str], ...] | None = None):
+    """按顺序逐块读取源对象，缺失、读取失败或长度变化时终止合并。"""
+    for index, key in enumerate(object_names):
+        expected_size = expected_sources[index][0] if expected_sources is not None else None
+        total = 0
         with open_s3_read_stream(key) as handle:
-            yield from _iter_stream_chunks(handle)
+            for chunk in _iter_stream_chunks(handle):
+                total += len(chunk)
+                if expected_size is not None and total > expected_size:
+                    raise ValueError("compose 源对象已变化")
+                yield chunk
+        if expected_size is not None and total != expected_size:
+            raise ValueError("compose 源对象已变化")
 
 
 def read_s3_object_text(object_name: str, max_bytes: int = 1024 * 1024) -> str | None:
@@ -1389,6 +1415,87 @@ def namespace_usage_bytes(prefix: str) -> int:
                 raise ValueError("对象大小无效")
             total += obj.size
     return total
+
+
+def strict_remote_objects_page(client, bucket: str, prefix: str, *, start_after: str, max_objects: int) -> list[dict]:
+    """Read one bounded, ordered S3 page (MinIO follows provider continuation pages)."""
+    if type(max_objects) is not int or not 1 <= max_objects <= 1001:
+        raise ValueError("对象分页大小无效")
+    rows = []
+    previous = start_after
+    options = {"prefix": prefix, "recursive": True}
+    if start_after:
+        options["start_after"] = start_after
+    for item in client.list_objects(bucket, **options):
+        name = item.object_name
+        # Reject an inconsistent provider page rather than skipping duplicates or
+        # continuing with a cursor which may omit an object.
+        if not isinstance(name, str) or not name.startswith(prefix) or name <= previous:
+            raise S3StorageUnavailable("对象列表顺序或前缀无效")
+        if type(item.size) is not int or item.size < 0:
+            raise S3StorageUnavailable("对象列表大小无效")
+        rows.append({
+            "name": name, "is_dir": name.endswith("/"), "size": item.size,
+            "last_modified": item.last_modified,
+        })
+        previous = name
+        if len(rows) == max_objects:
+            break
+    return rows
+
+
+def list_s3_objects_page(prefix: str, *, start_after: str = "", max_objects: int) -> list[dict]:
+    """Return an authoritative recursive keyset page across S3 and local fallback.
+
+    Unlike the browsing list, configured S3 failures are not empty lists or
+    local-only results. Bound stale-local scans separately from the page size.
+    """
+    from src.apps.s3_storage.models import S3FallbackObject
+
+    if type(max_objects) is not int or not 1 <= max_objects <= 1001:
+        raise ValueError("对象分页大小无效")
+    if not isinstance(start_after, str) or (start_after and not start_after.startswith(prefix)):
+        raise ValueError("对象分页游标无效")
+    mode = _s3_mode()
+    bucket = get_s3_bucket()
+    if not mode.configured:
+        return _local().list_objects_page(
+            bucket, prefix, start_after=start_after, max_objects=max_objects,
+        )
+    # The two sides are both sorted. To produce the first n keys of their
+    # union it is enough to obtain the first n valid keys from each side.
+    remote = strict_remote_objects_page(
+        get_s3_client(), bucket, prefix, start_after=start_after, max_objects=max_objects,
+    )
+    local = []
+    cursor = start_after
+    scanned = 0
+    # Prevent a stale migration catalogue from turning one page into an
+    # unbounded scan. An incomplete scan is an error, not an empty page.
+    scan_limit = max(2048, max_objects * 8)
+    while len(local) < max_objects:
+        batch_size = min(256, scan_limit - scanned)
+        if batch_size <= 0:
+            raise S3StorageUnavailable("本地待回迁对象扫描超过单页限制")
+        batch = _local().list_objects_page(
+            bucket, prefix, start_after=cursor, max_objects=batch_size,
+        )
+        if not batch:
+            break
+        scanned += len(batch)
+        names = [row["name"] for row in batch]
+        if any(not name.startswith(prefix) for name in names) or names != sorted(set(names)) or names[0] <= cursor:
+            raise S3StorageUnavailable("本地对象列表顺序或前缀无效")
+        migrated = set(S3FallbackObject.objects.filter(
+            bucket=bucket, status=S3FallbackObject.STATUS_MIGRATED, object_key__in=names,
+        ).values_list("object_key", flat=True))
+        local.extend(row for row in batch if row["name"] not in migrated)
+        cursor = names[-1]
+        if len(batch) < batch_size:
+            break
+    entries = {row["name"]: row for row in remote}
+    entries.update((row["name"], row) for row in local[:max_objects])
+    return [entries[name] for name in sorted(entries)[:max_objects]]
 
 
 def list_s3_objects(prefix: str, *, recursive: bool = False, max_objects: int = 1000) -> list[dict] | None:

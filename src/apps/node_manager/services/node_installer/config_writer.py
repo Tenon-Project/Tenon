@@ -93,6 +93,11 @@ def render_config_toml(
 ) -> str:
     """生成完整的节点 config.toml 文本内容。"""
     host, port, enable_ssl = _split_website_url(website_url)
+    from urllib.parse import urlsplit
+    import os
+    configured=os.environ.get("TENON_OS_REPO_PUBLIC_ORIGIN","").rstrip("/")
+    # Trust only the independently bootstrapped same panel HTTPS origin, never a plugin or RPC-supplied origin.
+    managed=bool(configured and enable_ssl and website_url.rstrip("/")==configured and not urlsplit(configured).username and not urlsplit(configured).path)
     safe_lines = _render_safe_lines(safe_config=safe_config, enable_docker=enable_docker)
     return "\n".join([
         "[server]",
@@ -104,6 +109,7 @@ def render_config_toml(
         f"client_token = {_quote_toml(node_token)}",
         *([f"gateway_grpc_endpoint = {_quote_toml(gateway_endpoint)}"] if gateway_endpoint else []),
         "require_mtls = true",
+        *([f"os_repo_origin = {_quote_toml(configured)}"] if managed else []),
         *([f"panel_tls_ca_file = {_quote_toml(panel_ca_file)}"] if panel_ca_file else []),
         'tls_ca_file = ""',
         'tls_client_cert_file = ""',

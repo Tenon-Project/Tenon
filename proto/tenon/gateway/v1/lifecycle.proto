@@ -54,24 +54,31 @@ service NodeLifecycleService {
   }
 }
 
+// 节点握手请求：上报身份、版本与能力，网关校验后随握手响应下发初始化配置。
 message HandshakeRequest {
   string node_uuid = 1;
   string node_name = 2;
   uint32 protocol_version = 3;
   string agent_version = 4;
+  // 节点能力标识列表（网关据此判断可下发的动作）。
   repeated string capabilities = 5;
+  // 节点安全开关状态映射。
   map<string, bool> safe_flags = 6;
   string client_ip = 7;
   int64 timestamp_ms = 8;
 }
 
+// 网关注发的节点初始化配置（握手响应与 node:init_config 推送共用）。
 message NodeInitConfig {
+  // 心跳上报间隔（秒）。
   uint32 heartbeat_time = 1;
+  // 遥测数据上报间隔（秒）。
   uint32 upload_data_interval = 2;
   repeated tenon.common.v1.ScheduledTaskSpec tasks = 3;
   tenon.common.v1.CommandPolicy command_policy = 4;
 }
 
+// 握手响应：判定结果 + 初始化配置 + 服务器时间（供节点校准本地时钟）。
 message HandshakeResponse {
   bool ok = 1;
   string code = 2;
@@ -80,27 +87,37 @@ message HandshakeResponse {
   int64 server_time_ms = 5;
 }
 
+// 心跳请求：节点周期上报存活与运行状态。
 message HeartbeatRequest {
   string node_uuid = 1;
   int64 timestamp_ms = 2;
+  // 心跳序号（单调递增，用于检测乱序与丢失）。
   uint64 sequence = 3;
+  // 当前活跃终端会话数。
   uint32 active_terminals = 4;
+  // 当前活跃命令任务数。
   uint32 active_commands = 5;
+  // true 时仅做连接保活，不携带运行状态。
   bool ping_only = 6;
 }
 
+// 心跳响应：服务器时间与配置过期标记。
 message HeartbeatResponse {
   bool ok = 1;
   int64 server_time_ms = 2;
+  // 配置已过期：节点应重新握手拉取最新初始化配置。
   bool config_stale = 3;
 }
 
+// CPU 硬件清单。
 message CpuInventoryInfo {
   string architecture = 1;
   uint32 processor = 2;
   uint32 core = 3;
+  string model = 4;
 }
 
+// 节点刷新信息：系统、硬件与存储概览（node:refresh_info 上行）。
 message NodeRefreshInfo {
   string system = 1;
   string system_release = 2;
@@ -108,22 +125,28 @@ message NodeRefreshInfo {
   string hostname = 4;
   string boot_time = 5;
   CpuInventoryInfo cpu = 6;
+  // 内存总量（字节）。
   uint64 memory_total = 7;
   repeated tenon.common.v1.DiskPartition disks = 8;
   tenon.common.v1.SystemProfile system_profile = 9;
+  uint64 storage_total_bytes = 10;
+  uint64 storage_free_bytes = 11;
 }
 
+// MIG 计算切片信息。
 message MigSliceInfo {
   string slice_uuid = 1;
   string parent_gpu_uuid = 2;
   uint32 gpu_index = 3;
   uint32 gi_id = 4;
   uint32 ci_id = 5;
+  // MIG 切分档位名称（如 3g.20gb）。
   string profile = 6;
   uint64 memory_size_mib = 7;
   uint32 compute_slices = 8;
 }
 
+// GPU 清单条目（含 MIG 切分状态与驱动信息）。
 message MigGpuInfo {
   string gpu_uuid = 1;
   uint32 gpu_index = 2;
@@ -137,35 +160,45 @@ message MigGpuInfo {
   string generation = 10;
   string sdk_family = 11;
   string sdk_version = 12;
+  // CUDA 计算能力版本号（如 8.0）。
   string compute_capability = 13;
   string driver_version = 14;
 }
 
+// MIG 清单上报（node:upload_mig_inventory 上行与主动拉取共用）。
 message MigInventoryReport {
   string node_uuid = 1;
   int64 timestamp = 2;
   repeated MigGpuInfo gpus = 3;
 }
 
+// 清单上报请求：刷新信息 + MIG 清单。
 message ReportInventoryRequest {
   string node_uuid = 1;
   NodeRefreshInfo refresh_info = 2;
   MigInventoryReport mig_inventory = 3;
 }
 
+// 节点 mTLS 客户端证书续期请求。
 message RenewCertificateRequest {
   string node_uuid = 1;
+  // PEM 格式的证书签名请求（CSR）。
   bytes csr_pem = 2;
+  // 当前证书序列号（用于校验续期对象）。
   string current_serial = 3;
   int64 timestamp_ms = 4;
 }
 
+// 续期响应：签发新证书与 CA 链。
 message RenewCertificateResponse {
   bool ok = 1;
   string code = 2;
   string message = 3;
+  // 签发的新客户端证书（PEM）。
   bytes certificate_pem = 4;
+  // CA 证书链（PEM）。
   bytes ca_chain_pem = 5;
   int64 expires_at_ms = 6;
+  // 新证书序列号。
   string serial = 7;
 }

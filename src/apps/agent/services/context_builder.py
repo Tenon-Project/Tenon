@@ -8,7 +8,7 @@
 
 重建规则（一一对应落库结构）：
 - `role=user` → `ModelRequest([UserPromptPart])`
-- `role=system`（含压缩摘要）→ `ModelRequest([SystemPromptPart])`
+- 历史摘要作为助手交接记录，其余系统消息使用 `SystemPromptPart`。
 - `role=assistant` 无工具调用 → `ModelResponse([TextPart])`
 - `role=assistant` 有工具调用 → `ModelResponse([TextPart?, ToolCallPart...])`
   后接 `ModelRequest([ToolReturnPart...])`：工具结果在协议上属于**请求**
@@ -18,6 +18,9 @@
 的原文不投喂，摘要消息始终投喂。
 """
 from __future__ import annotations
+
+from src.apps.agent import prompt_templates as templates
+from src.apps.agent.services.tool_feedback import feedback_message, model_feedback
 
 import json
 from dataclasses import dataclass
@@ -34,14 +37,14 @@ from src.util.logger import Log
 MAX_PART_CHARS = 60_000
 
 #: 截断提示；模型看到它才知道该内容不完整。
-TRUNCATION_NOTICE = "\n\n[内容过长已截断]"
+TRUNCATION_NOTICE = "\n\n" + templates.TEXT["truncation"]
 
 
 def form_user_content(content:str,values:object)->str:
     """保留表单的结构化原值供模型读取，不进入消息展示正文。"""
     if not isinstance(values,dict) or not values:
         return content
-    return _clip(content+"\n\n[表单字段原值]\n"+json.dumps(values,ensure_ascii=False,sort_keys=True))
+    return _clip(content+"\n\n["+templates.TEXT["form_values"]+"]\n"+json.dumps(values,ensure_ascii=False,sort_keys=True))
 
 
 @dataclass(frozen=True)
@@ -128,6 +131,7 @@ def build_message_history(
     )
 
     kept = messages_after_boundary(messages, dict(session_metadata or {}))
+    kept = sorted(kept, key=lambda item: not (item.metadata or {}).get(SUMMARY_MARKER))
     summarized = len(messages) - len(kept)
     built: list[object] = []
     for record in kept:
@@ -144,13 +148,11 @@ def build_message_history(
                 built.append(ModelRequest(parts=[UserPromptPart(content=content)]))
                 continue
             if role == Role.SYSTEM:
-                # 压缩摘要是 system 角色：它以"接手者上下文"的身份进入
-                # 系统提示词，而不是伪装成用户发言。
-                marker = bool(metadata.get(SUMMARY_MARKER))
-                built.append(ModelRequest(parts=[SystemPromptPart(
-                    content=content,
-                    metadata={"compaction_summary": True} if marker else None,
-                )]))
+                if metadata.get(SUMMARY_MARKER):
+                    handoff = templates.HANDOFF.format(summary=content)
+                    built.append(ModelResponse(parts=[TextPart(content=handoff)]))
+                else:
+                    built.append(ModelRequest(parts=[SystemPromptPart(content=content)]))
                 continue
             if role != Role.ASSISTANT:
                 continue
@@ -205,7 +207,15 @@ def build_message_history(
                         # 否则成功。
                         outcome_value = "failed" if isinstance(result, dict) and result.get("error") else "success"
                     else:
-                        outcome_value = "success" if status == "completed" else "failed"
+                        outcome_value = "success" if status in ("completed", "success") else "failed"
+                    if outcome_value == "failed":
+                        feedback = model_feedback(
+                            tool_name, result if isinstance(result, dict) else {}, error=error,
+                            status=(str(result.get("outcome") or "failed") if injected else status or "failed"),
+                            call_id=call_id,
+                            risk=str(entry.get("risk_level") or ""), source=str(entry.get("source_plugin_id") or ""),
+                        )
+                        payload = feedback_message(feedback)
                     returns.append(ToolReturnPart(
                         tool_name=tool_name,
                         content=_clip(payload),

@@ -643,10 +643,12 @@ class UserMeTests(BaseTestCase):
             self.assertTrue(data["enableOTP"] and data["enable2FA"])
             self.assertEqual(data["twoFactorMethods"], ["totp"])
             state.assert_called_once()
-        for path in ("/api/users/me/avatar", "/api/messages/unread"):
+        for path in ("/api/users/me/avatar", "/api/messages/unread", "/api/messages/"):
             response = self.client.get(path)
             self.assertEqual(response.status_code, 200)
-            response.close()
+            if response.streaming:
+                for _ in response.streaming_content:
+                    pass
         self.assertEqual(Access_Log.objects.count(), before)
         self.assertEqual(self.client.get("/api/users/me/login-devices").status_code, 200)
         self.assertEqual(Access_Log.objects.count(), before + 1)

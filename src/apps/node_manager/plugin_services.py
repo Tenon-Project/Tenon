@@ -2,18 +2,35 @@
 
 from __future__ import annotations
 
-from django.core.cache import cache
+import re
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+from uuid import UUID, uuid4
 
+from django.core.cache import cache
+from src.util.cache_keys import (
+    CACHE_PREFIX_NODE_GPU_INDEX_RESULT, CACHE_PREFIX_NODE_GPU_INDEX_PENDING, CACHE_PREFIX_NODE_GPU_INDEX_SLOT,
+    CACHE_TTL_NODE_GPU_INDEX_RESULT, CACHE_TTL_NODE_GPU_INDEX_PENDING, CACHE_TTL_NODE_GPU_INDEX_SLOT,
+)
+
+from src.apps.node_manager.utils.nodeUtil import _reported_cpu_model, aggregate_disk_storage_bytes
 from src.apps.core.plugin_services.contracts import (
     PluginInvocationIdentity,
     SystemOperationSpec,
     SystemServiceSpec,
 )
-from src.plugin_sdk.errors import PluginNotFoundError, PluginPermissionError, PluginConflictError
+from src.plugin_sdk.errors import PluginNotFoundError, PluginPermissionError, PluginConflictError, PluginUnavailableError
 from src.plugin_sdk.system.nodes import (
     NodeCountRequest,
     NodeCountResponse,
     NodeDetail,
+    NodeAcceleratorInventoryRequest,
+    NodeAcceleratorInventoryResponse,
+    NodeGpuIndex,
+    NodeGpuIndexCollectResult,
+    NodeGpuIndexRequest,
+    NodeGpuIndexSnapshot,
     NodeDetailRequest,
     NodeEvent,
     NodeEventsRequest,
@@ -148,14 +165,6 @@ def _base_info_or_none(node):
         return None
 
 
-def _reported_cpu_model(value: str, architecture: str) -> str:
-    """历史客户端曾把 platform.processor() 的架构结果当作型号；未知应为空。"""
-    model = str(value or "").strip()
-    architectures = {"x86_64", "x86-64", "amd64", "x64", "i386", "i686", "aarch64", "arm64",
-                     "arm", "armv7l", "loongarch64", "riscv64", "ppc64le", "s390x"}
-    return "" if model.casefold() in architectures | {str(architecture or "").casefold()} else model
-
-
 def _summary(node) -> NodeSummary:
     """由节点与基础信息构建插件侧节点摘要 DTO。
 
@@ -168,12 +177,18 @@ def _summary(node) -> NodeSummary:
     base_info = _base_info_or_none(node)
     online = bool(base_info is not None and base_info.online)
     architecture = (str(base_info.architecture or "") if base_info else "") or str(node.inventory_cpu_architecture or "")
+    total = base_info.storage_total_bytes if base_info else 0
+    free = base_info.storage_free_bytes if base_info else 0
+    if base_info and not total:
+        total, free = aggregate_disk_storage_bytes(base_info.disk_list.all())
     return NodeSummary(
+        storage_total_bytes=total,
+        storage_free_bytes=free,
         node_id=str(node.uuid),
         name=str(node.name),
         status="online" if online else "offline",
         group_ids=_group_ids(node),
-        cpu_model=_reported_cpu_model(node.inventory_cpu_model, architecture),
+        cpu_model=_reported_cpu_model(base_info.cpu_model if base_info else "", architecture) or _reported_cpu_model(node.inventory_cpu_model, architecture),
         cpu_count=int(base_info.processor_count or base_info.core_count or 0) if base_info else 0,
         memory_bytes=int(base_info.memory_total or 0) if base_info else 0,
         architecture=architecture,
@@ -240,7 +255,7 @@ def list_visible_nodes(
     total = queryset.count()
     offset = (page - 1) * page_size
     return NodeListResponse(
-        nodes=tuple(_summary(node) for node in _with_inventory_cpu_model(queryset).order_by("uuid")[offset: offset + page_size]),
+        nodes=tuple(_summary(node) for node in _with_inventory_cpu_model(queryset).prefetch_related("node_baseinfo__disk_list").order_by("uuid")[offset: offset + page_size]),
         total=total,
     )
 
@@ -306,9 +321,346 @@ def list_online_inventory_nodes(
     total = queryset.count()
     offset = (page - 1) * page_size
     return NodeListResponse(
-        nodes=tuple(_summary(node) for node in _with_inventory_cpu_model(queryset)[offset: offset + page_size]),
+        nodes=tuple(_summary(node) for node in _with_inventory_cpu_model(queryset).prefetch_related("node_baseinfo__disk_list")[offset: offset + page_size]),
         total=total,
     )
+
+
+_NVIDIA_GPU_UUID = re.compile(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_GPU_INDEX_MAX_AGE = timedelta(seconds=300)
+_GPU_INDEX_MAX_FUTURE = timedelta(seconds=5)
+_GPU_INDEX_MAX_DEVICES = 128
+
+
+def _gpu_index_route_identity(route, *, now):
+    """校验网关活跃连接及连接代，不依赖陈旧在线标记。"""
+    if not isinstance(route, dict) or not route.get("internal_grpc_addr"):
+        return None
+    gateway_id, epoch, owner = route.get("gateway_id"), route.get("conn_epoch"), route.get("owner_token")
+    if any(type(value) is not str or not value for value in (gateway_id, epoch, owner)):
+        return None
+    try:
+        connected = datetime.fromtimestamp(int(route["connected_at"]) / 1000, tz=timezone.utc)
+        heartbeat = datetime.fromtimestamp(int(route["last_heartbeat_ms"]) / 1000, tz=timezone.utc)
+    except (KeyError, TypeError, ValueError, OSError, OverflowError):
+        return None
+    if (heartbeat < connected or heartbeat > now + _GPU_INDEX_MAX_FUTURE
+            or now - heartbeat > timedelta(seconds=90)):
+        return None
+    return gateway_id, epoch, connected, owner
+
+
+def _gpu_index_rows(rows, *, health=False):
+    """拒绝矛盾索引、异常类型及 MIG/非 NVIDIA 记录，不猜测缺失索引。"""
+    if type(rows) is not list or len(rows) > _GPU_INDEX_MAX_DEVICES:
+        return ()
+    seen_ids, seen_indices = set(), set()
+    devices = []
+    for row in rows:
+        if type(row) is not dict:
+            return ()
+        if not health and (row.get("type") != "GPU" or row.get("vendor") != "NVIDIA"):
+            continue
+        accelerator_id = row.get("gpu_uuid" if health else "id")
+        index = row.get("gpu_index" if health else "index")
+        if type(accelerator_id) is not str or not _NVIDIA_GPU_UUID.fullmatch(accelerator_id):
+            # 不把未知 UUID、索引别名或 MIG 切片当作整卡。
+            continue
+        if type(index) is not int or not 0 <= index <= 65_535:
+            return ()
+        canonical_id = accelerator_id.lower()
+        if canonical_id in seen_ids or index in seen_indices:
+            return ()
+        seen_ids.add(canonical_id)
+        seen_indices.add(index)
+        devices.append(NodeGpuIndex(accelerator_id=accelerator_id, index=index))
+    return tuple(sorted(devices, key=lambda device: device.index))
+
+
+_GPU_INDEX_COLLECT_OP = "inventory.gpu_indices.collect"
+_GPU_INDEX_COLLECT_APPROVAL = "system:nodes:inventory.gpu_indices.collect"
+_GPU_INDEX_COLLECT_SLOTS = 4
+_GPU_INDEX_QUEUE_MAX_AGE = timedelta(seconds=10)
+
+
+def _gpu_index_context(node_id):
+    """读取当前节点启动、连接代与安全开关。"""
+    from src.apps.node_manager.models import Node_BaseInfo
+    from src.apps.node_manager.utils.node_cache import get_node_gateway_route
+    base = Node_BaseInfo.objects.filter(node_id=node_id, online=True).values(
+        "boot_time", "node__protocol_version", "node__capabilities", "node__safe_flags",
+    ).first()
+    if not base or not base["boot_time"] or base["boot_time"].tzinfo is None:
+        return None
+    capabilities, flags = base["node__capabilities"], base["node__safe_flags"]
+    if (base["node__protocol_version"] < 26 or type(capabilities) is not list
+            or not {"gpu_health_collect", "node:gpu_health_collect"}.intersection(capabilities)
+            or type(flags) is not dict or flags.get("gpu_health_collect") is not True):
+        return None
+    now = datetime.now(timezone.utc)
+    route = _gpu_index_route_identity(get_node_gateway_route(node_id), now=now)
+    if route is None:
+        return None
+    return base["boot_time"], route, now
+
+
+def _gpu_index_context_fingerprint(context):
+    boot, route, _ = context
+    # owner_token is used only for generation equality, never returned or logged.
+    return hashlib.sha256(json.dumps((boot.isoformat(), route[0], route[1], route[2].isoformat(), route[3]),
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def _read_gpu_index_direct(node_id, context):
+    boot, route, now = context
+    saved = cache.get(CACHE_PREFIX_NODE_GPU_INDEX_RESULT + node_id)
+    if type(saved) is not dict or saved.get("fingerprint") != _gpu_index_context_fingerprint(context):
+        return None
+    try:
+        observed = datetime.fromisoformat(saved["observed_at"])
+        request_id = str(UUID(saved["request_id"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (observed.tzinfo is None or request_id != saved["request_id"]
+            or not max(boot, route[2], now - timedelta(seconds=CACHE_TTL_NODE_GPU_INDEX_RESULT))
+            <= observed <= now + _GPU_INDEX_MAX_FUTURE):
+        return None
+    devices = _gpu_index_rows(saved.get("devices"), health=True)
+    if not devices:
+        return None
+    end = _gpu_index_context(node_id)
+    if end is None or _gpu_index_context_fingerprint(end) != _gpu_index_context_fingerprint(context):
+        return None
+    return NodeGpuIndexSnapshot(node_id=node_id, observed_at=observed.isoformat(), devices=devices)
+
+
+def _gpu_index_redis():
+    from src.util.redis_client import get_redis_client
+    return get_redis_client(write=True)
+
+
+def _gpu_index_lease_owned(key, token):
+    value = _gpu_index_redis().get(key)
+    if isinstance(value, bytes):
+        value = value.decode("ascii")
+    return value == token
+
+
+def _gpu_index_take_lease(key, token, ttl):
+    return bool(_gpu_index_redis().set(key, token, nx=True, ex=ttl))
+
+
+def _gpu_index_release_lease(key, token):
+    """仅释放本请求拥有的租约；Redis异常时由原TTL回收。"""
+    try:
+        _gpu_index_redis().eval(
+            "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",
+            1, key, token,
+        )
+    except Exception:
+        pass
+
+
+def collect_inventory_gpu_indices(identity: PluginInvocationIdentity, request: NodeGpuIndexRequest) -> NodeGpuIndexCollectResult:
+    """在精确授权下投递后台固定 GPU 健康采集，不等待节点执行。"""
+    if identity.final_user_id is not None or identity.source not in {"worker", "scheduler"}:
+        raise PluginPermissionError("GPU 索引采集仅允许后台服务身份调用")
+    if type(request.node_id) is not str:
+        raise ValueError("节点 UUID 无效")
+    node_id = str(UUID(request.node_id))
+    context = _gpu_index_context(node_id)
+    if context is None:
+        raise PluginUnavailableError("节点离线或未开启受控 GPU 健康采集", retry_after=60)
+    if _read_gpu_index_direct(node_id, context) is not None:
+        raise PluginConflictError("当前节点 GPU 索引已就绪", retry_after=1)
+    request_id = str(uuid4())
+    fingerprint = _gpu_index_context_fingerprint(context)
+    pending_key = CACHE_PREFIX_NODE_GPU_INDEX_PENDING + node_id
+    cooldown_key = CACHE_PREFIX_NODE_GPU_INDEX_PENDING + "cooldown:" + node_id
+    if _gpu_index_lease_owned(cooldown_key, fingerprint):
+        raise PluginUnavailableError("节点 GPU 索引采集失败，等待下一轮重试", retry_after=30)
+    if not _gpu_index_take_lease(pending_key, request_id, CACHE_TTL_NODE_GPU_INDEX_PENDING):
+        raise PluginConflictError("正在采集可信 GPU 索引", retry_after=5)
+    slot = next((i for i in range(_GPU_INDEX_COLLECT_SLOTS)
+                 if _gpu_index_take_lease(CACHE_PREFIX_NODE_GPU_INDEX_SLOT + str(i), request_id,
+                                          CACHE_TTL_NODE_GPU_INDEX_SLOT)), None)
+    if slot is None:
+        _gpu_index_release_lease(pending_key, request_id)
+        raise PluginUnavailableError("GPU 索引采集繁忙，等待下一轮", retry_after=2)
+    from src.apps.workers.task_queue import TaskQueue
+    try:
+        TaskQueue.enqueue(
+            queue="command_dispatch", task_type="node.gpu_index.collect",
+            payload={"node_id":node_id,"request_id":request_id,"fingerprint":fingerprint,
+                     "queued_at":datetime.now(timezone.utc).isoformat(),"slot":slot,"plugin_id":identity.caller_plugin_id},
+            idempotency_key=f"gpu-index:{request_id}", coalesce_key=f"gpu-index:{node_id}",
+        )
+    except Exception:
+        _gpu_index_release_lease(CACHE_PREFIX_NODE_GPU_INDEX_SLOT + str(slot), request_id)
+        _gpu_index_release_lease(pending_key, request_id)
+        raise
+    return NodeGpuIndexCollectResult(node_id=node_id, request_id=request_id)
+
+
+def _gpu_index_collect_authorized(plugin_id):
+    """后台出队时复查仍宣告且已经批准该独立操作。"""
+    from src.apps.plugin.models import Plugin
+    row = Plugin.objects.filter(name=plugin_id, status="enabled", validation_status="valid").values(
+        "manifest", "approved_permissions",
+    ).first()
+    if row is None or _GPU_INDEX_COLLECT_APPROVAL not in (row["approved_permissions"] or ()):
+        return False
+    manifest = row["manifest"]
+    if type(manifest) is not dict or type(manifest.get("api_version")) is not int or manifest["api_version"] != 2:
+        return False
+    services = manifest.get("system_services")
+    if type(services) is not dict or type(services.get("nodes")) is not list:
+        return False
+    return any(type(operation) is dict and operation.get("operation") == _GPU_INDEX_COLLECT_OP
+               for operation in services["nodes"])
+
+
+def execute_inventory_gpu_index_collection(payload: dict) -> dict:
+    """执行由受授权宿主入口认领的固定 typed GPU 采集并绑定当前连接。"""
+    if type(payload) is not dict or set(payload) != {"node_id","request_id","fingerprint","queued_at","slot","plugin_id"}:
+        raise ValueError("GPU 索引采集工作载荷无效")
+    node_id, request_id = str(UUID(payload["node_id"])), str(UUID(payload["request_id"]))
+    fingerprint, slot, plugin_id = payload["fingerprint"], payload["slot"], payload["plugin_id"]
+    if (node_id != payload["node_id"] or request_id != payload["request_id"] or type(slot) is not int
+            or not 0 <= slot < _GPU_INDEX_COLLECT_SLOTS or type(fingerprint) is not str
+            or not re.fullmatch("[0-9a-f]{64}",fingerprint)
+            or type(plugin_id) is not str or not plugin_id or len(plugin_id)>100):
+        raise ValueError("GPU 索引采集工作载荷无效")
+    pending_key, slot_key = CACHE_PREFIX_NODE_GPU_INDEX_PENDING+node_id, CACHE_PREFIX_NODE_GPU_INDEX_SLOT+str(slot)
+
+    def lease_owned():
+        return _gpu_index_lease_owned(pending_key, request_id) and _gpu_index_lease_owned(slot_key, request_id)
+
+    if not lease_owned():
+        return {"status":"denied"}
+    if not _gpu_index_take_lease(CACHE_PREFIX_NODE_GPU_INDEX_PENDING + "running:" + request_id, request_id,
+                                CACHE_TTL_NODE_GPU_INDEX_PENDING):
+        return {"status":"duplicate"}
+    rpc_attempted = succeeded = False
+    try:
+        queued_at = datetime.fromisoformat(payload["queued_at"])
+        now = datetime.now(timezone.utc)
+        if queued_at.tzinfo is None or not now-_GPU_INDEX_QUEUE_MAX_AGE <= queued_at <= now:
+            return {"status":"expired"}
+        if not _gpu_index_collect_authorized(plugin_id):
+            return {"status":"denied"}
+        context = _gpu_index_context(node_id)
+        if context is None or _gpu_index_context_fingerprint(context) != fingerprint:
+            return {"status":"stale"}
+        # Queue age <=10s, typed RPC timeout=30s; leave a safety margin before lease expiry.
+        from src.apps.node_manager.rpc.diagnostics import default_diagnostics_rpc
+        from src.apps.node_manager.services.gpu_health import _normalize_report
+        from src.apps.core.realtime.gateway_client import GatewayRpcError
+        rpc_attempted = True
+        try:
+            response = default_diagnostics_rpc.collect_gpu_health(node_id, request_id=request_id)
+        except GatewayRpcError:
+            return {"status":"rpc_unavailable"}
+        if type(response) is not dict or response.get("request_id") != request_id or response.get("ok") is not True:
+            return {"status":"invalid_response"}
+        raw = response.get("result")
+        if type(raw) is not dict or raw.get("supported") is not True or raw.get("source") != "nvidia-smi":
+            return {"status":"invalid_response"}
+        raw_devices = _gpu_index_rows(raw.get("devices"), health=True)
+        report, _reason = _normalize_report(raw)
+        if not raw_devices or report is None or _gpu_index_rows(report.get("devices"), health=True) != raw_devices:
+            return {"status":"invalid_response"}
+        observed = datetime.now(timezone.utc)
+        after = _gpu_index_context(node_id)
+        if (after is None or _gpu_index_context_fingerprint(after) != fingerprint
+                or not lease_owned() or not _gpu_index_collect_authorized(plugin_id)):
+            return {"status":"stale"}
+        cache.set(CACHE_PREFIX_NODE_GPU_INDEX_RESULT + node_id, {
+            "fingerprint":fingerprint, "observed_at":observed.isoformat(), "request_id":request_id,
+            "devices":[{"gpu_uuid":item.accelerator_id,"gpu_index":item.index} for item in raw_devices],
+        }, timeout=CACHE_TTL_NODE_GPU_INDEX_RESULT)
+        succeeded = True
+        return {"status":"ready","devices":len(raw_devices)}
+    finally:
+        if rpc_attempted and not succeeded:
+            try:
+                if lease_owned():
+                    _gpu_index_redis().set(CACHE_PREFIX_NODE_GPU_INDEX_PENDING+"cooldown:"+node_id, fingerprint, ex=30)
+            except Exception:
+                pass
+        _gpu_index_release_lease(slot_key, request_id)
+        _gpu_index_release_lease(pending_key, request_id)
+
+
+def read_inventory_accelerators(identity: PluginInvocationIdentity, request: NodeAcceleratorInventoryRequest) -> NodeAcceleratorInventoryResponse:
+    """仅获准后台任务读取限定节点的实时加速器增量观测。"""
+    if identity.final_user_id is not None or identity.source not in {"worker", "scheduler"}:
+        raise PluginPermissionError("实时加速器清单仅允许后台服务身份调用")
+    from src.apps.node_manager.services.accelerator_realtime import read_realtime_accelerators
+    return read_realtime_accelerators(request.node_ids)
+
+
+def read_inventory_gpu_indices(
+    identity: PluginInvocationIdentity, request: NodeGpuIndexRequest,
+) -> NodeGpuIndexSnapshot:
+    """仅后台获准调用可读取指定在线节点当前连接内的新鲜物理索引。"""
+    if identity.final_user_id is not None or identity.source not in {"worker", "scheduler"}:
+        raise PluginPermissionError("GPU 索引清单仅允许后台服务身份调用")
+    if type(request.node_id) is not str:
+        raise ValueError("节点 UUID 无效")
+    node_id = str(UUID(request.node_id))
+    from src.apps.node_manager.models import NodeGpuHealthSnapshot
+    from src.apps.node_manager.utils.node_cache import get_node_usage
+
+    empty = NodeGpuIndexSnapshot(node_id=node_id, observed_at="", devices=())
+    context = _gpu_index_context(node_id)
+    if context is None:
+        return empty
+    boot, start, now = context
+    earliest = max(boot, start[2], now - _GPU_INDEX_MAX_AGE)
+    direct = _read_gpu_index_direct(node_id, context)
+    if direct is not None:
+        return direct
+
+    def fresh(ts):
+        return ts is not None and earliest <= ts <= now + _GPU_INDEX_MAX_FUTURE
+
+    usage = get_node_usage(node_id)
+    observed = None
+    if type(usage) is dict:
+        raw_timestamp = usage.get("timestamp")
+        try:
+            if type(raw_timestamp) is str and len(raw_timestamp) <= 64:
+                observed = datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
+                if observed.tzinfo is None:
+                    observed = None
+        except ValueError:
+            pass
+    health = NodeGpuHealthSnapshot.objects.filter(
+        node_id=node_id, is_current=True, collected_at__gte=earliest,
+        collected_at__lte=now + _GPU_INDEX_MAX_FUTURE,
+    ).order_by("-collected_at").values("collected_at", "report").first()
+    if health is None:
+        return empty
+    health_observed = health["collected_at"]
+    report = health["report"]
+    if (not fresh(health_observed) or type(report) is not dict
+            or report.get("supported") is not True or report.get("source") != "nvidia-smi"):
+        return empty
+    devices = _gpu_index_rows(report.get("devices"), health=True)
+    if fresh(observed):
+        # 现有网关快照只有接收时刻，无连接代标签。必须与本连接内
+        # 的独立受控 GPU 健康采集结果一致，不单独信任遥测长流。
+        if _gpu_index_rows(usage.get("accelerators")) != devices:
+            return empty
+        observed = min(observed, health_observed)
+    else:
+        observed = health_observed
+
+    end = _gpu_index_context(node_id)
+    if not devices or end is None or _gpu_index_context_fingerprint(end) != _gpu_index_context_fingerprint(context):
+        return empty
+    return NodeGpuIndexSnapshot(node_id=node_id, observed_at=observed.isoformat(), devices=devices)
 
 
 def read_node_detail(identity: PluginInvocationIdentity, request: NodeDetailRequest) -> NodeDetail:
@@ -1215,6 +1567,49 @@ def read_node_maintenance_preview(identity: PluginInvocationIdentity, request: N
     return _preview_payload(preview)
 
 
+def _is_routine_visible_node_list(identity, request, response):
+    """节点目录仅包含已授权可见的常规展示信息。"""
+    return (
+        identity.final_user_id is not None
+        and type(request) is NodeListRequest and type(response) is NodeListResponse
+    )
+
+
+def _is_routine_online_inventory(identity, request, response):
+    """受授权的后台资源目录刷新不产生业务审计。"""
+    return (
+        identity.final_user_id is None and identity.source in {"worker", "scheduler"}
+        and type(request) is NodeListRequest and request.online_only is True
+        and type(response) is NodeListResponse
+    )
+
+
+def _is_routine_inventory_accelerators(identity, request, response):
+    return (identity.final_user_id is None and identity.source in {"worker", "scheduler"}
+            and type(request) is NodeAcceleratorInventoryRequest and type(response) is NodeAcceleratorInventoryResponse)
+
+
+def _is_routine_inventory_gpu_indices(identity, request, response):
+    return (
+        identity.final_user_id is None and identity.source in {"worker", "scheduler"}
+        and type(request) is NodeGpuIndexRequest and type(response) is NodeGpuIndexSnapshot
+    )
+
+
+def _is_routine_node_detail(identity, request, response):
+    return (
+        identity.final_user_id is not None
+        and type(request) is NodeDetailRequest and type(response) is NodeDetail
+    )
+
+
+def _is_routine_node_performance(identity, request, response):
+    return (
+        identity.final_user_id is not None
+        and type(request) is NodePerformanceRequest and type(response) is NodePerformanceResponse
+    )
+
+
 NODES_PLUGIN_SERVICE = SystemServiceSpec(
     name="nodes",
     operations=(
@@ -1223,6 +1618,7 @@ NODES_PLUGIN_SERVICE = SystemServiceSpec(
             request_type=NodeListRequest,
             response_type=NodeListResponse,
             handler=list_visible_nodes,
+            is_routine_read=_is_routine_visible_node_list,
             effect="read",
             audit="sensitive_read",
         ),
@@ -1241,9 +1637,42 @@ NODES_PLUGIN_SERVICE = SystemServiceSpec(
             request_type=NodeListRequest,
             response_type=NodeListResponse,
             handler=list_online_inventory_nodes,
+            is_routine_read=_is_routine_online_inventory,
             effect="read",
             audit="sensitive_read",
             max_calls=20,
+            window_seconds=60,
+        ),
+        SystemOperationSpec(
+            name="inventory.accelerators.read",
+            request_type=NodeAcceleratorInventoryRequest,
+            response_type=NodeAcceleratorInventoryResponse,
+            handler=read_inventory_accelerators,
+            is_routine_read=_is_routine_inventory_accelerators,
+            effect="read",
+            audit="sensitive_read",
+            max_calls=24,
+            window_seconds=60,
+        ),
+        SystemOperationSpec(
+            name="inventory.gpu_indices.collect",
+            request_type=NodeGpuIndexRequest,
+            response_type=NodeGpuIndexCollectResult,
+            handler=collect_inventory_gpu_indices,
+            effect="write",
+            audit="write",
+            max_calls=600,
+            window_seconds=60,
+        ),
+        SystemOperationSpec(
+            name="inventory.gpu_indices.read",
+            request_type=NodeGpuIndexRequest,
+            response_type=NodeGpuIndexSnapshot,
+            handler=read_inventory_gpu_indices,
+            is_routine_read=_is_routine_inventory_gpu_indices,
+            effect="read",
+            audit="sensitive_read",
+            max_calls=1200,
             window_seconds=60,
         ),
         SystemOperationSpec(
@@ -1251,6 +1680,7 @@ NODES_PLUGIN_SERVICE = SystemServiceSpec(
             request_type=NodeDetailRequest,
             response_type=NodeDetail,
             handler=read_node_detail,
+            is_routine_read=_is_routine_node_detail,
             effect="read",
             audit="sensitive_read",
         ),
@@ -1277,6 +1707,7 @@ NODES_PLUGIN_SERVICE = SystemServiceSpec(
             request_type=NodePerformanceRequest,
             response_type=NodePerformanceResponse,
             handler=read_node_performance,
+            is_routine_read=_is_routine_node_performance,
             effect="read",
             audit="sensitive_read",
             max_calls=20,

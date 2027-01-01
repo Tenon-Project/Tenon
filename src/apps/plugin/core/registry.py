@@ -1277,19 +1277,24 @@ class PluginRegistry:
                            methods: list = None, required_permission: str = 'plugin.manage',
                            *, authentication: str = 'user', max_body_bytes: int | None = None,
                            webhook_verifier: Callable[..., object] | None = None,
-                           resource_scope: str = '', resource_param: str = '', download_stream: bool = False):
+                           resource_scope: str = '', resource_param: str = '', download_stream: bool = False,
+                           admission_class: str = 'standard'):
         """注册插件 HTTP API 路由。
 
-        校验认证模式（user / signed_webhook）、下载流声明的前置条件与
-        强签名 Webhook 的体积上限和验证器要求，并生成路由执行授权。
+        校验认证模式（user / signed_webhook）、下载流声明的前置条件、
+        并发准入类别（仅允许 standard / heavy）与强签名 Webhook 的体积上限
+        和验证器要求，并生成路由执行授权。
 
         Raises:
-            ValueError: 路径、resource_scope、认证模式或 Webhook 声明非法。
+            ValueError: 路径、resource_scope、认证模式、admission_class 或 Webhook 声明非法。
             PermissionError: 下载流或强签名 Webhook 缺少显式权限。
         """
         authentication = str(authentication or 'user')
         normalized_methods = [str(method).upper() for method in (methods or ['GET', 'POST'])]
         clean_scope = str(resource_scope or '').strip()
+        clean_admission = str(admission_class or 'standard').strip().lower()
+        if clean_admission not in {'standard', 'heavy'}:
+            raise ValueError(f"插件 API 路由仅允许声明 standard 或 heavy 准入类别，收到: {admission_class}")
         if clean_scope and clean_scope not in {'node', 'node_group'}:
             raise ValueError(f"不支持的插件 API resource_scope: {clean_scope}")
         if authentication not in {'user', 'signed_webhook'}:
@@ -1342,6 +1347,7 @@ class PluginRegistry:
             'webhook_verifier': webhook_verifier,
             'resource_scope': clean_scope,
             'resource_param': str(resource_param or '').strip(),
+            'admission_class': clean_admission,
             **({'download_stream':True} if download_stream else {}),
             **({'_execution_grant': grant} if grant else {}),
         })
@@ -1368,11 +1374,23 @@ class PluginRegistry:
         context = self.get_context(plugin_id)
         if context is None:
             raise ValueError(f"插件 {plugin_id} 上下文不存在")
+        callable_name = describe_plugin_callable(handler)
+        from src.apps.core.business_logs.execution_binding import BINDING as binding
+        if binding is not None and plugin_id == binding.owner:
+            from src.apps.core.business_logs.execution_search import trusted_execution_log_route_name
+            trusted_name = trusted_execution_log_route_name(
+                self._api_routes.get(plugin_id, ()), handler, request, route_kwargs,
+            )
+            if trusted_name:
+                callable_name = trusted_name
+            elif callable_name in {binding.history, binding.context, binding.export,
+                                   binding.create, binding.events, binding.cancel}:
+                callable_name = "execution_log_unbound"
         route_context = create_invocation_context(
             caller_plugin_id='system',
             target_plugin_id=plugin_id,
             capability='plugin.route',
-            callable_name=describe_plugin_callable(handler),
+            callable_name=callable_name,
             actor_user_id=get_user_id_from_request(request),
         )
         from src.apps.plugin.core.declared_download_stream import bind_download_ticket_request
@@ -1382,11 +1400,22 @@ class PluginRegistry:
             actor_user_id=route_context.actor_user_id, request=request, route_kwargs=route_kwargs,
             routes=self._api_routes.get(plugin_id, ()),
         )
+        if not context.sandbox_disabled and not inspect.iscoroutinefunction(handler):
+            from src.apps.performance.db_connections import release_idle_connection
+
+            release_idle_connection()
         with InvocationContextManager(route_context), bind_download_ticket_request(request):
             if execution_grant:
                 result = self._invoke_plugin_callable_sync_impl(plugin_id, handler, (request,), route_kwargs, execution_grant)
             else:
                 result = self._invoke_plugin_callable_sync(plugin_id,handler,request,**route_kwargs)
+        # Only a trusted host search result from the exact authenticated route may
+        # bypass the binary-only plugin download supervisor.
+        if binding and plugin_id == binding.owner and route_context.callable_name == binding.events:
+            from src.apps.core.business_logs.execution_search import SearchStreamRequest, materialize_search_stream
+            if type(result) is SearchStreamRequest:
+                return materialize_search_stream(result, registry=self, owner=plugin_id,
+                    invocation=route_context, request=request, route_kwargs=route_kwargs)
         from django.http import StreamingHttpResponse
         if isinstance(result,StreamingHttpResponse):
             from src.apps.plugin.core.declared_download_stream import supervise_download_stream

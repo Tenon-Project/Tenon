@@ -253,8 +253,10 @@ def _event_iterator(
     heartbeat_interval = max(float(heartbeat_seconds), 0.001)
     poll_interval = max(min(float(poll_seconds), heartbeat_interval), 0.001)
     subscriber: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=100)
+    channels = (channel,) if isinstance(channel, str) else tuple(dict.fromkeys(c for c in channel if c))
     with _SUBSCRIBERS_LOCK:
-        _SUBSCRIBERS[channel].add(subscriber)
+        for ch in channels:
+            _SUBSCRIBERS[ch].add(subscriber)
     try:
         next_heartbeat = time.monotonic() + heartbeat_interval
         yield ": stream-open\n\n"
@@ -274,11 +276,12 @@ def _event_iterator(
             yield _format_sse_event(event, data)
     finally:
         with _SUBSCRIBERS_LOCK:
-            subscribers = _SUBSCRIBERS.get(channel)
-            if subscribers is not None:
-                subscribers.discard(subscriber)
-                if not subscribers:
-                    _SUBSCRIBERS.pop(channel, None)
+            for ch in channels:
+                subscribers = _SUBSCRIBERS.get(ch)
+                if subscribers is not None:
+                    subscribers.discard(subscriber)
+                    if not subscribers:
+                        _SUBSCRIBERS.pop(ch, None)
 
 
 async def _async_event_iterator(
@@ -300,8 +303,10 @@ async def _async_event_iterator(
     heartbeat_interval = max(float(heartbeat_seconds), 0.001)
     poll_interval = max(min(float(poll_seconds), heartbeat_interval), 0.001)
     subscriber = _AsyncSubscriber(asyncio.get_running_loop())
+    channels = (channel,) if isinstance(channel, str) else tuple(dict.fromkeys(c for c in channel if c))
     with _SUBSCRIBERS_LOCK:
-        _SUBSCRIBERS[channel].add(subscriber)
+        for ch in channels:
+            _SUBSCRIBERS[ch].add(subscriber)
     try:
         next_heartbeat = time.monotonic() + heartbeat_interval
         yield ": stream-open\n\n"
@@ -322,11 +327,12 @@ async def _async_event_iterator(
     finally:
         subscriber.close()
         with _SUBSCRIBERS_LOCK:
-            subscribers = _SUBSCRIBERS.get(channel)
-            if subscribers is not None:
-                subscribers.discard(subscriber)
-                if not subscribers:
-                    _SUBSCRIBERS.pop(channel, None)
+            for ch in channels:
+                subscribers = _SUBSCRIBERS.get(ch)
+                if subscribers is not None:
+                    subscribers.discard(subscriber)
+                    if not subscribers:
+                        _SUBSCRIBERS.pop(ch, None)
 
 
 def streaming_sse_response(
@@ -412,8 +418,10 @@ async def _producer_event_iterator(
 
     run_in_thread = sync_to_async(_run, thread_sensitive=False)
     subscriber = _AsyncSubscriber(asyncio.get_running_loop())
+    channels = (channel,) if isinstance(channel, str) else tuple(dict.fromkeys(c for c in channel if c))
     with _SUBSCRIBERS_LOCK:
-        _SUBSCRIBERS[channel].add(subscriber)
+        for ch in channels:
+            _SUBSCRIBERS[ch].add(subscriber)
     try:
         yield ": stream-open\n\n"
         last_run = 0.0
@@ -442,11 +450,12 @@ async def _producer_event_iterator(
     finally:
         subscriber.close()
         with _SUBSCRIBERS_LOCK:
-            subscribers = _SUBSCRIBERS.get(channel)
-            if subscribers is not None:
-                subscribers.discard(subscriber)
-                if not subscribers:
-                    _SUBSCRIBERS.pop(channel, None)
+            for ch in channels:
+                subscribers = _SUBSCRIBERS.get(ch)
+                if subscribers is not None:
+                    subscribers.discard(subscriber)
+                    if not subscribers:
+                        _SUBSCRIBERS.pop(ch, None)
 
 
 def streaming_sse_producer_response(
@@ -703,7 +712,7 @@ async def serve_sse_asgi(
     scope,
     receive,
     send,
-    channel: str,
+    channel: str | tuple[str, ...],
     *,
     heartbeat_seconds: int = 20,
     poll_seconds: float = 1.0,
@@ -728,8 +737,25 @@ async def serve_sse_asgi(
     ensure_sse_bridge_listener()
     subscriber = _AsyncSubscriber(asyncio.get_running_loop())
     disconnect_task = asyncio.create_task(_wait_for_http_disconnect(receive))
+    stream_started = time.monotonic()
+    stream_path = str(scope.get("path") or "")
+    stream_req_id = ""
+    for k, v in scope.get("headers") or []:
+        if k.lower() == b"x-request-id":
+            stream_req_id = v.decode("latin1", errors="ignore")[:64]
+            break
+    try:
+        from src.apps.performance.diagnostics import get_diagnostics_engine
+
+        _diag = get_diagnostics_engine()
+    except Exception:
+        _diag = None
+    if _diag is not None:
+        _diag.record_stream_event(kind="sse", phase="connect", path=stream_path, request_id=stream_req_id)
+    channels = (channel,) if isinstance(channel, str) else tuple(dict.fromkeys(c for c in channel if c))
     with _SUBSCRIBERS_LOCK:
-        _SUBSCRIBERS[channel].add(subscriber)
+        for ch in channels:
+            _SUBSCRIBERS[ch].add(subscriber)
     try:
         await send(
             {
@@ -744,6 +770,14 @@ async def serve_sse_asgi(
         )
         if not await _send_asgi_sse_chunk(send, ": stream-open\n\n"):
             return
+        if _diag is not None:
+            _diag.record_stream_event(
+                kind="sse",
+                phase="first_byte",
+                path=stream_path,
+                request_id=stream_req_id,
+                duration_ms=(time.monotonic() - stream_started) * 1000.0,
+            )
 
         next_heartbeat = time.monotonic() + heartbeat_interval
         while True:
@@ -774,18 +808,29 @@ async def serve_sse_asgi(
             if now >= next_heartbeat:
                 next_heartbeat = now + heartbeat_interval
                 chunk = "event: keep-alive\ndata: {}\n\n"
+                if _diag is not None:
+                    _diag.record_stream_event(kind="sse", phase="heartbeat", path=stream_path, request_id=stream_req_id)
             else:
                 chunk = ": keep-alive\n\n"
             if not await _send_asgi_sse_chunk(send, chunk):
                 return
     finally:
+        if _diag is not None:
+            _diag.record_stream_event(
+                kind="sse",
+                phase="disconnect",
+                path=stream_path,
+                request_id=stream_req_id,
+                duration_ms=(time.monotonic() - stream_started) * 1000.0,
+            )
         subscriber.close()
         disconnect_task.cancel()
         with suppress(asyncio.CancelledError):
             await disconnect_task
         with _SUBSCRIBERS_LOCK:
-            subscribers = _SUBSCRIBERS.get(channel)
-            if subscribers is not None:
-                subscribers.discard(subscriber)
-                if not subscribers:
-                    _SUBSCRIBERS.pop(channel, None)
+            for ch in channels:
+                subscribers = _SUBSCRIBERS.get(ch)
+                if subscribers is not None:
+                    subscribers.discard(subscriber)
+                    if not subscribers:
+                        _SUBSCRIBERS.pop(ch, None)

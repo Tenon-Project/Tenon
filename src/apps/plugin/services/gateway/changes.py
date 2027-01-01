@@ -189,9 +189,9 @@ def _publish_redis_wakeup(max_revision: int) -> None:
     import json
 
     try:
-        from django_redis import get_redis_connection
+        from src.util.redis_client import get_redis_client
 
-        conn = get_redis_connection("default")
+        conn = get_redis_client(write=True)
         conn.publish(
             CACHE_CHANNEL_GW_SVC_NOTIFY,
             json.dumps({"revision": int(max_revision), "ts_ms": int(time.time() * 1000)}),

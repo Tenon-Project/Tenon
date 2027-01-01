@@ -17,6 +17,10 @@ from src.apps.plugin.models import (
     GatewayRoute,
     Plugin,
 )
+from src.apps.plugin.services.gateway.authorization import _build_exchange_url, issue_ticket, store_navigation_intent
+from src.apps.user_manager.models import User
+from src.apps.plugin.services.gateway.repository import panel_public_address
+from src.apps.plugin.services.gateway.routes import build_route_display_url
 from src.apps.plugin.ports.gateway import (
     GatewayGetRouteStatusQuery,
     GatewayRegisterRouteCommand,
@@ -42,13 +46,25 @@ from src.apps.plugin.services.gateway.routes import (
 )
 from src.plugin_sdk.errors import (
     PluginConflictError,
+    PluginNotFoundError,
     PluginPermissionError,
     PluginValidationError,
 )
 from src.plugin_sdk.gateway import GrantedTarget
 
 
-def _setup_dynamic_service(plugin_id: str, *, entry_kind: str = "subdomain", prefix: str = "/") -> str:
+@pytest.mark.parametrize("port, expected", [(":38443", ":38443"), (":443", ""), ("", "")])
+def test_gateway_public_port_is_preserved_for_display_and_exchange(monkeypatch, port, expected):
+    monkeypatch.setenv("S3_PUBLIC_BASE", "https://storage.example.org")
+    monkeypatch.setenv("GATEWAY_PANEL_PUBLIC_URL", f"https://panel.example.org{port}")
+    assert panel_public_address()[1] == "panel.example.org"
+    origin = f"https://preview.example.org{expected}"
+    assert build_route_display_url("preview.example.org", "/docs") == origin + "/docs/"
+    assert _build_exchange_url("preview.example.org", "/docs") == origin + "/docs/_gateway/exchange"
+    assert _build_exchange_url("preview.example.org", "/") == origin + "/_gateway/exchange"
+
+
+def _setup_dynamic_service(plugin_id: str, *, entry_kind: str = "subdomain", prefix: str = "/", port: int = 18080) -> str:
     """初始化带动态网关服务与授权端点的插件，返回 endpoint_id。"""
     entry_decl = (
         {"kind": "subdomain", "binding": "apps_zone"}
@@ -97,7 +113,7 @@ def _setup_dynamic_service(plugin_id: str, *, entry_kind: str = "subdomain", pre
                 "scheme": "http",
                 "node_scope": [],
                 "allowed_cidrs": ["127.0.0.1/32"],
-                "ports": [18080, 18081],
+                "ports": [port, 18081],
                 "allowed_hosts": [],
             }
         ],
@@ -109,11 +125,37 @@ def _setup_dynamic_service(plugin_id: str, *, entry_kind: str = "subdomain", pre
             service="preview",
             resource_id="r42",
             binding="local_pool",
-            target=GrantedTarget(host="127.0.0.1", port=18080),
+            target=GrantedTarget(host="127.0.0.1", port=port),
             idempotency_key=f"{plugin_id}-ep-r42-1",
         )
     )
     return ep.id
+
+
+@pytest.mark.django_db
+def test_ticket_requires_current_entry_and_route_version():
+    plugin_id = f"gw_ticket_{uuid.uuid4().hex[:8]}"
+    endpoint = _setup_dynamic_service(plugin_id)
+    result = register_route(GatewayRegisterRouteCommand(
+        plugin_id=plugin_id, service="preview", resource_id="r42", endpoint_id=endpoint,
+        ttl_seconds=120, idempotency_key="ticket-r42",
+    ))
+    GatewayRoute.objects.filter(id=result.id).update(state="active")
+    route = GatewayRoute.objects.select_related("namespace").get(id=result.id)
+    user = User.objects.create(userName=plugin_id, password="x", passwordSalt=uuid.uuid4().hex)
+
+    def request_ticket(version, prefix):
+        intent = store_navigation_intent(
+            route_id=str(route.id), route_version=version, host_ascii=route.namespace.host_ascii,
+            path_prefix=prefix, return_path="/", browser_bind_hash="a" * 64,
+        )
+        return issue_ticket(actor_user_id=user.id, route_id=str(route.id), intent_id=intent["intent_id"])
+
+    with pytest.raises(PluginNotFoundError):
+        request_ticket(route.version + 1, route.path_prefix)
+    with pytest.raises(PluginNotFoundError):
+        request_ticket(route.version, "/other")
+    assert request_ticket(route.version, route.path_prefix)["ticket"]
 
 
 @pytest.mark.django_db(transaction=True)

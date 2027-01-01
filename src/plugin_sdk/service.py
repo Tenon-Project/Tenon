@@ -1778,6 +1778,11 @@ class PluginService:
         self._require_permission("plugin.storage.read")
         return self._get_object_storage_port().list(prefix)
 
+    def host_storage_list_page(self, prefix: str = "", *, cursor: str | None = None, limit: int = 1000):
+        """分页列出对象；沿用宿主的命名空间及读取权限校验。"""
+        self._require_permission("plugin.storage.read")
+        return self._get_object_storage_port().list_page(prefix, cursor=cursor, limit=limit)
+
     def host_create_git_source_archive(
         self,
         *,
@@ -2081,7 +2086,7 @@ class PluginService:
         """读取单个用户的最小摘要信息。"""
         return self.host_get_user_summaries((int(user_id),)).get(int(user_id), {})
 
-    def host_get_user_summaries(self, user_ids):
+    def host_get_user_summaries(self, user_ids, *, presentation_only=False):
         """批量读取宿主允许暴露的最小用户摘要。
 
         供列表 API 使用，避免插件逐行调用 ``host_get_user_summary``。返回值仍
@@ -2093,8 +2098,13 @@ class PluginService:
         if not normalized_ids:
             return {}
         try:
-            response = self.ctx.users.get_summaries(user_ids=normalized_ids)
+            if presentation_only:
+                response = self.ctx.users.get_summaries(user_ids=normalized_ids, presentation_only=True)
+            else:
+                response = self.ctx.users.get_summaries(user_ids=normalized_ids)
         except AttributeError:
+            if presentation_only:
+                return {}
             return {
                 user_id: dict(self.ctx.users.summary(user_id) or {})
                 for user_id in normalized_ids
@@ -2107,7 +2117,7 @@ class PluginService:
                 "username": user.username,
                 "realName": user.real_name,
                 "real_name": user.real_name,
-                "email": user.email,
+                "email": "" if presentation_only else user.email,
                 "avatar": user.avatar,
             }
             for user in response.users

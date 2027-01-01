@@ -68,11 +68,13 @@ def test_upload_inventory_only_enqueues_generic_host_event() -> None:
         return "task-1"
 
     with patch("src.apps.workers.task_queue.TaskQueue.enqueue", enqueue):
-        handle_node_inventory_reported("node-1", {"mig_inventory": _payload("node-1")})
+        handle_node_inventory_reported("node-1", {"mig_inventory": _payload("node-1"), "_gateway_stream_id":"100-0", "_gateway_stream_gateway_id":"gw"})
 
     assert captured["task_type"] == "node.accelerator_inventory.publish"
     assert captured["payload"] == {
         "node_uuid": "node-1",
+        "stream_id": "100-0",
+        "stream_gateway_id": "gw",
         "accelerators": [{
             "gpu_uuid": "GPU-parent-0",
             "name": "NVIDIA A100-SXM4-80GB",
@@ -105,7 +107,7 @@ def test_upload_inventory_forwards_vendor_metadata_for_non_nvidia_devices() -> N
         return "task-2"
 
     with patch("src.apps.workers.task_queue.TaskQueue.enqueue", enqueue):
-        handle_node_inventory_reported("node-dcu", {"mig_inventory": _hygon_payload("node-dcu")})
+        handle_node_inventory_reported("node-dcu", {"mig_inventory": _hygon_payload("node-dcu"), "_gateway_stream_id":"100-0", "_gateway_stream_gateway_id":"gw"})
 
     accelerator = captured["payload"]["accelerators"][0]  # type: ignore[index]
     assert accelerator["vendor"] == "Hygon"

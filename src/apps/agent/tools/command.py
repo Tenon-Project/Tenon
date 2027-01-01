@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import command_data
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -94,7 +95,7 @@ def _tool_command_history(args: Mapping[str, object], context: ToolContext) -> M
 #: 节点组 ID 参数描述。
 _GROUP_ID_PROPERTY = {
     "type": "integer",
-    "description": "节点组 ID（来自 group_list 工具）",
+    "description": PARAMETERS["group_id"],
     "minimum": 0,
 }
 
@@ -130,13 +131,13 @@ COMMAND_TOOLS: tuple[ToolSpec, ...] = (
                 "group_id": _GROUP_ID_PROPERTY,
                 "shell": {
                     "type": "string",
-                    "description": "要执行的 Shell 命令",
+                    "description": PARAMETERS["shell_command"],
                     "minLength": 1,
                     "maxLength": 8192,
                 },
                 "base_path": {
                     "type": "string",
-                    "description": "执行目录，留空用默认目录",
+                    "description": PARAMETERS["optional_cwd"],
                     "default": "",
                     "maxLength": 512,
                 },
@@ -158,7 +159,7 @@ COMMAND_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "task_uuid": {
                     "type": "string",
-                    "description": "命令任务 ID（来自 command_execute）",
+                    "description": PARAMETERS["command_id"],
                     "minLength": 1,
                     "maxLength": 64,
                 },
@@ -182,7 +183,7 @@ COMMAND_TOOLS: tuple[ToolSpec, ...] = (
                 "group_id": _GROUP_ID_PROPERTY,
                 "limit": {
                     "type": "integer",
-                    "description": "返回条数",
+                    "description": PARAMETERS["limit"],
                     "default": 20,
                     "minimum": 1,
                     "maximum": command_data.MAX_HISTORY,

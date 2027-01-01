@@ -47,6 +47,26 @@ class NodesPluginServiceTests(BaseTestCase):
         """构造只注册了 nodes 服务的分发器。"""
         return SystemServiceDispatcher(SystemServiceRegistry((NODES_PLUGIN_SERVICE,)))
 
+    def test_regular_directory_reads_are_not_audited_but_delegation_is(self):
+        """普通可见目录、概览不记操作审计，委托调用仍留痕。"""
+        node = self.create_node(name="routine-audit-directory")
+        from dataclasses import replace
+        records = []
+        dispatch = SystemServiceDispatcher(SystemServiceRegistry((NODES_PLUGIN_SERVICE,)), audit_sink=records.append)
+        admin = self._identity(self.admin_user.id)
+        grants = self._grants()
+        assert any(row.node_id == str(node.uuid) for row in dispatch.dispatch(
+            admin, grants, "nodes", "visible.list", NodeListRequest()).nodes)
+        dispatch.dispatch(admin, grants, "nodes", "detail.read", NodeDetailRequest(str(node.uuid)))
+        assert not records
+        plain = self._identity(self.regular_user.id)
+        assert not dispatch.dispatch(plain, grants, "nodes", "visible.list", NodeListRequest()).nodes
+        with self.assertRaises(PluginNotFoundError):
+            dispatch.dispatch(plain, grants, "nodes", "detail.read", NodeDetailRequest(str(node.uuid)))
+        assert not records
+        dispatch.dispatch(replace(admin, delegation_id="approved"), grants, "nodes", "visible.list", NodeListRequest())
+        assert len(records) == 1 and records[0].operation == "visible.list"
+
     def test_detail_uses_host_visibility_and_sanitizes_live_usage(self):
         """节点详情按宿主可见性判定，并剔除实时用量中的无关字段。"""
         node = self.create_node(name="nodes-service-admin")

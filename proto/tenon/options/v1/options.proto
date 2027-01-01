@@ -11,6 +11,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/options/v1;optionsv1";
 message RpcSecurityRule {
   bool critical = 1;
   string permission_code = 2;
+  // 节点安全开关标识；空字符串表示该 RPC 不依赖安全开关。
   string safe_flag = 3;
   uint32 default_timeout_ms = 4;
   string audit_category = 5;

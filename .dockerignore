@@ -40,3 +40,12 @@ Dockerfile.*
 test.py
 .init
 /plan/
+
+# Built-in plugin frontend artifacts are generated inside the image.
+**/plugins/**/frontend/dist/
+
+# Keep only host TypeScript configuration needed for plugin compilation.
+!/web_develop
+/web_develop/*
+!/web_develop/tsconfig.json
+!/web_develop/tsconfig.node.json

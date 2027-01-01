@@ -31,7 +31,6 @@ from src.apps.auth.services.two_factor import (
     verify_two_factor_for_request,
 )
 from src.apps.auth.utils.otpUtils import verify_otp_for_request
-from src.util.cache_keys import CACHE_KEY_USER_DISABLED
 from src.util.pageUtils import DEFAULT_MAX_PAGE_SIZE, get_max_page, get_page_content, parse_positive_int
 from src.util.response_serializers import api_success, api_fail, api_error, i18n_text
 from src.util.messages import MSG_JSON_PARSE_FAILED, MSG_OTP_VERIFY_FAILED, MSG_PARAMS_INCOMPLETE, MSG_PERM_GROUP_NOT_FOUND, MSG_TWO_FACTOR_VERIFY_FAILED, MSG_USER_CANNOT_DELETE_BUILTIN, MSG_USER_CANNOT_DELETE_CURRENT, MSG_USER_CANNOT_DELETE_SUPERUSER, MSG_USER_CANNOT_DISABLE_BUILTIN, MSG_USER_CANNOT_DISABLE_SELF, MSG_USER_CREATED, MSG_USER_CREATE_FAILED, MSG_USER_DELETED, MSG_USER_EMAIL_TAKEN, MSG_USER_NOT_FOUND, MSG_USER_PASSWORD_INVALID, MSG_USER_REAL_NAME_TAKEN, MSG_USER_SUPER_PERM_CREATE_DENIED, MSG_USER_SUPER_PERM_GRANT_DENIED, MSG_USER_SUPER_PERM_REVOKE_DENIED, MSG_USER_UPDATED, MSG_USER_USERNAME_TAKEN
@@ -48,20 +47,10 @@ from src.apps.user_manager.services.admin_guard import (
 )
 
 config = apps.get_app_config('setting').get_config
-DISABLED_USER_CACHE_PREFIX = CACHE_KEY_USER_DISABLED
 NODE_TOKEN_CACHE_PREFIX = "node_token"
 #: 未指定角色时新用户回退到的内置角色 key（见 permission_manager.default_roles）。
 DEFAULT_USER_ROLE_KEY = "user"
 _MISSING = object()
-
-
-def _invalidate_disabled_user_cache(user_id):
-    """删除指定用户的禁用状态缓存条目。
-
-    Args:
-        user_id: 目标用户主键 ID。
-    """
-    cache.delete(f"{DISABLED_USER_CACHE_PREFIX}:{user_id}")
 
 
 def _publish_user_event(event_name: str, payload: dict) -> None:
@@ -486,12 +475,11 @@ def getUserList(req: HttpRequest):
                 "twoFactorMethodNames": method_names if can_view_full else [],
                 "maxLoginDevices": item.get("maxLoginDevices") if can_view_full else None,
             })
-    default_audit_publisher.write_access_log(
-        get_user_id_from_request(req),
-        req,
-        "用户管理",
-        f"获取用户列表(搜索条件: {search if search else '无'} 页码: {page} 页大小: {pageSize})"
-    )
+    if can_view_full:
+        default_audit_publisher.write_access_log(
+            get_user_id_from_request(req), req, "用户管理",
+            f"获取完整用户资料列表(搜索条件: {search if search else '无'} 页码: {page} 页大小: {pageSize})",
+        )
     return api_success(data={
         "total": total,
         "maxPage": maxPage,
@@ -608,7 +596,6 @@ def addUser(req: HttpRequest):
         )
         _created_uid = createUser.id
         _created_uname = createUser.userName
-        transaction.on_commit(lambda uid=_created_uid: _invalidate_disabled_user_cache(uid))
         transaction.on_commit(screenUtil.new_user)
         transaction.on_commit(
             lambda uid=_created_uid, uname=_created_uname: _publish_user_event(
@@ -685,7 +672,6 @@ def delUser(req: HttpRequest, user_id=None):
             reason=UserSessionRevocationEvent.REASON_DELETED,
         )
         query.delete()
-        transaction.on_commit(lambda user_id=userId: _invalidate_disabled_user_cache(user_id))
         transaction.on_commit(lambda node_uuids=created_node_uuids: _delete_node_token_cache(node_uuids))
         transaction.on_commit(screenUtil.remove_user)
     return api_success(message=i18n_text(MSG_USER_DELETED, fallback="用户已删除"))
@@ -1025,7 +1011,6 @@ def setUserInfo(req: HttpRequest, user_id=None):
                 reason=UserSessionRevocationEvent.REASON_DISABLE,
             )
         if disable_changed:
-            transaction.on_commit(lambda user_id=userId: _invalidate_disabled_user_cache(user_id))
             # 用户禁用事件：仅真正的禁用变更才广播，启用变更归入 user.updated。
             if target_user.disable:
                 _uid, _uname = userId, target_user.userName

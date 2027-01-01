@@ -58,6 +58,9 @@ node_modules
 /plugins/
 # 内置插件运行时产物（venv/logs 由插件包管理与运行时创建；分组子模块内由组仓库自身 gitignore 排除）
 /src/plugins/*/venv/
+/src/plugins/*/*/dist/
+/src/plugins/*/frontend/dist/
+/src/plugins/*/*/frontend/dist/
 /src/plugins/*/*/venv/
 /src/plugins/*/*/logs/
 /plan/
@@ -65,3 +68,5 @@ node_modules
 /proto/.build/
 /.pytest_out.log
 /docs
+pnpm-workspace.yaml
+/docker-compose.os-repo-transit.yml

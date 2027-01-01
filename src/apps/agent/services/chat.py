@@ -14,8 +14,11 @@
 """
 from __future__ import annotations
 
+from src.apps.agent import prompt_templates as templates
+from src.apps.agent.services.tool_feedback import feedback_message, model_feedback
+
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, Mapping, TYPE_CHECKING
 
@@ -150,6 +153,12 @@ def _is_run_active(session_id: str) -> bool:
     return str(session_id) not in _finished_runs
 
 
+def _release_run(session_id, finished):
+    if _running_tasks.get(session_id) is finished:
+        _running_tasks.pop(session_id, None)
+        _finished_runs.discard(session_id)
+
+
 def _mark_run_started(session_id: str) -> None:
     """登记一轮新运行开始，清除上一次的终态标记。
 
@@ -169,7 +178,8 @@ def _mark_run_finished(session_id: str) -> None:
     Args:
         session_id: 会话主键。
     """
-    _finished_runs.add(str(session_id))
+    if str(session_id) in _running_tasks:
+        _finished_runs.add(str(session_id))
 
 
 async def _broadcast_session_event(session_id: str, event_type: str, payload: Mapping[str, Any]) -> None:
@@ -248,19 +258,14 @@ async def _generate_session_title(
         title_agent = PydanticAgent(
             model,
             output_type=str,
-            instructions=(
-                "根据用户的首条消息为这次对话拟一个简短标题。"
-                "标题概括这次对话的主题与目标，像资料库条目一样便于日后检索；"
-                "使用与用户消息相同的语言；不超过 12 个字；"
-                "只输出标题本身，不要引号、句号或其他标点。"
-            ),
+            instructions=templates.TITLE,
         )
         # 标题生成也耗 token：记进会话归属（`purpose="chat"` 与主回答同档），
         # 否则这部分开销在用量页完全看不到。
         from src.apps.agent.services.usage import usage_context
 
         with usage_context(user_id=user_id, session_id=int(session_id), run_id=int(run_id)):
-            result = await title_agent.run(f"用户请求：{str(prompt or '')[:400]}")
+            result = await title_agent.run(str(prompt or "")[:400])
         title = str(result.output or "").strip().strip('"“”\'「」')
         if len(title) > 24:
             title = title[:24]
@@ -485,7 +490,19 @@ async def _load_owner(_consumer) -> Any:
     return await database_sync_to_async(load)()
 
 
-async def handle_send(consumer, data: Mapping[str, Any]) -> None:
+async def handle_resume(consumer, data: Mapping[str, Any]) -> None:
+    from src.apps.agent.serializers import AgentResumeSerializer
+
+    serializer = AgentResumeSerializer(data=data)
+    if not serializer.is_valid():
+        await consumer.send_envelope(EventType.ERROR, {
+            "code": ErrorCode.INVALID_REQUEST, "message": "恢复任务参数无效",
+        })
+        return
+    await handle_send(consumer, {}, resume_id=serializer.validated_data["run_id"])
+
+
+async def handle_send(consumer, data: Mapping[str, Any], *, resume_id: int | None = None) -> None:
     """处理一条用户消息。
 
     Args:
@@ -500,7 +517,7 @@ async def handle_send(consumer, data: Mapping[str, Any]) -> None:
             "message": str(error),
         })
         return
-    if not content:
+    if not content and resume_id is None:
         await consumer.send_envelope(EventType.ERROR, {
             "code": ErrorCode.EMPTY_CONTENT,
             "message": "消息内容不能为空",
@@ -567,14 +584,18 @@ async def handle_send(consumer, data: Mapping[str, Any]) -> None:
         })
         return
 
-    run = await database_sync_to_async(repo.create_run)(
-        session_id,
-        user_message=content,
-    )
-    user_message = await database_sync_to_async(repo.append_message)(
-        session_id, role="user", content=content, run_id=run.pk,
-    )
-    await _launch_prepared_run(consumer, owner, session, run.pk, resolved, content, int(user_message.seq or 0))
+    from src.apps.agent.services.workflow import prepare_turn
+
+    try:
+        run_id, prompt, seq = await database_sync_to_async(prepare_turn)(
+            owner, session_id, content, resume_id=resume_id,
+        )
+    except (repo.VersionConflict, repo.NotFound, PermissionError) as error:
+        await consumer.send_envelope(EventType.ERROR, {
+            "code": ErrorCode.INVALID_REQUEST, "message": str(error),
+        })
+        return
+    await _launch_prepared_run(consumer, owner, session, run_id, resolved, prompt, seq)
 
 
 async def _launch_prepared_run(consumer, owner, session, run_id: int, resolved, content: str, sequence: int) -> None:
@@ -604,7 +625,7 @@ async def _launch_prepared_run(consumer, owner, session, run_id: int, resolved, 
     )
     _mark_run_started(session_id)
     _running_tasks[session_id] = task
-    task.add_done_callback(lambda finished: _running_tasks.pop(session_id, None) if _running_tasks.get(session_id) is finished else None)
+    task.add_done_callback(lambda finished: _release_run(session_id, finished))
 
 
 async def handle_edit(consumer, data: Mapping[str, Any]) -> None:
@@ -736,7 +757,7 @@ async def handle_edit(consumer, data: Mapping[str, Any]) -> None:
     )
     _mark_run_started(session_id)
     _running_tasks[session_id] = task
-    task.add_done_callback(lambda finished: _running_tasks.pop(session_id, None) if _running_tasks.get(session_id) is finished else None)
+    task.add_done_callback(lambda finished: _release_run(session_id, finished))
 
 
 def _load_history(owner, session_id: str, run_id: int):
@@ -759,14 +780,16 @@ def _load_history(owner, session_id: str, run_id: int):
     from src.apps.agent.services.context_builder import build_message_history
 
     history=repo.context_history(owner,session_id)
-    records=list(history.messages)
-    # 去掉本轮用户消息：它通过 prompt 参数传入，重复投喂会让模型看到
-    # 两个连续的用户发言，容易触发"重复回应"。
-    trimmed = records
-    if records:
-        last = records[-1]
-        if last.role == "user" and int(last.run_id or 0) == int(run_id):
-            trimmed = records[:-1]
+    trimmed = [item for item in history.messages if not (
+        item.run_id == run_id and (item.metadata or {}).get("steering")
+    )]
+    for index in range(len(trimmed) - 1, -1, -1):
+        item = trimmed[index]
+        if (item.metadata or {}).get("compaction_summary"):
+            continue
+        if item.role == "user" and int(item.run_id or 0) == int(run_id):
+            trimmed.pop(index)
+        break
     window = build_message_history(trimmed, session_metadata=history.metadata)
     if window.summarized_count:
         Log.debug(
@@ -777,38 +800,22 @@ def _load_history(owner, session_id: str, run_id: int):
 
 
 async def _maybe_auto_compact(consumer, owner, session_id: str, resolved) -> None:
-    """按消息量判断是否需要自动压缩，需要时执行。
-
-    触发条件是"消息数达到阈值"而不是"token 超限"：token 估算依赖上游
-    返回的用量（只有跑完才有），用它做触发会导致一轮已经撞墙才压缩。
-    消息数阈值偏保守，配合摘要提示词的"保留具体值"要求，折叠掉的部分
-    不会丢失关键约束。
-
-    压缩失败**不能**阻断本轮运行：压缩是优化，不是主链路。失败只记录
-    并广播一条说明，用户仍能继续对话（只是历史更长）。
-
-    Args:
-        consumer: consumer 实例，用于发事件。
-        owner: 会话所属用户。
-        session_id: 会话主键。
-        resolved: `ResolvedModel`，压缩摘要复用同一个模型对象。
-    """
+    """在构建历史前根据当前模型的可用窗口整理上下文。"""
+    from src.apps.agent.llm import DEFAULT_CONTEXT_WINDOW
     from src.apps.agent.services import compaction
 
-    def _count() -> int:
-        """统计会话当前消息数。"""
-        from src.apps.agent.models import AgentMessage
-
-        return int(AgentMessage.objects.filter(session_id=session_id).count())
-
     try:
-        total = await database_sync_to_async(_count, thread_sensitive=False)()
-        if total < compaction.MIN_MESSAGES_FOR_COMPACTION:
-            return
-        result = await compaction.compact(
-            owner, consumer, session_id=int(session_id), model=resolved.model,
-        )
-        if result is not None:
+        total = 0
+        boundary = 0
+        while True:
+            result = await compaction.compact(
+                owner, consumer, session_id=int(session_id), model=resolved.model,
+                window_tokens=resolved.context_window or DEFAULT_CONTEXT_WINDOW, automatic=True,
+            )
+            if result is None or result.boundary_seq <= boundary:
+                return
+            boundary = result.boundary_seq
+            total += result.summarized_count
             Log.info(
                 f"[Agent] 自动压缩完成 session={session_id} "
                 f"折叠 {result.summarized_count} 条至 seq={result.boundary_seq}",
@@ -820,13 +827,15 @@ async def _maybe_auto_compact(consumer, owner, session_id: str, resolved) -> Non
                 seq = await database_sync_to_async(repo.latest_message_seq)(session_id)
                 await _broadcast_session_event(session_id, "compaction.completed", {
                     "boundary_seq": result.boundary_seq,
-                    "summarized_count": result.summarized_count,
+                    "summarized_count": total,
                     "summary": result.summary[:2000],
                     "automatic": True,
                     "seq": int(seq),
                 })
             except Exception as error:  # noqa: BLE001 — 通知失败不影响压缩结果
                 Log.warning(f"[Agent] 自动压缩通知投递失败 session={session_id}: {error}")
+            if result.summarized_count < 500:
+                return
     except Exception as error:  # noqa: BLE001 — 压缩失败不阻断对话
         Log.warning(f"[Agent] 自动压缩失败（继续本轮） session={session_id}: {error}")
 
@@ -851,21 +860,15 @@ def _continuation_prompt(tool_name: str, payload: Mapping[str, object], *, appro
     """
     import json
 
-    body = json.dumps(dict(payload), ensure_ascii=False, default=str)
+    if payload.get("error") or not approved or payload.get("outcome") in ("failed", "timeout", "denied"):
+        feedback = model_feedback(tool_name, payload, status=str(payload.get("outcome") or "failed"))
+        body = feedback_message(feedback)
+    else:
+        body = json.dumps(dict(payload), ensure_ascii=False, default=str)
     if len(body) > 8000:
-        body = body[:8000] + "…（结果过长已截断）"
-    if approved:
-        return (
-            f"[系统回执] 你之前申请的工具 `{tool_name}` 已获用户批准并执行完毕。"
-            f"以下是它的真实返回结果（这是工具观测，不是用户发言）：\n{body}\n\n"
-            "请基于该结果继续完成用户原来的请求，并给出结论；"
-            "若结果里含错误或失败原因，请如实说明并给出可行的替代方案。"
-        )
-    return (
-        f"[系统回执] 你之前申请的工具 `{tool_name}` 被用户**拒绝**，未执行。"
-        f"说明（这是系统回执，不是用户发言）：\n{body}\n\n"
-        "请不要重复申请同一操作，改为说明该操作需要用户同意、"
-        "给出可行的替代方案，或询问用户希望怎么做。"
+        body = body[:8000] + "… [truncated]"
+    return templates.RECEIPT.format(
+        tool=tool_name, decision=templates.TEXT["approved" if approved else "denied"], body=body,
     )
 
 
@@ -896,7 +899,7 @@ def _close_inline_tool_call(run_id: int, call_id: str, outcome: str, payload: di
             continue
         if str(entry.get("tool_call_id") or "") != str(call_id):
             continue
-        entry["status"] = str(outcome)
+        entry["status"] = "completed" if outcome == "success" else str(outcome)
         entry["result"] = dict(payload or {})
         if payload and isinstance(payload, dict) and payload.get("error"):
             entry["error"] = str(payload["error"])
@@ -952,6 +955,8 @@ async def _resume_suspended_tool(context: dict, spec, *, consumer, owner):
         approval_record = await database_sync_to_async(
             _load_approved_for_resume, thread_sensitive=False,
         )(context["approval"].pk)
+        if approval_record is None:
+            return ResumeOutcome(resumed=False, reason="审批记录不可用，已拒绝执行")
         result = await execute_tool(
             spec, context["args"], tool_context,
             approval_record=approval_record,
@@ -963,6 +968,8 @@ async def _resume_suspended_tool(context: dict, spec, *, consumer, owner):
         )
         outcome_value = result.outcome.value
         tool_payload = dict(result.payload)
+        if outcome_value != "success":
+            tool_payload["outcome"] = outcome_value
     else:
         outcome_value = "denied"
         tool_payload = {"error": "用户拒绝了该操作", "approved": False}
@@ -997,24 +1004,18 @@ async def _resume_suspended_tool(context: dict, spec, *, consumer, owner):
     new_run = await database_sync_to_async(repo.create_run)(
         session_id, user_message="", request_id=f"resume:{call_id}",
     )
-    history = await database_sync_to_async(_load_history_for_resume)(
-        owner, session_id, run_id, {call_id: tool_payload},
-    )
-    profile = await database_sync_to_async(_build_profile)(
-        owner, session_id, new_run.pk, resolved.model,
-    )
-    agent, profile = build_agent(resolved.model, profile)
-
-    # 决策回执作为续跑提示词：明确标注来源是系统，而不是用户发言——否则
-    # 模型会把工具输出当成用户输入（"用户告诉我有 3 台节点在线"）。
-    continuation = _continuation_prompt(spec.name, tool_payload, approved=approved)
-
-    # 时间戳与累积缓冲放进 try 内：`run_started_at` 此前在 try **之外**，
-    # 任何前置异常（例如缺少导入）都会让新运行永久停在 `running`——实测
-    # 表现就是"工具已执行、界面无下文、运行不收敛"。凡是创建了 run 之后的
-    # 代码，都必须能被同一个 try 的失败分支收敛。
     accumulated: list[str] = []
+    profile = None
+    heartbeat = asyncio.create_task(_heartbeat(new_run.pk))
     try:
+        history = await database_sync_to_async(_load_history_for_resume)(
+            owner, session_id, run_id, {call_id: tool_payload},
+        )
+        profile = await database_sync_to_async(_build_profile)(
+            owner, session_id, new_run.pk, resolved.model,
+        )
+        agent, profile = build_agent(resolved.model, profile)
+        continuation = _continuation_prompt(spec.name, tool_payload, approved=approved)
         run_started_at = timezone.now().isoformat()
         # 续跑同样要设用量归属：否则这一轮的 token 消耗记不到会话上，
         # 用户看到"继续执行了但没计费"，成本统计漏掉审批恢复的部分。
@@ -1066,7 +1067,7 @@ async def _resume_suspended_tool(context: dict, spec, *, consumer, owner):
         # 续跑期间新完成的工具调用也要落：否则失败刷新后这几张卡消失。
         receipt = await database_sync_to_async(record_run_failure)(
             new_run.pk, error=str(error), response="".join(accumulated),
-            tool_calls=profile.drain_tool_calls() or None,
+            tool_calls=profile.drain_tool_calls() or None if profile is not None else None,
         )
         if consumer is not None and receipt is not None:
             await consumer.send_envelope(EventType.RUN_FAILED, {
@@ -1075,6 +1076,9 @@ async def _resume_suspended_tool(context: dict, spec, *, consumer, owner):
                 "seq": receipt.sequence,
             })
         return ResumeOutcome(resumed=False, run_id=int(new_run.pk), reason=str(error))
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
 
 
 def _build_tool_context_for_resume(context: dict):
@@ -1137,7 +1141,22 @@ def _load_history_for_resume(
     return list(window.messages)
 
 
-async def _stream_run(consumer, owner, session_id: str, run_id: int, resolved, prompt: str, session_title: str = "") -> None:
+async def _heartbeat(run_id: int) -> None:
+    from src.apps.agent.models import AgentRun, RunStatus
+
+    while True:
+        await asyncio.sleep(60)
+        try:
+            changed = await AgentRun.objects.filter(pk=run_id, status=RunStatus.RUNNING).aupdate(
+                updated_at=timezone.now(),
+            )
+            if not changed:
+                return
+        except Exception as error:
+            Log.warning(f"[Agent] 运行心跳更新失败 run={run_id}: {type(error).__name__}")
+
+
+async def _stream_run(consumer, owner, session_id: str, run_id: int, resolved, prompt: str, session_title: str = "", *, configure_profile=None, on_completed=None) -> None:
     """执行一次流式运行并把增量推给客户端。
 
     Args:
@@ -1160,6 +1179,7 @@ async def _stream_run(consumer, owner, session_id: str, run_id: int, resolved, p
     # 画像在 try 内构建：前置异常（压缩、加载历史等）发生时它还没赋值，
     # 失败分支读它必须先容忍 None。
     profile = None
+    heartbeat = asyncio.create_task(_heartbeat(run_id))
     try:
         # 投喂历史之前先尝试自动压缩：长会话不压缩会撞上下文窗口上限，
         # 而压缩产物（摘要消息）必须在重建历史之前落库，本轮就能看到它。
@@ -1185,6 +1205,9 @@ async def _stream_run(consumer, owner, session_id: str, run_id: int, resolved, p
         # 档位已由 `_build_profile` 从会话模式映射得到，不再重复查会话。
         # `build_agent` 返回的 profile 带上了构建期输入（工具数等），
         # 必须用它作为 deps，否则渲染出的提示词缺那几项。
+        if configure_profile is not None:
+            profile = await database_sync_to_async(configure_profile)(profile)
+        profile = replace(profile, context_window=resolved.context_window or 0)
         agent, profile = build_agent(resolved.model, profile)
         # 用量归属：计量出口（`governance`）在模型层，它只知道 provider /
         # model，不知道"哪个用户、哪个会话、哪个运行"。contextvar 是唯一
@@ -1197,55 +1220,55 @@ async def _stream_run(consumer, owner, session_id: str, run_id: int, resolved, p
             session_id=int(session_id),
             run_id=int(run_id),
         ):
-            # `message_history` 是模型"记得前面聊过什么"的唯一来源：不传它，
-            # 每一轮都是全新会话（此前实现正是如此——多轮对话完全失忆，
-            # 压缩摘要也永远进不了上下文）。
-            async with agent.run_stream(
-                prompt, deps=profile, message_history=history.messages,
-            ) as result:
-                async for chunk in result.stream_text(delta=True):
-                    if not chunk:
-                        continue
-                    accumulated.append(chunk)
-                    segment_tracker.advance_text(chunk)
-                    await consumer.send_envelope(EventType.ASSISTANT_DELTA, {
-                        "run_id": str(run_id),
-                        "delta": chunk,
-                    })
-                final = await result.get_output()
-                from src.apps.agent.services.context_usage import snapshot_from_messages
-                context_usage = snapshot_from_messages(result.new_messages(), window_tokens=resolved.context_window, model_name=resolved.display_name)
-        text = str(final or "".join(accumulated))
+            from src.apps.agent.services.context_usage import snapshot_from_messages
+            from src.apps.agent.services.workflow import finish_or_continue
 
-        completed_at = timezone.now()
-        # 工具调用内联进助手消息：这是刷新后恢复工具卡的唯一来源。原先
-        # 工具调用只在实时事件里出现，历史投影拿不到它们，刷新即消失。
-        tool_calls = profile.drain_tool_calls()
-        # 正文按工具调用切段存进 metadata：历史投影据此把工具卡放回被调用
-        # 的位置（段 → 段前工具 → 段），与实时流一致。无工具调用时为 None。
-        text_segments = segment_tracker.split(text)
-        assistant_message = await database_sync_to_async(repo.append_message)(
-            session_id, role="assistant", content=text, run_id=run_id,
-            tool_calls=tool_calls or None,
-            # 历史消息要带上运行上下文：前端凭 run_id 对齐实时流与历史事件的
-            # 身份，凭 metadata 还原运行时长与状态条。缺了它们，刷新后同一段
-            # 回答会重复渲染、状态条消失、时长恒空。
-            metadata={
-                "run_started_at": run_started_at,
-                "run_completed_at": completed_at.isoformat(),
-                "run_status": "completed",
-                **({"text_segments": text_segments} if text_segments else {}),
-            },
-        )
-        await database_sync_to_async(repo.complete_run)(
-            run_id,
-            # 上下文快照与运行是同一时刻的事实，随运行一起存；单独建事件表
-            # 只是把同一份数据多存一遍。
-            token_usage=(
-                {"context": context_usage.payload()}
-                if context_usage is not None else None
-            ),
-        )
+            previous = list(history.messages)
+            next_prompt = prompt
+            steering_seq = 0
+            while True:
+                async with agent.run_stream(next_prompt, deps=profile, message_history=previous) as result:
+                    async for chunk in result.stream_text(delta=True):
+                        if not chunk:
+                            continue
+                        accumulated.append(chunk)
+                        segment_tracker.advance_text(chunk)
+                        try:
+                            await consumer.send_envelope(EventType.ASSISTANT_DELTA, {
+                                "run_id": str(run_id), "delta": chunk,
+                            })
+                        except (OSError, RuntimeError):
+                            await _broadcast_session_event(session_id, EventType.ASSISTANT_DELTA, {
+                                "run_id": str(run_id), "delta": chunk,
+                            })
+                    final = await result.get_output()
+                    new_messages = result.new_messages()
+                    context_usage = snapshot_from_messages(
+                        new_messages, window_tokens=resolved.context_window, model_name=resolved.display_name,
+                    )
+                text = str(final or "".join(accumulated))
+                completed_at = timezone.now()
+                text_segments = segment_tracker.split(text)
+                assistant_message, updates = await database_sync_to_async(finish_or_continue)(
+                    session_id, run_id, steering_seq, text=text, on_completed=on_completed,
+                    tool_calls=list(profile.tool_call_log),
+                    metadata={
+                        "run_started_at": run_started_at, "run_completed_at": completed_at.isoformat(),
+                        "run_status": "completed",
+                        **({"text_segments": text_segments} if text_segments else {}),
+                    },
+                    token_usage={"context": context_usage.payload()} if context_usage is not None else None,
+                )
+                if assistant_message is not None:
+                    profile.drain_tool_calls()
+                    break
+                if not updates:
+                    _mark_run_finished(session_id)
+                    return
+                previous.extend(new_messages)
+                steering_seq = updates[-1][0]
+                profile = replace(profile, steering_seq=steering_seq)
+                next_prompt = "\n\n".join(content for _, content in updates)
         message_seq = int(assistant_message.seq or 0)
         if context_usage is not None:
             try:
@@ -1275,7 +1298,10 @@ async def _stream_run(consumer, owner, session_id: str, run_id: int, resolved, p
         # 解锁编辑/追问，若标记排在发送之后（哪怕只差一次 broadcast 往返），
         # 极快的新指令会被误判为"运行中"而拒绝（实测能稳定复现）。
         _mark_run_finished(session_id)
-        await consumer.send_envelope(EventType.RUN_COMPLETED, completed_payload)
+        try:
+            await consumer.send_envelope(EventType.RUN_COMPLETED, completed_payload)
+        except (RuntimeError, OSError):
+            Log.debug(f"[Agent] 运行完成时原连接已关闭 session={session_id}")
         await _broadcast_session_event(session_id, EventType.RUN_COMPLETED, completed_payload)
         # 首次会话结束后自动生成标题（不阻塞运行终态的送达）。
         if str(session_title or "").strip() in ("", "新会话"):
@@ -1352,12 +1378,21 @@ async def _stream_run(consumer, owner, session_id: str, run_id: int, resolved, p
         except Exception as delivery_error:
             Log.warning(f"[Agent] 失败回执直发中断 session={session_id}: {delivery_error}")
         await _broadcast_session_event(session_id, EventType.RUN_FAILED, failed_payload)
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
 
 
 async def handle_abort(consumer, data: Mapping[str, Any]) -> None:
     """中止当前会话正在进行的运行。"""
     task = _running_tasks.get(consumer.session_id)
     if task is None or task.done():
+        from src.apps.agent.services.workflow import cancel_delegation
+
+        payload = await database_sync_to_async(cancel_delegation)(consumer.user_id, consumer.session_id)
+        if payload:
+            await consumer.send_envelope(EventType.RUN_CANCELLED, payload)
+            return
         await consumer.send_envelope(EventType.ERROR, {
             "code": ErrorCode.NO_RUNNING_TASK,
             "message": "当前没有进行中的回答",
@@ -2008,7 +2043,8 @@ async def handle_compact(consumer, data: Mapping[str, Any]) -> None:
 
     from src.apps.agent.services import compaction
 
-    resolved = None
+    from src.apps.agent.llm import DEFAULT_CONTEXT_WINDOW
+
     session = await database_sync_to_async(repo.get_session)(owner, consumer.session_id)
     try:
         await database_sync_to_async(ensure_model_allowed)(
@@ -2029,6 +2065,7 @@ async def handle_compact(consumer, data: Mapping[str, Any]) -> None:
             owner, consumer,
             session_id=consumer.session_id,
             model=resolved.model,
+            window_tokens=resolved.context_window or DEFAULT_CONTEXT_WINDOW,
         )
     except Exception as error:  # noqa: BLE001 - 压缩失败要如实回报
         Log.exception(f"[Agent] 压缩失败 session={consumer.session_id}: {error}")

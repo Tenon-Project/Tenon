@@ -123,8 +123,7 @@ def test_created_user_without_permission_gets_default_user_role(
             patch.object(api, 'authz') as mock_authz, \
             patch.object(api, 'default_audit_publisher', Mock()), \
             patch.object(api, 'screenUtil', Mock()), \
-            patch.object(api, '_publish_user_event', Mock()), \
-            patch.object(api, '_invalidate_disabled_user_cache', Mock()):
+            patch.object(api, '_publish_user_event', Mock()):
         mock_authz.is_group_superuser.return_value = False
         mock_authz.is_superuser.return_value = True
         response = api.addUser(request)

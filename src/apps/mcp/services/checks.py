@@ -76,6 +76,8 @@ def verify_worker_payload(payload: dict) -> dict:
     subject_id = int(payload.get("subject_user_id") or 0)
     if subject_id <= 0:
         raise CheckFailure("bad_payload")
+    if key.subject_user_id != subject_id:
+        raise CheckFailure("subject_invalid")
     subject = User.objects.filter(pk=subject_id, disable=False).first()
     if subject is None:
         raise CheckFailure("subject_invalid")

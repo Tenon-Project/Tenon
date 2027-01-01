@@ -168,6 +168,10 @@ class GatewayEventsConsumer:
                 client.xack(self.stream_key, self.group_name, entry_id)
             return True
 
+        if event_type == "node.inventory_reported":
+            # JSON 载荷不能声明宿主流编号或外层网关。
+            payload["_gateway_stream_id"] = entry_id.decode("ascii") if isinstance(entry_id,bytes) else str(entry_id)
+            payload["_gateway_stream_gateway_id"] = fields.get("gateway_id")
         handler = GATEWAY_EVENT_HANDLERS.get(event_type)
         if handler is not None:
             handler(node_uuid, payload)

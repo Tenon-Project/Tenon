@@ -129,7 +129,7 @@ def resolve_model(
         # "能不能用"，并会把消息展示给用户。
         raise ValueError(str(error)) from error
 
-    context_window = resolved.context_window or DEFAULT_CONTEXT_WINDOW
+    context_window = resolved.context_window
     # 展示名优先取目录里的 display_name（用户配置的友好名），
     # 其次模型标识，与选择器的口径保持一致。
     display_name = str(resolved.model_entry.get("display_name") or "").strip()
@@ -172,7 +172,7 @@ def list_available_models() -> list[dict[str, Any]]:
             "model_name": model_name,
             "selection_key": model_selection_key(provider_key, model_name),
             "display_name": str(item.get("display_name") or model_name),
-            "context_window": int(item.get("context_window") or DEFAULT_CONTEXT_WINDOW),
+            "context_window": int(item.get("context_window") or 0),
             "supports_tools": bool(item.get("supports_tools")),
             "input_types": list(item.get("input_types") or ["text"]),
             "supports_reasoning": bool(levels),

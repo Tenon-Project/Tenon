@@ -12,6 +12,7 @@ from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditCategorySpec,
     AuditModuleSpec,
+    BusinessLogKindSpec,
     MessageCategorySpec,
     MessageTemplateSpec,
     ModuleManifest,
@@ -99,6 +100,7 @@ class ModuleManifestRegistry:
         seen_guard_scopes: set[str] = set()
         seen_guard_sources: set[str] = set()
         seen_guard_assessors: set[str] = set()
+        seen_business_log_kinds: set[tuple[str, str]] = set()
 
         try:
             self.plugin_service_registry()
@@ -299,7 +301,33 @@ class ModuleManifestRegistry:
                 seen_guard_assessors.add(assessor.id)
                 if assessor.owner != manifest.module_id:
                     violations.append(ManifestViolation("GUARD_ASSESSOR_OWNER_MISMATCH", assessor.id, manifest.module_id))
+
+            for log_kind in manifest.business_log_kinds:
+                key = (log_kind.owner, log_kind.kind)
+                if key in seen_business_log_kinds:
+                    violations.append(ManifestViolation("DUP_BUSINESS_LOG_KIND", f"{log_kind.owner}.{log_kind.kind}", manifest.module_id))
+                seen_business_log_kinds.add(key)
+                if log_kind.owner != manifest.module_id:
+                    violations.append(ManifestViolation("BUSINESS_LOG_KIND_OWNER_MISMATCH", log_kind.kind, manifest.module_id))
+                _validate_i18n_keys(
+                    violations,
+                    manifest.module_id,
+                    f"{log_kind.owner}.{log_kind.kind}",
+                    (("label_key", log_kind.label_key),),
+                )
         return violations
+
+    def business_log_kind_specs(self) -> tuple[BusinessLogKindSpec, ...]:
+        """返回所有模块 manifest 声明的业务日志类别规格。"""
+        return tuple(spec for m in self._manifests for spec in m.business_log_kinds)
+
+    def get_business_log_kind(self, owner: str, kind: str) -> BusinessLogKindSpec | None:
+        """按 owner 和 kind 查找业务日志类别规格。"""
+        for m in self._manifests:
+            for spec in m.business_log_kinds:
+                if spec.owner == owner and spec.kind == kind:
+                    return spec
+        return None
 
     def urlpatterns(self):
         """按 manifest 声明的 URL 前缀聚合各模块路由。

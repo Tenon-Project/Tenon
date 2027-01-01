@@ -229,7 +229,8 @@ def _impl_write_access_log(
 
     module, module_key, module_params = _coerce_i18n(module, module_key, module_params, "module")
     content, content_key, content_params = _coerce_i18n(content, content_key, content_params, "content")
-    Access_Log.objects.create(
+    from src.apps.audit.services.events import create_audit_row
+    create_audit_row("access",
         user=user,
         ip=ip,
         module=module,
@@ -305,7 +306,8 @@ def _impl_write_system_log(
     request_context = _request_context(request)
     module, module_key, module_params = _coerce_i18n(module, module_key, module_params, "module")
     content, content_key, content_params = _coerce_i18n(content, content_key, content_params, "content")
-    System_Log.objects.create(
+    from src.apps.audit.services.events import create_audit_row
+    create_audit_row("system",
         level=level,
         module=module,
         module_key=module_key,
@@ -425,7 +427,8 @@ def _impl_write_audit(
     action, action_key, action_params = _coerce_i18n(action, action_key, action_params, "action")
     module, module_key, module_params = _coerce_i18n(module, module_key, module_params, "module")
     content, content_key, content_params = _coerce_i18n(content, content_key, content_params, "content")
-    Audit.objects.create(
+    from src.apps.audit.services.events import create_audit_row
+    create_audit_row("operation",
         user=user,
         action=action,
         action_key=action_key,
@@ -503,7 +506,8 @@ def _impl_write_file_change_log(
     user = _resolve_user(user)
     request_context = _request_context(request)
     action, action_key, action_params = _coerce_i18n(action, action_key, action_params, "action")
-    FileChange_Log.objects.create(
+    from src.apps.audit.services.events import create_audit_row
+    create_audit_row("file",
         user=user,
         action=action,
         action_key=action_key,
@@ -544,7 +548,8 @@ def _impl_write_user_session_log(user_id: int, action: int, ip: str | HttpReques
     if request is not None:
         ip = getClientIp(request)
     user = get_user_by_id(user_id)
-    User_Session_Log.objects.create(
+    from src.apps.audit.services.events import create_audit_row
+    create_audit_row("user",
         user=user,
         action=action,
         ip=ip,
@@ -586,7 +591,8 @@ def _impl_write_node_session_log(node_uuid, action: int, ip: str | HttpRequest |
     if node is None:
         Log.warning(f"跳过节点会话审计：节点不存在 uuid={node_uuid}")
         return None
-    Node_Session_Log.objects.create(
+    from src.apps.audit.services.events import create_audit_row
+    create_audit_row("node",
         node=node,
         action=action,
         ip=ip,

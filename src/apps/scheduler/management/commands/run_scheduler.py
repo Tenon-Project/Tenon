@@ -171,8 +171,13 @@ class Command(BaseCommand):
 
         register_builtin_scheduler_jobs(runner)
         self.stdout.write(self.style.SUCCESS("Tenon scheduler starting"))
+        from src.apps.audit.services.delivery import start_if_enabled, stop_if_running
+
         try:
+            start_if_enabled()
             runner.run_forever()
         finally:
-            # 退出时显式释放独立的插件调度 Redis 锁，避免重启后工作区续租受阻塞直至 TTL 过期。
-            _stop_plugin_scheduler_adapter()
+            try:
+                _stop_plugin_scheduler_adapter()
+            finally:
+                stop_if_running()

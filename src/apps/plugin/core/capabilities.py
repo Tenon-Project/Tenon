@@ -234,11 +234,13 @@ def _build_node_scope(manifest: dict, permissions: Iterable[str]) -> NodeScopeGr
 
 def _build_storage_quota(manifest: dict) -> StorageQuotaConfig | None:
     """从 manifest 的 storage 声明构建存储配额配置，未声明时返回 None。"""
-    storage = manifest.get("storage") or None
-    if not storage:
+    storage = manifest.get("storage")
+    if storage is None:
         return None
+    if not isinstance(storage, dict):
+        raise ValueError("插件 storage 必须是对象")
     return StorageQuotaConfig(
-        bucket_quota_bytes=int(storage.get("bucket_quota_bytes") or 0),
+        bucket_quota_bytes=StorageQuotaConfig.parse_bucket_quota(storage),
         max_object_bytes=int(storage.get("max_object_bytes") or 0),
         allowed_content_types=tuple(str(item or "").strip() for item in storage.get("allowed_content_types") or () if str(item or "").strip()),
         retention_days=int(storage.get("retention_days") or 0),

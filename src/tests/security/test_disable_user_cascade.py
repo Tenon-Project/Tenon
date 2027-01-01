@@ -3,13 +3,11 @@ import time
 
 import pytest
 from django.test import TestCase, TransactionTestCase, override_settings
-from django.core.cache import cache
 
 from src.util.jwtUtils import (
     generate_access_token, generate_refresh_token, verify_token,
     blacklist_token, TokenBlacklisted, TokenExpired,
 )
-from src.util.cache_keys import CACHE_KEY_USER_DISABLED
 from src.apps.auth.models import UserLoginDevice
 from src.apps.auth.services.login_devices import revoke_all_user_sessions
 from src.apps.user_manager.models import User
@@ -101,12 +99,11 @@ class RevokeAllUserSessionsTest(TransactionTestCase):
 class DisabledUserJwtRejectedTest(TestCase):
     """禁用用户的 JWT 在 HTTP 中间件被拒绝 (403)"""
 
-    def test_disabled_user_cache_key_invalidated(self):
-        """禁用用户的缓存状态被正确解析（缓存失效后仍可读）。"""
+    def test_disabled_user_state_is_read_from_db(self):
+        """禁用状态按主库权威记录即时解析。"""
         user = _create_user("cascade_disabled_jwt")
         user.disable = True
         user.save(update_fields=["disable"])
-        cache.delete(f"{CACHE_KEY_USER_DISABLED}:{user.id}")
         from src.middleware.AuthMiddleware import AuthMiddleware
         state = AuthMiddleware._resolve_user_state(user.id)
         self.assertTrue(state)

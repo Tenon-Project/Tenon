@@ -10,7 +10,7 @@ from src.apps.node_manager.services.telemetry_schemas import (
     parse_node_refresh_info_payload,
     parse_telemetry_payload,
 )
-from src.apps.node_manager.utils.nodeUtil import dedupe_disk_partitions
+from src.apps.node_manager.utils.nodeUtil import dedupe_disk_partitions, update_hardware
 from src.util.datetime_utils import parse_datetime_as_aware
 from src.util.logger import Log
 
@@ -30,6 +30,7 @@ def _persist_refresh_info(node_pk: object, payload: NodeRefreshInfoPayload, boot
         base_info.core_count = payload.core_count
         base_info.processor_count = payload.processor_count
         base_info.memory_total = payload.memory_total
+        update_hardware(base_info, payload.cpu_model, payload.storage_total_bytes, payload.storage_free_bytes, payload.disks)
 
         if payload.disks is not None:
             # 同一设备可被多次挂载（bind mount），每个设备只同步一条记录。
@@ -79,6 +80,7 @@ def _persist_refresh_info(node_pk: object, payload: NodeRefreshInfoPayload, boot
                     "id_like": list(profile["id_like"]), "version_id": str(profile["version_id"]),
                     "version_codename": str(profile["version_codename"]), "pretty_name": str(profile["pretty_name"]),
                     "init_system": str(profile["init_system"]), "package_manager": str(profile["package_manager"]),
+                    "openwrt_target":str(profile.get("openwrt_target",""))[:96],"openwrt_arch":str(profile.get("openwrt_arch",""))[:48],"kernel_vermagic":str(profile.get("kernel_vermagic",""))[:128],
                     "execution_identity": str(profile["execution_identity"]), "elevated": bool(profile["elevated"]),
                     "supports_sudo": bool(profile["supports_sudo"]), "capabilities": list(profile["capabilities"]),
                     "support_state": str(profile["support_state"]),
@@ -137,6 +139,7 @@ def _update_cached_base_info(base_info: Node_BaseInfo, payload: NodeRefreshInfoP
     base_info.core_count = payload.core_count
     base_info.processor_count = payload.processor_count
     base_info.memory_total = payload.memory_total
+    update_hardware(base_info, payload.cpu_model, payload.storage_total_bytes, payload.storage_free_bytes, payload.disks)
 
 
 class TelemetryIngestService:

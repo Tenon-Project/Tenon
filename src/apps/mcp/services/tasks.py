@@ -370,12 +370,12 @@ def handle_mcp_call_tool(payload: dict):
         if cc_acquired:
             _key_service.release_concurrent(client_id)
     outcome = str(result.outcome.value)
-    payload_err = str(dict(result.payload or {}).get("error") or "")[: _MAX_ERROR_TEXT]
     if outcome == "success":
         return persist_final({"status": "ok", "result": dict(result.payload or {})})
-    if outcome in ("denied", "timeout"):
-        return persist_final({"status": outcome, "error": payload_err or outcome})
-    return persist_final({"status": "failed", "error": payload_err or "failed"})
+    from src.apps.agent.services.tool_feedback import feedback_message, model_feedback
+
+    feedback = model_feedback(tool_name, result.payload, status=outcome)
+    return persist_final({"status": outcome, "error": feedback["error_code"], "message": feedback_message(feedback)})
 
 
 __all__ = ["ASYNC_RESULT_TTL", "MCP_QUEUE", "MCP_TASK_TYPE", "build_result_scope", "handle_mcp_call_tool"]

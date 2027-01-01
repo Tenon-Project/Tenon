@@ -100,6 +100,27 @@ class TestFailClosedWithoutIdentity:
 class TestInvalidSchemaBehavior:
     """handler 未注册 → sync 分支 tool_not_found（防枚举）。"""
 
+    @pytest.mark.parametrize("risk", [RiskLevel.READ, RiskLevel.DANGER])
+    def test_bad_arguments_return_field_messages_without_dispatch(self, risk):
+        subject = tc._new_subject("cb-invalid")
+        tc._grant_use_agent(subject)
+        key, _ = tc._make_api_key(subject, subject, name="cb-invalid-key")
+        mcp_auth.set_current_identity(tc._issue_identity(key, subject, level="system"))
+        registry.register_tool_specs(
+            tc._GUARD_MODULE, (tc._call_spec("check_fields", risk, handler=tc._danger_handler),),
+        )
+        before = TaskQueue.queue_length("mcp")
+        result = asyncio.run(cb._on_call_tool(None, _params("check_fields", {"value": 1, "other": "private-input"})))
+        assert result.is_error
+        message = result.content[0].text
+        assert not message.startswith("{") and "private-input" not in message
+        assert "value must have type string, but received integer" in message
+        assert "other is not accepted" in message
+        from src.apps.agent.models import AgentToolCall
+        audit = AgentToolCall.objects.get(tool_name="check_fields", user_id=subject.pk)
+        assert audit.status == "failed" and audit.metadata["mcp_client_id"] == key.client_id
+        assert TaskQueue.queue_length("mcp") == before
+
     def test_stale_row_call_returns_tool_not_found(self) -> None:
         """验证调用未注册工具时返回 ``tool_not_found``。"""
         subject = tc._new_subject("cb-stale")

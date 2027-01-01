@@ -8,6 +8,7 @@ from threading import BoundedSemaphore
 
 import httpx2
 
+from src.apps.agent.services.mcp_endpoint import resolve_endpoint
 from src.apps.core.validation.network_rules import ResolvedOutboundUrl, SSRFBlockedError, resolve_outbound_url
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -38,7 +39,7 @@ class BoundedResponseStream(httpx2.AsyncByteStream):
 
 
 class PublicMcpTransport(httpx2.AsyncBaseTransport):
-    """只连接已验证公网 IP，保留原始域名进行 TLS 校验。"""
+    """只连接已验证的 IP，保留原始域名进行 TLS 校验。"""
 
     def __init__(self, target: ResolvedOutboundUrl) -> None:
         """创建不继承环境代理的有界连接池。"""
@@ -52,9 +53,9 @@ class PublicMcpTransport(httpx2.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         """限制每个请求的源，将 TCP 地址替换为固定解析结果。"""
         if (
-            request.url.scheme != "https"
+            request.url.scheme != self.target.scheme
             or request.url.host.lower().rstrip(".") != self.target.host
-            or (request.url.port or 443) != self.target.port
+            or (request.url.port or (443 if self.target.scheme == "https" else 80)) != self.target.port
             or request.url.userinfo
         ):
             raise SSRFBlockedError("MCP 请求不能离开已验证的服务地址")
@@ -82,11 +83,14 @@ class PublicMcpTransport(httpx2.AsyncBaseTransport):
 
 
 async def public_mcp_transport(endpoint_url: str) -> PublicMcpTransport:
-    """在线程池解析公网地址，不阻塞异步协议会话。"""
+    """在线程池解析服务地址，不阻塞异步协议会话。"""
     if not _DNS_SLOTS.acquire(blocking=False):
         raise SSRFBlockedError("MCP 地址解析请求过多，请稍后重试")
     try:
-        future = _DNS_EXECUTOR.submit(resolve_outbound_url, endpoint_url, allow_schemes=("https",))
+        if endpoint_url.lower().startswith("http://"):
+            future = _DNS_EXECUTOR.submit(resolve_endpoint, endpoint_url)
+        else:
+            future = _DNS_EXECUTOR.submit(resolve_outbound_url, endpoint_url, allow_schemes=("https",))
     except RuntimeError:
         _DNS_SLOTS.release()
         raise

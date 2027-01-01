@@ -367,6 +367,55 @@ class TestValidateTokenSession(TestCase):
         )
         validate_token_session(payload)
 
+    def test_http_session_and_user_status_share_one_authoritative_query(self):
+        from django.db import connection
+        from django.test import RequestFactory
+        from django.test.utils import CaptureQueriesContext
+        from src.apps.auth.models import UserLoginDevice
+        from src.apps.core.contracts.auth import AuthPrincipal
+        from src.apps.user_manager.models import User
+        from src.middleware.AuthMiddleware import AuthMiddleware
+        from src.util.jwtUtils import generate_access_token
+
+        session_id = _uuid.uuid4()
+        UserLoginDevice.objects.create(
+            user=self.user, session_id=session_id, device_name="test",
+            access_jti="joined-jti", refresh_jti="refresh",
+        )
+        token = generate_access_token(
+            self.user.pk, self.user.userName,
+            session_id=str(session_id), jti="joined-jti",
+        )
+
+        def authenticate(path):
+            request = RequestFactory().get(path, HTTP_AUTHORIZATION=f"Bearer {token}")
+            request.request_id = "joined-session"
+            request._log_context_tokens = []
+            middleware = AuthMiddleware(lambda req: None)
+            with (
+                patch.object(AuthMiddleware, "_is_public_plugin_route", return_value=False),
+                patch("src.apps.auth.services.login_devices.touch_login_device"),
+                patch("src.apps.auth.service.build_principal_from_payload",
+                      return_value=AuthPrincipal.from_user(user_id=self.user.pk, username="admin")),
+                CaptureQueriesContext(connection) as queries,
+            ):
+                response = middleware.process_request(request)
+            assert len(queries) == 1, queries.captured_queries
+            assert "JOIN" in queries.captured_queries[0]["sql"].upper()
+            return response
+
+        paths = ("/api/dashboard/statistics", "/api/plugins/test/static/dist/test.js")
+        for path in paths:
+            assert authenticate(path) is None
+        # Direct DB changes simulate an independent process without a cache hook.
+        User.objects.filter(pk=self.user.pk).update(disable=True)
+        for path in paths:
+            assert authenticate(path).status_code == 403
+        User.objects.filter(pk=self.user.pk).update(disable=False)
+        UserLoginDevice.objects.filter(session_id=session_id).update(revoked_at=timezone.now())
+        for path in paths:
+            assert authenticate(path).status_code == 401
+
     def test_refresh_token_no_touch(self):
         """refresh token 校验不应触发设备活跃时间更新。"""
         from src.apps.auth.services.login_devices import validate_token_session

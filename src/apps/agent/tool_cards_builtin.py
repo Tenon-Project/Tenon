@@ -23,6 +23,8 @@ from src.apps.agent.tool_card_registry import register_agent_tool_card
 #: （tool_names/operation_ids），要么声明在本集合；两侧都不在即视为断链
 #: （渲染面漏配）。工具增删时必须同步维护本集合。
 GENERIC_CARD_TOOL_NAMES: frozenset[str] = frozenset({
+    "maintenance_list", "maintenance_detail", "maintenance_timeline",
+    "maintenance_submit", "maintenance_cancel", "maintenance_release",
     # 提问阻塞与上下文管理
     "ask_user", "compact_context", "context_status",
     # 技能管理
@@ -30,7 +32,7 @@ GENERIC_CARD_TOOL_NAMES: frozenset[str] = frozenset({
     # 目标与计划
     "goal_advance", "goal_create", "goal_status", "read_plan", "update_plan",
     # 子代理编排
-    "interrupt_subagent", "list_subagent_profiles", "list_subagents",
+    "interrupt_subagent", "steer_subagent", "list_subagent_profiles", "list_subagents",
     "spawn_subagent", "wait_subagent",
     # 记忆
     "memory_forget", "memory_recall", "memory_save",
@@ -72,7 +74,7 @@ _CARD_SPECS: tuple[
     # 同属"命令执行/回执"形态，共用结果卡。
     ("CommandResultToolCard", (
         "command_execute", "command_status",
-        "dev_command_run", "dev_result",
+        "dev_command_run", "dev_result", "workspace_python", "workspace_render",
         "panel_execute_command", "panel_operation_status",
     ), ("execute_command", "get_command_result"), 95, ()),
     ("CommandHistoryToolCard", ("command_history",), ("list_command_history",), 90, ()),
@@ -90,7 +92,7 @@ _CARD_SPECS: tuple[
         "workspace_mkdir", "workspace_move", "workspace_delete",
     ), ("list_files",), 90, ()),
     ("ReadFileToolCard", (
-        "dev_file_read", "panel_read_file", "file_inspect", "workspace_read",
+        "dev_file_read", "panel_read_file", "file_inspect", "workspace_read", "workspace_view_image",
     ), ("read_file",), 90, ()),
     ("UploadApprovalToolCard", (), ("upload_file",), 95, ()),
     ("DownloadApprovalToolCard", (), ("download_file",), 95, ()),

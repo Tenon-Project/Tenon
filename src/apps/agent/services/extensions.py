@@ -109,7 +109,7 @@ def _apply_mcp_credential(server: AgentMcpServer, data: Mapping[str, object]) ->
                 server,
                 str(credential["value"]),
                 header_name=str(credential.get("header_name") or "Authorization"),
-                header_prefix=str(credential.get("header_prefix") or "Bearer"),
+                header_prefix=str(credential.get("header_prefix", "Bearer")),
             )
     except McpCredentialError as error:
         raise ValueError(str(error)) from error
@@ -126,6 +126,10 @@ def create_extension(user: User, kind: ExtensionKind, payload: Mapping[str, obje
     """创建单一范围扩展，同值重试返回同一对象，异值冲突。"""
     data = dict(payload)
     owner = scope_owner(user, kind, str(data.get("scope", "user")))
+    if kind == "mcp":
+        from src.apps.agent.services.mcp_stdio import check_target
+
+        check_target(user, data["transport_type"], data.get("metadata") or {})
     selected = _validate_skill_tools(user, data.get("allowed_tools", [])) if kind == "skill" else ()
     raw_key = str(data.get("idempotency_key") or "")
     request_key = hashlib.sha256(f"extension:{kind}:{user.pk}:{raw_key}".encode()).hexdigest() if raw_key else None
@@ -145,6 +149,9 @@ def create_extension(user: User, kind: ExtensionKind, payload: Mapping[str, obje
                 record = repo.create_skill(owner=owner, creation_hash=fingerprint, skill_key=str(data["skill_key"]), display_name=str(data["display_name"]), description=str(data.get("description") or ""), prompt_template=str(data.get("prompt_template") or ""), allowed_tools=selected, enabled=bool(data.get("enabled", True)), idempotency_key=request_key)
             else:
                 record = repo.create_mcp_server(owner=owner, creation_hash=fingerprint, server_key=str(data["server_key"]), display_name=str(data["display_name"]), transport_type=str(data["transport_type"]), endpoint_url=str(data.get("endpoint_url") or ""), metadata=dict(data.get("metadata") or {}), enabled=bool(data.get("enabled", True)), idempotency_key=request_key)
+            if kind == "skill" and "procedure_source" in data:
+                record.metadata = {"procedure_source": data["procedure_source"]}
+                record.save(update_fields=["metadata"])
             if kind == "mcp":
                 _apply_mcp_credential(record, data)
             _audit(user, record, kind)
@@ -171,12 +178,33 @@ def update_extension(user: User, kind: ExtensionKind, record_id: str, payload: M
         # 与本次传入值判定「最终是什么」——只校验本次字段会把
         # http→stdio 的转换漏掉。
         effective_transport = updates.get("transport_type", record.transport_type)
-        if effective_transport == "stdio" and ("credential" in data or data.get("clear_credential")):
+        effective_endpoint = str(updates.get("endpoint_url", record.endpoint_url))
+        effective_metadata = updates.get("metadata", record.metadata)
+        if updates.get("enabled", record.enabled) or "metadata" in updates:
+            from src.apps.agent.services.mcp_stdio import check_target
+
+            check_target(user, effective_transport, effective_metadata)
+        if effective_transport == "http" and not effective_endpoint:
+            raise ValueError("HTTP 连接必须提供服务地址")
+        if effective_transport == "stdio" and not effective_metadata.get("command"):
+            raise ValueError("stdio 连接必须提供沙箱启动命令")
+        if effective_transport == "stdio" and "credential" in data:
             raise ValueError("stdio 连接在沙箱内执行，不支持访问凭据")
     with transaction.atomic():
         updated = repo.update_skill(record.pk, owner=owner, expected_version=int(data["expected_version"]), **updates) if kind == "skill" else repo.update_mcp_server(record.pk, owner=owner, expected_version=int(data["expected_version"]), **updates)
         if kind == "mcp":
+            from src.apps.agent.services.mcp_credentials import has_credential
+
+            from urllib.parse import urlsplit
+
+            prior = urlsplit(record.endpoint_url)
+            target = urlsplit(updated.endpoint_url)
+            if ((prior.scheme, prior.hostname, prior.port or 443) != (target.scheme, target.hostname, target.port or 443)
+                    and not data.get("clear_credential") and not data.get("credential") and has_credential(updated)):
+                raise ValueError("服务地址已更换，请重新填写或清除原访问凭据")
             _apply_mcp_credential(updated, data)
+            if (updated.transport_type != "http" or not updated.endpoint_url.lower().startswith("https://")) and has_credential(updated):
+                raise ValueError("请先清除访问凭据，或使用 HTTPS 连接")
         _audit(user, updated, kind)
         return updated
 

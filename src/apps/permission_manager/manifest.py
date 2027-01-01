@@ -21,6 +21,7 @@ MODULE_MANIFEST = ModuleManifest(
             "permissions",
             "api/permissions/",
             permission=PermissionRequirement.any("permission.read", "permission.manage", "permission.inspect"),
+            admission_class="base",
         ),
     ),
     scheduler_jobs=(

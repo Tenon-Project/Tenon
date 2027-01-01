@@ -4754,6 +4754,7 @@ class PluginManagerTests(BaseTestCase):
 
         result = self.manager.reload_plugin('p1', operation='hot_reload')
 
+        self.manager._create_install_snapshot.assert_not_called()
         self.assertIs(result, runtime_plugin)
         self.manager._unload_runtime_plugin.assert_called_once_with('p1')
         self.manager.unload_plugin.assert_not_called()
@@ -4779,6 +4780,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager._finish_lifecycle_run = MagicMock()
         self.manager._create_install_snapshot = MagicMock()
         self.assertIs(self.manager.reload_plugin('p1', operation='hot_reload'), runtime_plugin)
+        self.manager._create_install_snapshot.assert_not_called()
         self.manager._unload_runtime_plugin.assert_called_once_with('p1')
         db_plugin.refresh_from_db()
         self.assertEqual(db_plugin.status, 'enabled')

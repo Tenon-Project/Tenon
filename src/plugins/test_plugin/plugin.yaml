@@ -11,7 +11,28 @@ dependencies:
   - id: example_plugin
     version: ">=1.0.0"
 
+gateway_services:
+  - name: docs
+    mode: static
+    protocols: [http, websocket]
+    access: login
+    entry: { kind: path, binding: docs_path }
+    target: { kind: direct, binding: docs_backend }
+  - name: preview
+    mode: dynamic
+    protocols: [http, websocket]
+    access: resource
+    authorize: preview_access
+    entry: { kind: subdomain, binding: apps_zone }
+    target: { kind: node, binding: owned_endpoint }
+
 permissions:
+  - permission: gateway.service.declare
+    purpose: { zh-CN: 声明测试服务, en: Declare test services }
+    effect: { zh-CN: 允许管理员配置服务入口, en: Allow administrators to configure service routes }
+  - permission: gateway.route.dynamic
+    purpose: { zh-CN: 注册预览服务, en: Register preview services }
+    effect: { zh-CN: 按资源管理预览入口, en: Manage preview routes per resource }
   - permission: event.subscribe
     purpose: { zh-CN: 订阅测试事件和节点事件, en: Subscribe to test and node events }
     effect: { zh-CN: 记录事件隔离行为, en: Record event isolation behavior }

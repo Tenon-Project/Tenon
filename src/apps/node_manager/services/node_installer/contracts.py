@@ -195,6 +195,8 @@ class InstallPlan:
 
     pip_index_url: str = ""
     pip_netrc_path: str = ""
+    os_repo_dir: str = ""
+    os_repo_manager: str = ""
 
     @property
     def panel_ca_path(self) -> str:

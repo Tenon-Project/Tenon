@@ -440,6 +440,7 @@ class BasePlugin(ABC):
         resource_scope: str = '',
         resource_param: str = '',
         download_stream: bool = False,
+        admission_class: str = 'standard',
     ):
         """注册插件 HTTP API 路由（需要 api.route 权限；signed_webhook 需显式声明 api.route.signed_webhook）。"""
         BasePlugin._require_permission(self, 'api.route')
@@ -462,6 +463,7 @@ class BasePlugin(ABC):
             webhook_verifier=webhook_verifier,
             resource_scope=resource_scope,
             resource_param=resource_param,
+            admission_class=admission_class,
             **({'download_stream':True} if download_stream else {}),
         )
 

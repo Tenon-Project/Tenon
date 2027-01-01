@@ -30,6 +30,7 @@ from src.apps.agent.services.user_preferences import AgentPreferenceSerializer
 from src.apps.agent.serializers import (
     AgentCatalogQuerySerializer,
     AgentWorkflowQuerySerializer,
+    AgentSteerSerializer,
     AgentExtensionInstallSerializer,
     AgentExtensionInstallCancelSerializer,
     AgentToolCatalogQuerySerializer,
@@ -41,6 +42,8 @@ from src.apps.agent.serializers import (
     AgentAuditQuerySerializer,
     AgentAuditBodyQuerySerializer,
     AgentMcpCreateSerializer,
+    McpDiscoveryQuery,
+    McpDiscoveryRequest,
     AgentMcpUpdateSerializer,
     AgentMessageListResponseSerializer,
     AgentMessagesQuerySerializer,
@@ -283,6 +286,11 @@ class AgentSessionWorkflowAPIView(SerializerAPIView):
 
     permission_classes=[HasCapability("agent.use")]
     query_serializer_classes={"get":AgentWorkflowQuerySerializer}
+    request_serializer_classes={"post": AgentSteerSerializer}
+
+    @extend_schema(request=AgentSteerSerializer, responses=AgentOperationResponseSerializer)
+    def post(self, request, session_id: int):
+        return sessions_api.steer_run(request, session_id)
     response_serializer_class=AgentOperationResponseSerializer
 
     @extend_schema(responses=AgentOperationResponseSerializer)
@@ -544,6 +552,18 @@ class AgentMcpServerDetailAPIView(SerializerAPIView):
     def delete(self, request, server_id: str):
         """删除 MCP 连接。"""
         return catalog_api.mcp_server_detail(request, server_id)
+
+
+class AgentMcpDiscoveryAPIView(SerializerAPIView):
+    query_serializer_classes = {"get": McpDiscoveryQuery}
+    request_serializer_classes = {"post": McpDiscoveryRequest}
+    response_serializer_class = AgentOperationResponseSerializer
+
+    def post(self, request, server_id: str):
+        return catalog_api.mcp_discovery(request, server_id)
+
+    def get(self, request, server_id: str):
+        return catalog_api.mcp_discovery(request, server_id)
 
 
 class AgentMcpToolsAPIView(SerializerAPIView):

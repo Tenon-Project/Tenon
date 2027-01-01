@@ -1976,7 +1976,9 @@ def plugin_diagnostics(plugin_id: str) -> dict:
     )
 
     latest_build = PluginBuildArtifact.objects.filter(plugin=plugin).order_by("-created_at").first()
-    latest_snapshot = PluginInstallSnapshot.objects.filter(plugin=plugin).order_by("-created_at").first()
+    latest_snapshot = (PluginInstallSnapshot.objects.filter(plugin=plugin)
+                       .only("version", "package_hash", "created_at")
+                       .order_by("-created_at").first())
     latest_lifecycle = PluginLifecycleRun.objects.filter(plugin=plugin).order_by("-created_at").first()
     latest_lifecycle_history = PluginLifecycleHistory.objects.filter(plugin_name=plugin.name).order_by("-created_at").first()
     latest_devtools_job = PluginDevtoolsJob.objects.filter(plugin_name=plugin.name).order_by("-created_at").first()

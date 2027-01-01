@@ -48,10 +48,12 @@ def test_real_model_calls_load_unload_and_prepare_refresh(actors) -> None:
                 assert {"load_skill", "unload_skill", "skill_runtime_probe"} <= names
                 return ModelResponse(parts=[ToolCallPart("load_skill", {"skill_id": record.pk}, tool_call_id="load")])
             if step == 2:
+                assert "SKILL_RUNTIME_SENTINEL" in info.instructions
                 assert "read_plan" in names and "skill_runtime_probe" not in names
                 assert "SKILL_RUNTIME_SENTINEL" in str(messages)
                 return ModelResponse(parts=[ToolCallPart("unload_skill", {}, tool_call_id="unload")])
             if step == 3:
+                assert "SKILL_RUNTIME_SENTINEL" not in info.instructions
                 assert "skill_runtime_probe" in names
                 return ModelResponse(parts=[ToolCallPart("skill_runtime_probe", {}, tool_call_id="probe")])
             return ModelResponse(parts=[TextPart("技能流程已核对。")])
@@ -111,7 +113,7 @@ def test_create_skill_tool_persists_only_personal_and_retries_same_request(actor
 
     first, replay, invalid = asyncio.run(call())
     assert first["id"] == replay["id"]
-    assert invalid["error"]
+    assert "scope is not accepted" in invalid
     record = AgentSkill.objects.get()
     assert record.owner_id == user.pk and record.scope == "user"
     assert record.prompt_template == "按证据检查计划。"
@@ -126,3 +128,35 @@ def test_render_profile_preserves_persona_and_skill_state(actors) -> None:
     assert rebuilt.persona_instructions == "PERSONA_SENTINEL"
     assert rebuilt.skill_catalog == "SKILL_CATALOG_SENTINEL"
     assert rebuilt.skill_state is profile.skill_state
+
+
+def test_procedure_sources_require_success_in_the_current_run(actors):
+    from src.apps.agent.models import AgentToolCall
+    from src.apps.agent.tools.skills import _create
+
+    user = actors["owner"]
+    session = repo.create_session(user)
+    run = repo.create_run(session.pk)
+    context = ToolContext(user=user, user_id=user.pk, session_id=session.pk, run_id=run.pk)
+    args = {"name": "workflow-review", "idempotency_key": "verified-procedure",
+            "instructions": "Review the plan and verify its current version.",
+            "evidence_tools": ["read_plan", "read_plan"], "allowed_tools": ["read_plan"]}
+
+    def record(target, status, result):
+        return AgentToolCall.objects.create(user=user, session=session, run=target,
+            tool_name="read_plan", status=status, result_redacted=result)
+
+    first = record(run, "completed", {"version": 2})
+    record(run, "failed", {})
+    record(run, "completed", {"status": "queued"})
+    record(repo.create_run(session.pk), "completed", {"version": 3})
+    with pytest.raises(ValueError):
+        _create(args, context)
+    assert not AgentSkill.objects.filter(skill_key=args["name"]).exists()
+    last = record(run, "completed", {"version": 4})
+    result = _create(args, context)
+    assert _create(args, context)["id"] == result["id"]
+    saved = AgentSkill.objects.get(pk=result["id"])
+    assert saved.metadata == {"procedure_source": {"run_id": run.pk, "tool_call_ids": [first.pk, last.pk]}}
+    with pytest.raises(ValueError):
+        _create({**args, "instructions": "Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456"}, context)

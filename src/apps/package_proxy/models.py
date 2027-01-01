@@ -129,6 +129,9 @@ class Mirror(models.Model):
         help_text="用户名/密码或 token 的加密 JSON；只存密文，不回显",
     )
     has_credentials = models.BooleanField("配置了凭证", default=False)
+    proxy_url = models.CharField("单源代理地址", max_length=500, blank=True, default="")
+    encrypted_proxy_credentials = models.TextField(blank=True, default="", editable=False)
+    has_proxy_credentials = models.BooleanField(default=False)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 

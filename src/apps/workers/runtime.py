@@ -44,6 +44,7 @@ DEFAULT_EMBEDDED_QUEUES = (
     "plugin-execution",
     "plugin-cleanup",
     "plugin-materialization",
+    "os_package_preheat",
 )
 DEFAULT_STANDALONE_QUEUES = (
     "default",
@@ -72,6 +73,7 @@ DEFAULT_STANDALONE_QUEUES = (
     "plugin-execution",
     "plugin-cleanup",
     "plugin-materialization",
+    "os_package_preheat",
 )
 _embedded_scheduler_lock = threading.Lock()
 _embedded_scheduler: SchedulerRunner | None = None
@@ -119,10 +121,34 @@ def resolve_embedded_worker_queues() -> tuple[str, ...]:
     return queues or DEFAULT_EMBEDDED_QUEUES
 
 
+def worker_queue_lanes(queues, *, max_concurrent: int | None = None) -> tuple[tuple[str, int], ...]:
+    """先保留每个队列一个消费者，仅为中央 PyPI 队列增加有界并发。"""
+    limits = {"package_proxy": "TENON_PACKAGE_PROXY_WORKERS", "package_download": "TENON_PACKAGE_DOWNLOAD_WORKERS", "os_package_preheat": "TENON_OS_PREHEAT_WORKERS"}
+    slots = []
+    counts: dict[str, int] = {}
+    for queue in queues:
+        # 独立 Worker 显式重复队列的既有用法仍然有效。
+        count = counts.get(queue, 0) + 1
+        if queue in limits and count > (8 if queue=="os_package_preheat" else 4):
+            continue
+        counts[queue] = count
+        slots.append((queue, count))
+    for queue in counts:
+        if queue not in limits:
+            continue
+        try:
+            count = max(1, min(8 if queue=="os_package_preheat" else 4, int(os.getenv(limits[queue], "4" if queue=="os_package_preheat" else "2"))))
+        except ValueError:
+            Log.warning("无效的 PyPI worker 并发配置: {}", limits[queue])
+            count = 2
+        slots.extend((queue, index) for index in range(counts[queue] + 1, count + 1))
+    return tuple(slots if max_concurrent is None else slots[:max(1, max_concurrent)])
+
+
 def _embedded_consumers() -> tuple[tuple[str, ...], int]:
     """解析嵌入式 Worker 消费的队列与并发上限（plugin-scheduler 自动补齐依赖队列）。"""
     queues = resolve_embedded_worker_queues()
-    default = max(len(queues), 2)
+    default = max(len(worker_queue_lanes(queues)), 2)
     limit = max(1, int(os.getenv("TENON_EMBEDDED_WORKER_MAX_CONCURRENT") or default))
     selected = queues[:limit]
     if "plugin-scheduler" in selected:

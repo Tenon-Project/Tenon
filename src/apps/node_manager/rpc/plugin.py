@@ -96,6 +96,7 @@ class PluginRpcClient(DomainRpcBase):
         payload: Mapping[str, Any] | None = None,
         timeout_seconds: int = 30,
         actor_user_id: int | str | None = None,
+        output_batch_gateway: str | None = None,
     ) -> dict[str, Any]:
         """在节点上同步调用插件 action 并等待结果。
 
@@ -120,11 +121,40 @@ class PluginRpcClient(DomainRpcBase):
             payload=json_fallback_from_obj(payload_dict),
             timeout_seconds=int(timeout_seconds or 30),
         )
-        resp: plugin_pb2.PluginInvokeResponse = self._unary_sync(
-            node_uuid, f"{SVC}/Invoke", req, plugin_pb2.PluginInvokeResponse,
-            actor_user_id=actor_user_id,
-            timeout_ms=max(5000, int(timeout_seconds or 30) * 1000),
-        )
+        if output_batch_gateway is not None:
+            from src.apps.node_manager.rpc.registry import ensure_unary_ok
+            if type(payload_dict.get("output_batch_protocol")) is not int or payload_dict["output_batch_protocol"] != 1:
+                raise ValueError("output batch guard requires negotiated protocol")
+            gap_protocol = payload_dict.get("output_gap_protocol",0)
+            if type(gap_protocol) is not int or gap_protocol not in (0,1):
+                raise ValueError("invalid output gap guard protocol")
+            epoch = payload_dict.get("output_gap_conn_epoch")
+            if epoch is not None:
+                import re
+                from src.apps.core.business_logs.execution_binding import BINDING
+                if (not gap_protocol or not BINDING or action != f"plugin:{BINDING.process_runner}:probe" or type(epoch) is not str
+                        or re.fullmatch(r"[0-9]{1,16}-[0-9]{1,20}-[0-9a-f]{8}",epoch) is None):
+                    raise ValueError("invalid output gap probe guard")
+            guard = "32" if gap_protocol else "31"
+            if epoch is not None:
+                guard += ":" + epoch
+            result = self._client.invoke_unary_sync(
+                node_uuid, f"{SVC}/Invoke", req,
+                response_cls=plugin_pb2.PluginInvokeResponse,
+                actor_user_id=actor_user_id,
+                timeout_ms=max(5000, int(timeout_seconds or 30) * 1000),
+                gateway_addr=output_batch_gateway,
+                extra_metadata={"!tenon-internal-output-batch-min-version": guard},
+            )
+            resp = ensure_unary_ok(result, node_uuid=node_uuid, full_method=f"{SVC}/Invoke")
+        else:
+            if set(payload_dict) & {"output_batch_protocol","output_gap_protocol","output_gap_conn_epoch"}:
+                raise ValueError("output batch protocol requires guarded gateway")
+            resp = self._unary_sync(
+                node_uuid, f"{SVC}/Invoke", req, plugin_pb2.PluginInvokeResponse,
+                actor_user_id=actor_user_id,
+                timeout_ms=max(5000, int(timeout_seconds or 30) * 1000),
+            )
         result_data: Any = {}
         if resp.result_json:
             try:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import json
 import re
@@ -57,13 +58,14 @@ def _call_mcp_tool(endpoint_url: str, tool: str, arguments: Mapping[str, object]
     return asyncio.run(_invoke_mcp_tool(endpoint_url, tool, arguments, headers))
 
 
-async def _invoke_mcp_tool(endpoint_url: str, tool: str, arguments: Mapping[str, object], headers: dict[str, str]) -> str:
-    """在同一生命周期内完成握手、调用和连接清理。"""
+@asynccontextmanager
+async def mcp_client(endpoint_url: str, headers: dict[str, str]):
     from fastmcp import Client
     from fastmcp.client.transports import StreamableHttpTransport
-    from src.apps.agent.security.sanitizer import sanitize_payload, sanitize_text
 
     async with asyncio.timeout(_CALL_TIMEOUT_SECONDS - 5):
+        if headers and not endpoint_url.lower().startswith("https://"):
+            raise ValueError("访问凭据需要 HTTPS 连接")
         network = await public_mcp_transport(endpoint_url)
 
         def http_client_factory(**options: object) -> httpx2.AsyncClient:
@@ -75,9 +77,57 @@ async def _invoke_mcp_tool(endpoint_url: str, tool: str, arguments: Mapping[str,
 
         transport = StreamableHttpTransport(endpoint_url, httpx_client_factory=http_client_factory)
         async with network, Client(transport, timeout=50) as client:
+            yield client
+
+
+def _remote_detail(*items):
+    from src.apps.agent.security.sanitizer import sanitize_payload
+
+    def render(value):
+        if isinstance(value, Mapping):
+            return ", ".join(f"{key}: {render(item)}" for key, item in value.items()
+                             if key not in {"input", "input_value", "arguments", "traceback", "stack", "headers"})
+        if isinstance(value, list):
+            return ", ".join(render(item) for item in value)
+        return str(value)
+
+    lines = []
+    for item in items:
+        if item is None:
+            continue
+        if isinstance(item, str) and item.lstrip().startswith(("{", "[")):
+            try:
+                item = json.loads(item)
+            except (ValueError, RecursionError):
+                item = str(item)
+        line = render(sanitize_payload(item))
+        if line and line not in lines:
+            lines.append(line)
+    detail = "\n".join(lines)
+    return detail if len(detail) <= _MAX_RESULT_CHARS else detail[:_MAX_RESULT_CHARS] + "\n[truncated]"
+
+
+class McpToolFailure(ValueError):
+    def __init__(self, detail, rpc_code=None):
+        super().__init__("MCP 工具报告执行失败")
+        self.detail = detail
+        self.rpc_code = rpc_code
+
+
+async def _invoke_mcp_tool(endpoint_url: str, tool: str, arguments: Mapping[str, object], headers: dict[str, str]) -> str:
+    from src.apps.agent.security.sanitizer import sanitize_payload, sanitize_text
+
+    from mcp import MCPError
+
+    async with mcp_client(endpoint_url, headers) as client:
+        try:
             result = await client.call_tool_mcp(tool, dict(arguments))
+        except MCPError as error:
+            raise McpToolFailure(_remote_detail(error.message, error.data), error.code) from error
         if result.is_error:
-            raise ValueError("MCP 工具报告执行失败")
+            raise McpToolFailure(_remote_detail(result.structured_content, *(
+                block.text for block in result.content if block.type == "text"
+            )))
         parts: list[str] = []
         if result.structured_content is not None:
             parts.append(json.dumps(sanitize_payload(result.structured_content), ensure_ascii=False, allow_nan=False))
@@ -90,10 +140,10 @@ async def _invoke_mcp_tool(endpoint_url: str, tool: str, arguments: Mapping[str,
                 else:
                     parts.append(json.dumps(sanitize_payload(parsed), ensure_ascii=False, allow_nan=False))
             else:
-                parts.append(f"[MCP 内容类型暂不支持：{block.type}]")
+                parts.append(f"[Unsupported MCP content: {block.type}]")
         rendered = "\n".join(parts)
         if len(rendered) > _MAX_RESULT_CHARS:
-            rendered = rendered[:_MAX_RESULT_CHARS] + "\n…(已截断)"
+            rendered = rendered[:_MAX_RESULT_CHARS] + "\n[truncated]"
         return rendered
 
 
@@ -119,14 +169,20 @@ def _extract_stdio_result(stdout: str) -> str:
         if not isinstance(message, dict) or message.get("id") != 1:
             continue
         if "error" in message:
-            raise ValueError(f"MCP 工具报告执行失败: {message['error'].get('message', '')}" if isinstance(message.get("error"), dict) else "MCP 工具报告执行失败")
+            fault = message["error"]
+            if not isinstance(fault, dict):
+                raise ValueError("MCP 响应格式无效")
+            raise McpToolFailure(_remote_detail(fault.get("message"), fault.get("data")), fault.get("code"))
         result = message.get("result")
         if not isinstance(result, dict):
             raise ValueError("MCP 沙箱响应缺少结果")
-        if result.get("isError"):
-            raise ValueError("MCP 工具报告执行失败")
         parts: list[str] = []
         structured = result.get("structuredContent")
+        if result.get("isError"):
+            raise McpToolFailure(_remote_detail(structured, *(
+                block.get("text") for block in result.get("content") or ()
+                if isinstance(block, dict) and block.get("type") == "text"
+            )))
         if structured is not None:
             parts.append(json.dumps(sanitize_payload(structured), ensure_ascii=False, allow_nan=False))
         for block in result.get("content") or ():
@@ -134,7 +190,7 @@ def _extract_stdio_result(stdout: str) -> str:
                 parts.append(sanitize_text(str(block.get("text") or "")))
         rendered = "\n".join(parts)
         if len(rendered) > _MAX_RESULT_CHARS:
-            rendered = rendered[:_MAX_RESULT_CHARS] + "\n…(已截断)"
+            rendered = rendered[:_MAX_RESULT_CHARS] + "\n[truncated]"
         return rendered
     raise ValueError("MCP 沙箱未返回有效响应")
 
@@ -148,7 +204,8 @@ def _build_handler(server_id: int, server_key: str, version: int, tool: str) -> 
         from src.apps.auth.service import get_permissions, is_super_admin_user
         from src.apps.user_manager.models import User
 
-        if not context.user_id or not User.objects.filter(pk=context.user_id, disable=False).exists():
+        actor = User.objects.filter(pk=context.user_id, disable=False).first()
+        if actor is None:
             raise PermissionError("没有调用 MCP 工具的权限")
         server = AgentMcpServer.objects.filter(pk=server_id, version=version, enabled=True, deleted_at__isnull=True).first()
         if server is None or server.transport_type not in ("http", "stdio"):
@@ -158,32 +215,49 @@ def _build_handler(server_id: int, server_key: str, version: int, tool: str) -> 
         required = "agent.use" if server.scope == "user" else "agent.mcp.invoke"
         if not (is_super_admin_user(context.user_id) or required in get_permissions(context.user_id)):
             raise PermissionError("没有调用 MCP 工具的权限")
-        from src.apps.agent.services.mcp_credentials import resolve_headers
-        from src.apps.agent.services.mcp_sandbox import SandboxUnavailableError, resolve_stdio_command, run_stdio_session
+        from src.apps.agent.services.mcp_credentials import redact_echo, resolve_headers
+        from src.apps.agent.services import mcp_stdio
+        from src.apps.agent.services.mcp_sandbox import SandboxUnavailableError
 
+        headers = {}
         try:
             if server.transport_type == "stdio":
-                # stdio 只在独立沙箱容器内执行：镜像未配置或 Docker 不可用
-                # 时明确失败，绝不在面板宿主上起进程。
-                command = resolve_stdio_command(server)
-                receipt = run_stdio_session(command, [{
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {"name": tool, "arguments": dict(args)},
-                }])
+                receipt = mcp_stdio.run(
+                    server, actor, timeout_seconds=_CALL_TIMEOUT_SECONDS - 15, tool=tool,
+                    arguments=dict(args), allowed_nodes=context.scope_node_uuids,
+                )
                 if receipt.get("outcome") != "success":
-                    return {"outcome": "failed", "error": str(receipt.get("error") or "沙箱执行失败"), "retryable": False}
+                    return {"outcome": "failed", "error": str(receipt.get("error") or "沙箱执行失败"),
+                            "failure_code": "timeout" if receipt.get("timed_out") else receipt.get("failure_code") or "mcp_unavailable",
+                            "exit_code": receipt.get("exit_code"), "server": server_key, "retryable": False}
                 output = _extract_stdio_result(str(receipt.get("stdout") or ""))
             else:
-                output = _call_mcp_tool(server.endpoint_url, tool, dict(args), resolve_headers(server))
-        except (SandboxUnavailableError, ValueError) as error:
-            return {"outcome": "failed", "error": str(error), "retryable": False}
+                headers = resolve_headers(server)
+                output = redact_echo(_call_mcp_tool(server.endpoint_url, tool, dict(args), headers), headers)
+        except PermissionError:
+            raise
+        except McpToolFailure as error:
+            from src.apps.agent.security.sanitizer import sanitize_text
+
+            failure = {"outcome": "failed", "error": str(error), "failure_code": "mcp_tool_error",
+                       "server": server_key, "remote_tool": tool, "retryable": False,
+                       "upstream_detail": sanitize_text(redact_echo(error.detail, headers))}
+            if type(error.rpc_code) is int:
+                failure["rpc_code"] = error.rpc_code
+            return failure
+        except SandboxUnavailableError as error:
+            return {"outcome": "failed", "error": str(error), "retryable": False,
+                    "server": server_key, "failure_code": "sandbox_unavailable"}
         except Exception as error:
             # 日志带 server_key/version/tool 与异常类别：SSRF 阻断与网络
             # 失败、TLS 失败、上游 4xx/5xx 在排障时是完全不同的动作。
             Log.warning(f"[Agent] MCP 调用失败 server={server_key} version={version} tool={tool} type={type(error).__name__}")
-            return {"outcome": "failed", "error": "MCP 调用失败", "retryable": False}
+            code = "timeout" if isinstance(error, (TimeoutError, httpx2.TimeoutException)) else (
+                "mcp_protocol_error" if isinstance(error, ValueError) else "mcp_unavailable"
+            )
+            return {"outcome": "failed", "error": "MCP 调用失败", "retryable": False, "failure_code": code,
+                    "server": server_key, "remote_tool": tool, "transport": server.transport_type,
+                    "exception_type": type(error).__name__}
         return {"server": server_key, "tool": tool, "result": output}
 
     return _invoke
@@ -195,8 +269,6 @@ def _specs_for_server(server: "AgentMcpServer") -> tuple[ToolSpec, ...]:
     declared = metadata.get("tools") if isinstance(metadata.get("tools"), list) else []
     specs: list[ToolSpec] = []
     names: set[str] = set()
-    if len(declared) > 128:
-        raise ValueError("MCP 工具声明过多")
     for entry in declared:
         if not isinstance(entry, dict):
             continue

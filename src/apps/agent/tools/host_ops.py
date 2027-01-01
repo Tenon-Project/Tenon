@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import host_ops_data
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -21,16 +22,14 @@ CATEGORY = "host_panel"
 
 _IDEMPOTENCY_PROPERTY = {
     "type": "string",
-    "description": (
-        "幂等键，写操作必填。同键同参数返回已有回执，执行结果未知时先核实状态。"
-    ),
+    "description": PARAMETERS["write_key"],
     "minLength": 1,
     "maxLength": 96,
 }
 
 _PATH_PROPERTY = {
     "type": "string",
-    "description": "面板服务器上的文件或目录路径（绝对路径或相对面板工作目录）",
+    "description": PARAMETERS["panel_path"],
     "minLength": 1,
     "maxLength": 1024,
 }
@@ -127,7 +126,7 @@ HOST_OPS_TOOLS: tuple[ToolSpec, ...] = (
             "type": "object",
             "properties": {
                 "path": _PATH_PROPERTY,
-                "content": {"type": "string", "description": "完整文件内容（覆盖语义）", "maxLength": 262144},
+                "content": {"type": "string", "description": PARAMETERS["overwrite"], "maxLength": 262144},
                 "idempotency_key": _IDEMPOTENCY_PROPERTY,
             },
             "required": ["path", "content", "idempotency_key"],
@@ -165,8 +164,8 @@ HOST_OPS_TOOLS: tuple[ToolSpec, ...] = (
         parameters_schema={
             "type": "object",
             "properties": {
-                "command": {"type": "string", "description": "shell 命令原文", "minLength": 1, "maxLength": 4096},
-                "timeout_seconds": {"type": "integer", "description": "等待秒数（1-120，默认 30）", "minimum": 1, "maximum": 120},
+                "command": {"type": "string", "description": PARAMETERS["shell_source"], "minLength": 1, "maxLength": 4096},
+                "timeout_seconds": {"type": "integer", "description": PARAMETERS["wait_seconds"], "minimum": 1, "maximum": 120},
                 "idempotency_key": _IDEMPOTENCY_PROPERTY,
             },
             "required": ["command", "idempotency_key"],
@@ -188,8 +187,8 @@ HOST_OPS_TOOLS: tuple[ToolSpec, ...] = (
         parameters_schema={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "配置路径（section.key）", "minLength": 1, "maxLength": 200},
-                "value": {"type": "string", "description": "新值", "maxLength": 8192},
+                "path": {"type": "string", "description": PARAMETERS["config_path"], "minLength": 1, "maxLength": 200},
+                "value": {"type": "string", "description": PARAMETERS["new_value"], "maxLength": 8192},
                 "idempotency_key": _IDEMPOTENCY_PROPERTY,
             },
             "required": ["path", "value", "idempotency_key"],
@@ -212,7 +211,7 @@ HOST_OPS_TOOLS: tuple[ToolSpec, ...] = (
             "type": "object",
             "properties": {
                 "idempotency_key": _IDEMPOTENCY_PROPERTY,
-                "reason": {"type": "string", "description": "重启原因，写入审计", "maxLength": 512},
+                "reason": {"type": "string", "description": PARAMETERS["restart_reason"], "maxLength": 512},
             },
             "required": ["idempotency_key"],
             "additionalProperties": False,

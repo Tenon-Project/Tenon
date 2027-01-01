@@ -422,3 +422,63 @@ def test_actual_pg_backend_disconnect_before_receipt_never_acks_and_reconnects(m
         killed.set()
         release_consumer.set()
         runtime.stop()
+
+
+def test_nontransactional_writer_does_not_open_caller_connections():
+    """未持有业务连接的并发事件仅占专用写线程会话，不额外占用调用方数据库连接。"""
+    from django.db import connections
+
+    count = 100
+    events = [_event("connection-budget") for _ in range(count)]
+    barrier = threading.Barrier(count)
+
+    def publish(event):
+        assert connection.connection is None
+        try:
+            barrier.wait(15)
+            delivery.deliver(event)
+            assert connection.connection is None
+        finally:
+            connections.close_all()
+
+    with override_settings(TENON_AUDIT_DURABLE_DELIVERY=True):
+        delivery.start_if_enabled()
+        try:
+            with ThreadPoolExecutor(max_workers=count) as pool:
+                list(pool.map(publish, events))
+            ids = [event.event_id for event in events]
+            deadline = time.monotonic() + 10
+            while Audit.objects.filter(delivery_id__in=ids).count() != count and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert Audit.objects.filter(delivery_id__in=ids).count() == count
+            assert not AuditDelivery.objects.filter(event_id__in=ids).exists()
+        finally:
+            delivery.stop_if_running()
+
+
+def test_disable_keeps_history_and_pending_until_explicit_drain():
+    """关闭异步模式恢复同步写入，不丢历史审计或已受理待投递事件。"""
+    from io import StringIO
+    from django.core.management import call_command
+
+    with override_settings(TENON_AUDIT_DURABLE_DELIVERY=False):
+        AuditPublisher.write(action_id="delivery.history", actor=None, payload={"old": True})
+    historical = Audit.objects.get(action_id="delivery.history")
+    assert historical.delivery_id is None
+
+    with override_settings(TENON_AUDIT_DURABLE_DELIVERY=True):
+        with transaction.atomic():
+            AuditPublisher.write(action_id="delivery.pending", actor=None, payload={"new": True})
+    pending = AuditDelivery.objects.get(record__action_id="delivery.pending")
+
+    with override_settings(TENON_AUDIT_DURABLE_DELIVERY=False):
+        AuditPublisher.write(action_id="delivery.after_disable", actor=None)
+        assert Audit.objects.filter(action_id="delivery.after_disable", delivery_id__isnull=True).exists()
+        assert AuditDelivery.objects.filter(event_id=pending.event_id).exists()
+        output = StringIO()
+        call_command("audit_delivery", "--drain", stdout=output)
+        assert "pending=0" in output.getvalue()
+
+    assert Audit.objects.get(pk=historical.pk).extension.payload == {"old": True}
+    assert Audit.objects.get(delivery_id=pending.event_id).extension.payload == {"new": True}
+    assert not AuditDelivery.objects.filter(event_id=pending.event_id).exists()

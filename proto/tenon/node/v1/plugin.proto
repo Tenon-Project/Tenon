@@ -9,7 +9,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 
 // PluginService 承载节点插件 bundle 同步、卸载与动态插件动作执行。
 service PluginService {
-  // plugin:sync
+  // plugin:sync 同步插件 bundle。
   rpc SyncBundle(PluginSyncBundleRequest) returns (PluginSyncBundleResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -20,7 +20,7 @@ service PluginService {
     };
   }
 
-  // plugin:uninstall
+  // plugin:uninstall 卸载插件。
   rpc UninstallBundle(PluginUninstallBundleRequest) returns (PluginUninstallBundleResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -54,39 +54,51 @@ service PluginService {
   }
 }
 
+// 插件 bundle 同步请求：含下载信息与 Ed25519 发布签名。
 message PluginSyncBundleRequest {
   string plugin_id = 1;
   string version = 2;
+  // bundle 下载地址。
   string bundle_url = 3;
+  // bundle 归档校验哈希。
   string sha256 = 4;
   uint64 size_bytes = 5;
   string archive_format = 6; // "tar.gz"
+  // 同步请求 ID（用于幂等与结果回执关联）。
   string sync_request_id = 7;
   string signature_schema = 8;
   string signature_scheme = 9;
+  // 发布签名密钥 ID。
   string signing_key_id = 10;
+  // bundle 发布签名（Ed25519，独立发布密钥）。
   string bundle_signature = 11;
   int64 signature_issued_at = 12;
   int64 signature_expires_at = 13;
 }
 
+// 插件 bundle 同步响应。
 message PluginSyncBundleResponse {
   string plugin_id = 1;
   string version = 2;
   string sha256 = 3;
   bool ok = 4;
+  // 插件内容是否有实际变更。
   bool changed = 5;
   string error = 6;
   string sync_request_id = 7;
 }
 
+// 插件卸载请求。
 message PluginUninstallBundleRequest {
   string plugin_id = 1;
+  // 是否删除插件文件。
   bool remove_files = 2;
+  // 是否删除插件虚拟环境。
   bool remove_venv = 3;
   string uninstall_request_id = 4;
 }
 
+// 插件卸载响应。
 message PluginUninstallBundleResponse {
   string plugin_id = 1;
   bool ok = 2;
@@ -94,25 +106,33 @@ message PluginUninstallBundleResponse {
   string uninstall_request_id = 4;
 }
 
+// 插件动作单次调用请求。
 message PluginInvokeRequest {
   string plugin_id = 1;
-  string action = 2; // full action e.g. "plugin:<id>:<name>" or short name
+  // 完整动作名（如 "plugin:<id>:<name>"）或短名。
+  string action = 2;
   string request_id = 3;
+  // JSON 序列化的请求负载。
   bytes payload_json = 4;
+  // 结构化请求负载（google.protobuf.Struct 形式）。
   tenon.common.v1.JsonFallback payload = 5;
   uint32 timeout_seconds = 6;
 }
 
+// 插件动作调用响应。
 message PluginInvokeResponse {
   string plugin_id = 1;
   string action = 2;
   string request_id = 3;
   bool ok = 4;
+  // JSON 序列化的结果。
   bytes result_json = 5;
+  // 结构化结果（google.protobuf.Struct 形式）。
   tenon.common.v1.JsonFallback result = 6;
   string error = 7;
 }
 
+// 插件流式动作帧。
 message PluginInvokeStreamFrame {
   string plugin_id = 1;
   string action = 2;

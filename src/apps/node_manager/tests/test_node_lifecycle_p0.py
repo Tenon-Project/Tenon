@@ -653,10 +653,12 @@ class NodeLifecycleP0Tests(BaseTestCase):
             node,
             SshCredentialInput(host="192.0.2.80", port=22, username="root", auth_method="password", password="secret"),
         )
+        from src.apps.node_manager.tests.registered_agent_release import register_ordinary_release
+        registered = register_ordinary_release(self, "0.9.9")
         fake_bundle = InstallArtifactBundle(
-            install_script=InstallArtifact(object_name="install.sh", url="http://127.0.0.1:8000/install.sh", sha256="1" * 64),
-            source=InstallArtifact(object_name="source.tar.gz", url="http://127.0.0.1:8000/source.tar.gz", sha256="a" * 64),
-            requirements=InstallArtifact(object_name="requirements.txt", url="http://127.0.0.1:8000/requirements.txt", sha256="b" * 64),
+            install_script=InstallArtifact(object_name="install.sh", url="https://registered.example.test/install.sh", sha256="1" * 64),
+            source=InstallArtifact(object_name="source.tar.gz", url=registered["source_url"], sha256=registered["source_sha256"]),
+            requirements=InstallArtifact(object_name="requirements.txt", url=registered["requirements_url"], sha256=registered["requirements_sha256"]),
         )
 
         # 1. SSH fallback propagates exact target_version into worker payload
@@ -759,11 +761,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
                 f"/api/nodes/{node.uuid}/system-maintenance/agent-upgrades",
                 {
                     "mode": "manual",
-                    "target_version": "0.9.9",
-                    "source_url": "https://updates.example.test/source.tar.gz",
-                    "source_sha256": "a" * 64,
-                    "requirements_url": "https://updates.example.test/requirements.txt",
-                    "requirements_sha256": "b" * 64,
+                    **registered,
                     "idempotency_key": "p0-upg-manual-1",
                 },
                 format="json",

@@ -11,6 +11,6 @@ MODULE_MANIFEST = ModuleManifest(
     urls_module="src.apps.user_manager.urls",
     permissions=PERMISSIONS,
     permission_categories=PERMISSION_CATEGORIES,
-    routes=(RouteSpec("users", "api/users/", permission=PermissionRequirement.any("user.manage")),),
+    routes=(RouteSpec("users", "api/users/", permission=PermissionRequirement.any("user.manage"), admission_class="base"),),
     plugin_services=(USERS_PLUGIN_SERVICE,),
 )

@@ -21,7 +21,10 @@ class MessageTests(BaseTestCase):
     def test_list_messages(self):
         """验证获取消息列表接口返回标准分页和统计字段。"""
         self.auth_client()
+        from src.apps.audit.models import Access_Log
+        before = Access_Log.objects.count()
         resp = self.client.get('/api/messages/')
+        self.assertEqual(Access_Log.objects.count(), before)
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data['status'], 1)
@@ -97,7 +100,11 @@ class MessageTests(BaseTestCase):
         msg = Message.objects.create(title='单条消息', content='内容')
         UserMessage.objects.create(user=self.admin_user, message=msg, read=False)
         self.auth_client()
+        from src.apps.audit.models import Access_Log
+        before = Access_Log.objects.count()
         resp = self.client.get(f'/api/messages/{msg.id}')
+        self.assertEqual(Access_Log.objects.count(), before)
+        self.assertTrue(UserMessage.objects.get(user=self.admin_user, message=msg).read)
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data['status'], 1)

@@ -636,7 +636,7 @@ class PluginLoader:
         )
 
         storage = manifest.get('storage')
-        if storage:
+        if storage is not None:
             if not isinstance(storage, dict):
                 raise ValueError("插件 storage 必须是对象")
             allowed_storage_keys = {
@@ -655,7 +655,7 @@ class PluginLoader:
             ):
                 raise ValueError("插件声明 storage 时必须声明 plugin.storage.* 权限")
             quota = StorageQuotaConfig(
-                bucket_quota_bytes=int(storage.get('bucket_quota_bytes') or 0),
+                bucket_quota_bytes=StorageQuotaConfig.parse_bucket_quota(storage),
                 max_object_bytes=int(storage.get('max_object_bytes') or 0),
                 allowed_content_types=tuple(
                     str(item or '').strip()
@@ -665,7 +665,7 @@ class PluginLoader:
                 retention_days=int(storage.get('retention_days') or 0),
             )
             manifest['storage'] = {
-                'bucket_quota_bytes': quota.bucket_quota_bytes,
+                **({'bucket_quota_bytes': quota.bucket_quota_bytes} if quota.bucket_quota_bytes is not None else {}),
                 'max_object_bytes': quota.max_object_bytes,
                 'allowed_content_types': list(quota.allowed_content_types),
                 'retention_days': quota.retention_days,
@@ -889,6 +889,9 @@ class PluginLoader:
                 raise ValueError('download_stream requires boolean declaration')
             if download_stream and ('api.route.download_stream' not in permissions or authentication!='user' or route.get('methods')!=['GET'] or not route.get('required_permission') or '<path:' in str(route.get('path',''))):
                 raise ValueError('download_stream must declare approved authenticated GET resource route')
+            admission_class = str(route.get('admission_class') or 'standard').strip().lower()
+            if admission_class not in {'standard', 'heavy'}:
+                raise ValueError(f"API路由 admission_class 非法: {admission_class}")
             if authentication == 'signed_webhook':
                 if 'api.route.signed_webhook' not in permissions:
                     raise ValueError("强签名 Webhook 路由必须显式声明 api.route.signed_webhook 权限")
@@ -1640,6 +1643,7 @@ class PluginLoader:
                         webhook_verifier=webhook_verifier,
                         resource_scope=resource_scope,
                         resource_param=resource_param,
+                        admission_class=str(route_def.get('admission_class') or 'standard').strip().lower(),
                         **({'download_stream':True} if route_def.get('download_stream') is True else {}),
                     )
 

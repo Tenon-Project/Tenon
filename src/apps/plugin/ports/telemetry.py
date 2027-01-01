@@ -226,6 +226,20 @@ class TelemetryPort(Protocol):
         """写入调用插件声明的高频数值指标流。"""
         ...
 
+    def write_history_metrics(
+        self, plugin_id: str, project_id: str, stream: str,
+        samples: tuple[TelemetryMetricSample, ...],
+    ) -> int:
+        """短时同步写入可选历史并返回已确认写入数量。"""
+        ...
+
+    def enqueue_metrics(
+        self, plugin_id: str, project_id: str, stream: str,
+        samples: tuple[TelemetryMetricSample, ...],
+    ) -> int:
+        """提交尽力而为的历史指标，返回入队数量。"""
+        ...
+
 
 __all__ = [
     "TelemetryPort",

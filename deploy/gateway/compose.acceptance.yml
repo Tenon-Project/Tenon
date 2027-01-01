@@ -1,0 +1,212 @@
+# 双网关副本（gateway-a / gateway-b）+ 真实节点 + 可信测试 CA + Nginx TLS + 隔离 PostgreSQL/Redis 验收拓扑叠加文件。
+# 验证方式：
+#   docker compose -f docker-compose.yml -f deploy/gateway/compose.acceptance.yml config --quiet
+# 启动方式详见 src/plugins/test_plugin/tests/gateway/README.md。
+
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${TENON_GW_ACC_PG_PORT:-35432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U Tenon -d sm_sys_data"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${TENON_GW_ACC_REDIS_PORT:-36379}:6379"
+
+  django_app:
+    environment:
+      ALLOWED_HOSTS: "localhost,127.0.0.1,panel-internal,${PANEL_DOMAIN:-panel.tenon.test},.${SERVICE_PROXY_APPS_ZONE:-apps.tenon.test},${SERVICE_PROXY_CUSTOM_DOMAIN:-custom.tenon.test}"
+      GATEWAY_PANEL_PUBLIC_URL: "${TENON_GW_ACC_PANEL_PUBLIC_URL:-https://panel.tenon.test:38443}"
+      S3_ENDPOINT: ""
+      TDENGINE_URL: ""
+      TENON_HEALTH_REQUIRED_CHECKS: "database,cache"
+      SFTPGO_ENABLED: "false"
+    ports: !override []
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    environment:
+      ALLOWED_HOSTS: "localhost,127.0.0.1,panel-internal,${PANEL_DOMAIN:-panel.tenon.test}"
+      GATEWAY_PANEL_PUBLIC_URL: "${TENON_GW_ACC_PANEL_PUBLIC_URL:-https://panel.tenon.test:38443}"
+      S3_ENDPOINT: ""
+      TDENGINE_URL: ""
+      SFTPGO_ENABLED: "false"
+    depends_on: !override
+      django_app:
+        condition: service_healthy
+
+  scheduler:
+    environment:
+      S3_ENDPOINT: ""
+      TDENGINE_URL: ""
+      SFTPGO_ENABLED: "false"
+    depends_on: !override
+      django_app:
+        condition: service_healthy
+
+  git_gateway:
+    environment:
+      S3_ENDPOINT: ""
+      TDENGINE_URL: ""
+      SFTPGO_ENABLED: "false"
+    depends_on: !override
+      django_app:
+        condition: service_healthy
+
+  workspace_runtime_gateway:
+    ports: !override
+      - "127.0.0.1:${TENON_GW_ACC_WS_CTRL_PORT:-38444}:8443"
+
+  # 网关副本 A（gateway-a）
+  node_gateway:
+    environment:
+      GATEWAY_ID: "gateway-a"
+      GATEWAY_INTERNAL_ADVERTISE_ADDR: "gateway-a:9443"
+      GATEWAY_SERVICE_PROXY_ADDR: ":8095"
+      GATEWAY_RELAY_ADDR: ":9444"
+      GATEWAY_RELAY_ADVERTISE_ADDR: "gateway-a:9444"
+      GATEWAY_RELAY_CA_CERT_PATH: "/run/tenon-relay/ca.crt"
+      GATEWAY_RELAY_TLS_CERT_PATH: "/run/tenon-relay/tls.crt"
+      GATEWAY_RELAY_TLS_KEY_PATH: "/run/tenon-relay/tls.key"
+      GATEWAY_PANEL_PUBLIC_URL: "${TENON_GW_ACC_PANEL_PUBLIC_URL:-https://panel.tenon.test:38443}"
+      GATEWAY_WS_ALLOWED_ORIGINS: "${TENON_GW_ACC_PANEL_PUBLIC_URL:-https://panel.tenon.test:38443},https://${PANEL_DOMAIN:-panel.tenon.test}"
+      TDENGINE_URL: ""
+    volumes:
+      - ${TENON_GW_ACC_RELAY_A_TLS_HOST_PATH:?provide dedicated gateway-a relay cert directory}:/run/tenon-relay:ro
+    ports: !override
+      - "127.0.0.1:${TENON_GW_ACC_MTLS_A_PORT:-38441}:8443"
+    depends_on: !override
+      redis:
+        condition: service_healthy
+      django_app:
+        condition: service_healthy
+    networks:
+      backend:
+        aliases:
+          - gateway-a
+          - node_gateway
+
+  # 网关副本 B（gateway-b）
+  node_gateway_b:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    image: ${TENON_GATEWAY_IMAGE:-tenon/node-gateway:local}
+    restart: always
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      GATEWAY_ID: "gateway-b"
+      GATEWAY_MTLS_ADDR: ":8443"
+      GATEWAY_WS_ADDR: ":8090"
+      GATEWAY_INTERNAL_GRPC_ADDR: ":9443"
+      GATEWAY_INTERNAL_ADVERTISE_ADDR: "gateway-b:9443"
+      GATEWAY_SERVICE_PROXY_ADDR: ":8095"
+      GATEWAY_RELAY_ADDR: ":9444"
+      GATEWAY_RELAY_ADVERTISE_ADDR: "gateway-b:9444"
+      GATEWAY_RELAY_CA_CERT_PATH: "/run/tenon-relay/ca.crt"
+      GATEWAY_RELAY_TLS_CERT_PATH: "/run/tenon-relay/tls.crt"
+      GATEWAY_RELAY_TLS_KEY_PATH: "/run/tenon-relay/tls.key"
+      GATEWAY_PANEL_PUBLIC_URL: "${TENON_GW_ACC_PANEL_PUBLIC_URL:-https://panel.tenon.test:38443}"
+      GATEWAY_WS_ALLOWED_ORIGINS: "${TENON_GW_ACC_PANEL_PUBLIC_URL:-https://panel.tenon.test:38443},https://${PANEL_DOMAIN:-panel.tenon.test}"
+      TENON_PANEL_INTERNAL_URL: "http://panel-internal:8000"
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:?TENON_GATEWAY_INTERNAL_SECRET is required}
+      REDIS_URL: "redis://redis:6379"
+      TDENGINE_URL: ""
+      TDENGINE_USER: "root"
+      TDENGINE_PASSWORD: ${TDENGINE_PASSWORD:?TDENGINE_PASSWORD is required}
+      TDENGINE_DB: "tenon"
+      GATEWAY_TLS_CERT_PATH: "${GATEWAY_TLS_CERT_PATH:-/app/data/pki/gateway_server.crt}"
+      GATEWAY_TLS_KEY_PATH: "${GATEWAY_TLS_KEY_PATH:-/app/data/pki/gateway_server.key}"
+      GATEWAY_CA_CERT_PATH: "${GATEWAY_CA_CERT_PATH:-/app/data/pki/ca.crt}"
+      GATEWAY_TERMINAL_RECORD_DIR: "/app/data/terminal_records"
+      GATEWAY_PIP_ADDR: ":8091"
+      GATEWAY_PIP_BASE_PATH: "/pip"
+    volumes:
+      - ${TENON_GW_ACC_RELAY_B_TLS_HOST_PATH:?provide dedicated gateway-b relay cert directory}:/run/tenon-relay:ro
+      - Tenon_app:/app/data:ro
+      - Tenon_node_gateway_records:/app/data/terminal_records
+    ports:
+      - "127.0.0.1:${TENON_GW_ACC_MTLS_B_PORT:-38442}:8443"
+    depends_on:
+      redis:
+        condition: service_healthy
+      django_app:
+        condition: service_healthy
+    networks:
+      backend:
+        aliases:
+          - gateway-b
+
+  # 隔离内网直连测试上游（提供请求 ID 计数、大包流式哈希、SSE、WebSocket 回显）
+  test_upstream:
+    image: ${TENON_APP_IMAGE:-${TENON_X86_APP_IMAGE:-tenon/tenon:x86-local}}
+    entrypoint: []
+    restart: always
+    command: ["python", "/app/src/plugins/test_plugin/tests/gateway/upstream_server.py", "--host", "0.0.0.0", "--port", "19080"]
+    volumes:
+      - ./src/plugins/test_plugin:/app/src/plugins/test_plugin:ro
+    networks:
+      backend:
+        aliases:
+          - test-upstream
+
+  # 真实 Tenon-Node 节点容器（mTLS 反向隧道 + 本地受管服务端点）
+  test_node:
+    build:
+      context: ./node
+      dockerfile: Dockerfile.e2e
+    image: ${TENON_TEST_NODE_IMAGE:-tenon/test-node:gateway-acceptance}
+    restart: always
+    environment:
+      TENON_PANEL_INTERNAL_URL: "http://panel-internal:8000"
+      TENON_NODE_LOCAL_UPSTREAM_PORT: "19081"
+    volumes:
+      - ./src/plugins/test_plugin/tests/gateway/upstream_server.py:/opt/tenon-upstream/upstream_server.py:ro
+      - Tenon_test_node_data:/app/data
+    depends_on:
+      node_gateway:
+        condition: service_started
+      node_gateway_b:
+        condition: service_started
+    networks:
+      backend:
+        aliases:
+          - test-node
+
+  nginx:
+    environment:
+      PANEL_DOMAIN: "${PANEL_DOMAIN:-panel.tenon.test}"
+      GATEWAY_SERVICE_PROXY_ENABLED: "1"
+      SERVICE_PROXY_APPS_ZONE: "${SERVICE_PROXY_APPS_ZONE:-apps.tenon.test}"
+      SERVICE_PROXY_CUSTOM_DOMAIN: "${SERVICE_PROXY_CUSTOM_DOMAIN:-custom.tenon.test}"
+      SERVICE_PROXY_PATH_PREFIX: "${SERVICE_PROXY_PATH_PREFIX:-/plugins-gw}"
+      SERVICE_PROXY_UPSTREAMS: "${SERVICE_PROXY_UPSTREAMS:-gateway-a:8095,gateway-b:8095}"
+      SERVICE_PROXY_TLS_DIRECTORY: "/run/tenon-service-tls"
+    volumes:
+      - ${SERVICE_PROXY_TLS_HOST_PATH:-./deploy/nginx/tls-empty}:/run/tenon-service-tls:ro
+    ports: !override
+      - "127.0.0.1:${TENON_GW_ACC_HTTP_PORT:-38080}:80"
+      - "127.0.0.1:${TENON_GW_ACC_HTTPS_PORT:-38443}:443"
+    depends_on: !override
+      django_app:
+        condition: service_healthy
+      git_gateway:
+        condition: service_started
+      node_gateway:
+        condition: service_started
+      node_gateway_b:
+        condition: service_started
+
+volumes:
+  Tenon_test_node_data:

@@ -190,8 +190,8 @@ def decide_for_mode(
     level = spec.risk_level
     # 声明层面的强制审批与风险等级取并集：插件/业务可以要求"即使档位允许
     # 也必须人工确认"，这个要求不能被档位策略覆盖掉。
-    forced_approval = bool(spec.requires_approval)
     forced_two_factor = bool(spec.requires_two_factor)
+    forced_approval = spec.requires_approval or forced_two_factor or level is RiskLevel.DANGER
 
     if level is RiskLevel.READ and not forced_approval:
         return ModeDecision(

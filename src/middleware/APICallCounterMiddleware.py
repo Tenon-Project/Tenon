@@ -2,10 +2,14 @@ import base64
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha1
 from threading import BoundedSemaphore
 
-from django.core.cache import cache
+import redis
+from django.core.cache import cache, caches
+from django.core.cache.backends.redis import RedisCache, RedisCacheClient, RedisSerializer
 from django.db import transaction
+from redis.exceptions import ClusterCrossSlotError, NoPermissionError, NoScriptError
 
 from src.util.cache_keys import CACHE_PREFIX_API_COUNT, CACHE_TTL_API_COUNT, api_count_cache_key
 from src.util.logger import Log
@@ -658,6 +662,137 @@ def _persist_to_tdengine(
     return scheduled[0] if scheduled else True
 
 
+# 同一请求的全局/路径分钟桶使用原物理键。初始化、递增、标记和索引登记在
+# 单主 Redis 内按原有 TTL 原子执行；索引失败时不留下无法重试的孤立新标记。
+_API_COUNT_SCRIPT = """
+local ttl = tonumber(ARGV[1])
+local minute = tonumber(ARGV[2])
+local index = KEYS[#KEYS]
+local counter_errors, index_errors = 0, 0
+
+local function failed(response)
+    return type(response) == 'table' and response.err ~= nil
+end
+
+for i = 1, (#KEYS - 1) / 2 do
+    local counter = KEYS[2 * i - 1]
+    local marker = KEYS[2 * i]
+    local member = ARGV[2 + i]
+    local result = redis.pcall('SET', counter, 1, 'EX', ttl, 'NX')
+    if not failed(result) and not result then
+        result = redis.pcall('INCR', counter)
+    end
+    if failed(result) then
+        counter_errors = counter_errors + 1
+    else
+        local exists = redis.pcall('EXISTS', marker)
+        local indexed = false
+        if not failed(exists) and exists == 1 then
+            indexed = redis.pcall('ZSCORE', index, member)
+        end
+        if failed(exists) or failed(indexed) then
+            index_errors = index_errors + 1
+        elseif not indexed then
+            local added = redis.pcall('ZADD', index, minute, member)
+            if failed(added) then
+                index_errors = index_errors + 1
+            else
+                local expiry = redis.pcall('EXPIRE', index, ttl)
+                if failed(expiry) then
+                    index_errors = index_errors + 1
+                else
+                    local marked = redis.pcall('SET', marker, 1, 'EX', ttl, 'NX')
+                    if failed(marked) then
+                        index_errors = index_errors + 1
+                    end
+                end
+            end
+        end
+    end
+end
+return {counter_errors, index_errors}
+"""
+_API_COUNT_SCRIPT_SHA = sha1(_API_COUNT_SCRIPT.encode(), usedforsecurity=False).hexdigest()
+
+
+def _api_count_redis_client(index_key: str):
+    """仅为内置 RedisCache 的标准单主客户端启用跨键原子计数。
+
+    自定义分片、集群客户端或序列化器，以及非 Redis 缓存，保持原缓存接口。
+    """
+    backend = caches["default"]
+    if type(backend) is not RedisCache:
+        return None
+    redis_backend = backend._cache
+    if type(redis_backend) is not RedisCacheClient or type(redis_backend._serializer) is not RedisSerializer:
+        return None
+    client = get_redis_client(index_key, write=True)
+    if type(client) is not redis.Redis:
+        return None
+    if type(client.connection_pool) not in (redis.ConnectionPool, redis.BlockingConnectionPool):
+        return None
+    return client
+
+
+def _execute_count_script_once(client, keys: list[str], args: list[str | int]):
+    """复用写连接池，避免一次已执行但响应丢失的非幂等脚本被自动重放。
+
+    EVALSHA 未命中明确表示脚本尚未执行，此时可以安全回退 EVAL。
+    Redis 5.0–5.2 的连接池借用接口仍要求命令名。
+    """
+    pool = client.connection_pool
+    connection = pool.get_connection() if redis.VERSION >= (5, 3) else pool.get_connection("EVALSHA")
+    try:
+        try:
+            connection.send_command("EVALSHA", _API_COUNT_SCRIPT_SHA, len(keys), *keys, *args)
+            return client.parse_response(connection, "EVALSHA")
+        except NoScriptError:
+            connection.send_command("EVAL", _API_COUNT_SCRIPT, len(keys), *keys, *args)
+            return client.parse_response(connection, "EVAL")
+    except BaseException:
+        connection.disconnect()
+        raise
+    finally:
+        pool.release(connection)
+
+
+def _count_api_request(path: str, current_minute: int) -> bool:
+    """尝试原子递增一次 HTTP 请求；返回(False)仅表示可走兼容旧路径。
+
+    Redis 超时等结果不确定时不再递增，避免重复计数；仪表盘仍按现有容错
+    契约降级，不影响业务响应。脚本内部各桶独立捕获命令错误。
+    """
+    try:
+        physical_index = cache.make_key(_API_COUNT_PENDING_INDEX_KEY)
+        client = _api_count_redis_client(physical_index)
+        if client is None:
+            return False
+        keys: list[str] = []
+        members: list[str] = []
+        for bucket in ("all", path):
+            marker = _pending_marker_key(bucket, current_minute)
+            keys.extend((
+                cache.make_key(_api_count_key(bucket, current_minute)),
+                cache.make_key(api_count_cache_key(marker)),
+            ))
+            members.append(cache.make_key(marker))
+        try:
+            errors = _execute_count_script_once(
+                client, [*keys, physical_index], [CACHE_TTL_API_COUNT, current_minute, *members]
+            )
+        except (ClusterCrossSlotError, NoPermissionError):
+            # Redis 在脚本执行前拒绝跨槽/脚本权限请求；内部命令异常已由 Lua
+            # pcall 分类，因此只有明确未执行时回退逐键路径。
+            return False
+        if errors != [0, 0]:
+            raise RuntimeError("API 计数桶或待刷写索引未完整更新")
+    except Exception as exc:
+        degraded_note_failure("redis-caching", exc)
+    else:
+        degraded_note_recovery("redis-caching")
+    return True
+
+
 class APICallCounterMiddleware:
     """在缓存中按分钟统计全局与各路径 API 请求数的中间件。"""
 
@@ -679,8 +814,18 @@ class APICallCounterMiddleware:
             ``get_response`` 返回的 HTTP 响应。
         """
         if request.path.startswith('/api'):
-            self.count_all_api_call()
-            self.count_api_path_call(request)
+            parts = request.path.split('/', 5)
+            is_plugin_static = (
+                len(parts) >= 5
+                and parts[1] == 'api'
+                and parts[2] == 'plugins'
+                and bool(parts[3])
+                and parts[4] == 'static'
+            )
+            if not is_plugin_static:
+                if not _count_api_request(_normalize_api_path(request.path), int(time.time() // 60)):
+                    self.count_all_api_call()
+                    self.count_api_path_call(request)
         response = self.get_response(request)
         return response
 

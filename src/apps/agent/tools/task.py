@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import task_store
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -85,19 +86,19 @@ TASK_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "node_uuid": {
                     "type": "string",
-                    "description": "节点 UUID（来自 node_list）",
+                    "description": PARAMETERS["node_uuid"],
                     "minLength": 1,
                     "maxLength": 64,
                 },
                 "command": {
                     "type": "string",
-                    "description": "要执行的命令",
+                    "description": PARAMETERS["command"],
                     "minLength": 1,
                     "maxLength": 8192,
                 },
                 "base_path": {
                     "type": "string",
-                    "description": "执行目录",
+                    "description": PARAMETERS["cwd"],
                     "default": "",
                     "maxLength": 512,
                 },
@@ -122,12 +123,12 @@ TASK_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "task_id": {
                     "type": "integer",
-                    "description": "任务 ID（来自 task_start）",
+                    "description": PARAMETERS["task_ref"],
                     "minimum": 1,
                 },
                 "max_chars": {
                     "type": "integer",
-                    "description": "本次最多返回的字符数",
+                    "description": PARAMETERS["chars"],
                     "default": task_store.MAX_OUTPUT_CHARS,
                     "minimum": 200,
                     "maximum": 50000,
@@ -151,12 +152,12 @@ TASK_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "task_id": {
                     "type": "integer",
-                    "description": "任务 ID",
+                    "description": PARAMETERS["task_id"],
                     "minimum": 1,
                 },
                 "reason": {
                     "type": "string",
-                    "description": "中止原因，写入审计",
+                    "description": PARAMETERS["stop_reason"],
                     "default": "用户中止",
                     "maxLength": 512,
                 },
@@ -178,7 +179,7 @@ TASK_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "limit": {
                     "type": "integer",
-                    "description": "条数上限",
+                    "description": PARAMETERS["limit"],
                     "default": 30,
                     "minimum": 1,
                     "maximum": 100,

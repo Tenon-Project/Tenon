@@ -102,6 +102,7 @@ class CommandType:
     """
 
     SEND = "chat.send"
+    RESUME = "chat.resume"
     CONFIRM = "chat.confirm"
     ABORT = "chat.abort"
     MODE_SWITCH = "chat.mode_switch"
@@ -121,6 +122,7 @@ class CommandType:
 
 COMMAND_TYPES = frozenset({
     CommandType.SEND,
+    CommandType.RESUME,
     CommandType.CONFIRM,
     CommandType.ABORT,
     CommandType.MODE_SWITCH,

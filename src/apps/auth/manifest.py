@@ -17,11 +17,11 @@ MODULE_MANIFEST = ModuleManifest(
     permissions=PERMISSIONS,
     permission_categories=PERMISSION_CATEGORIES,
     routes=(
-        RouteSpec("auth", "api/auth/", permission=PermissionRequirement.public("认证入口自行校验")),
-        RouteSpec("node-ca", "api/auth/node/ca", methods=("GET",), permission=PermissionRequirement.public("节点 CA 公钥只读发现")),
+        RouteSpec("auth", "api/auth/", permission=PermissionRequirement.public("认证入口自行校验"), admission_class="base"),
+        RouteSpec("node-ca", "api/auth/node/ca", methods=("GET",), permission=PermissionRequirement.public("节点 CA 公钥只读发现"), admission_class="base"),
         RouteSpec("node-enroll", "api/auth/node/enroll", methods=("POST",), permission=PermissionRequirement.public("节点一次性引导注册")),
         RouteSpec("node-renew-cert", "api/auth/node/renew-cert", methods=("POST",), permission=PermissionRequirement.internal("Go 网关内部密钥校验")),
-        RouteSpec("node-method-policies", "api/auth/node/method-policies", methods=("GET",), permission=PermissionRequirement.internal("Go 网关内部密钥校验")),
+        RouteSpec("node-method-policies", "api/auth/node/method-policies", methods=("GET",), permission=PermissionRequirement.internal("Go 网关内部密钥校验"), admission_class="base"),
     ),
     scheduler_jobs=(
         # 会话撤销事件补投：通过 identity 事件总线重推 pending 的

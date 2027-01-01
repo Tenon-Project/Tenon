@@ -14,6 +14,16 @@ import src.apps.node_manager.workers.s3_cleanup  # noqa: F401 - 注册节点删�
 import src.apps.node_manager.workers.terminal_archive  # noqa: F401 - 注册终端录像归档任务
 
 
+@task_handler("plugin.frontend.build")
+def handle_plugin_frontend_build(payload: dict) -> dict[str, object]:
+    """在独立 Worker 进程中隔离构建外置插件前端产物并回写构建状态。"""
+    if not isinstance(payload, dict):
+        raise ValueError("插件前端构建任务载荷必须是对象")
+    from src.apps.plugin.services.frontend_build_tasks import execute_plugin_frontend_build_task
+
+    return execute_plugin_frontend_build_task(payload)
+
+
 @task_handler("auth.session_revocation.dispatch")
 def handle_auth_session_revocation_dispatch(payload: dict) -> dict[str, object]:
     """派发排队的角色/用户会话撤销事件。
@@ -344,17 +354,9 @@ def handle_accelerator_inventory_publish(payload: dict) -> dict:
     Returns:
         描述事件是否已发布及加速器数量的字典。
     """
-    node_uuid = str(payload.get('node_uuid') or '').strip()
-    accelerators = payload.get('accelerators')
-    if not node_uuid or not isinstance(accelerators, list):
-        return {'published': False, 'message': '节点加速器清单载荷非法'}
-    from src.apps.plugin.core.event_bus import EventBus
+    from src.apps.node_manager.services.accelerator_static_order import publish_ordered_static_inventory
 
-    EventBus().publish_sync(
-        'node.accelerator_inventory.updated',
-        {'node_uuid': node_uuid, 'accelerators': accelerators},
-    )
-    return {'published': True, 'node_uuid': node_uuid, 'accelerator_count': len(accelerators)}
+    return publish_ordered_static_inventory(payload)
 
 
 @task_handler("node.gpu_health.evaluate_alerts")
@@ -378,6 +380,13 @@ def handle_gpu_health_evaluate_alerts(payload: dict) -> dict:
     from src.apps.node_manager.services.gpu_health import evaluate_gpu_alerts
 
     return evaluate_gpu_alerts(snapshot_id)
+
+
+@task_handler("node.gpu_index.collect")
+def handle_node_gpu_index_collect(payload: dict) -> dict:
+    """执行受控 GPU 物理索引采集。"""
+    from src.apps.node_manager.plugin_services import execute_inventory_gpu_index_collection
+    return execute_inventory_gpu_index_collection(payload)
 
 
 @task_handler("node.gpu_health.dispatch_collection")

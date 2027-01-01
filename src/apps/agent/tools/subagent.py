@@ -1,24 +1,10 @@
-"""子代理工具：委派、收割、中断。
-
-「分工合作」的实现方式刻意保持简单：**父代理派任务，子代理独立跑，父代理
-收割摘要**。没有消息总线、没有共享黑板——那些机制在四个成熟实现里要么
-不存在（MiniMax/pi），要么只是 mailbox（Codex/ZCode 的 SendMessage）。
-摘要收割已覆盖运维场景的绝大多数需求：查多个节点、并行核对、独立复核。
-
-为什么阻塞模式是默认：spawn 完就等结果，代码路径最短、出错最直接。
-后台模式（`run_in_background=true`）用于并行派多个子代理的场景——
-派 N 个后台任务，逐个 `wait_subagent` 收割。
-
-安全边界（继承自 `subagents.py` 的契约）：
-- 子代理拿不到 `ask_user`：父在等子返回、子在等用户回答，互等即死锁
-- 子代理不能递归委派
-- 权限 ≤ 父代理；系统级操作因 `has_two_factor=False` 必拒
-"""
+"""会话内的子代理委派、纠偏、等待和中断。"""
 from __future__ import annotations
 
-import asyncio
+from asgiref.sync import async_to_sync
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.services import subagent_runner
 from src.apps.agent.subagents import BUILTIN_ROLES
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
@@ -40,7 +26,7 @@ def _tool_spawn(args: Mapping[str, object], context: ToolContext) -> Mapping[str
     ValueError
         缺少任务描述或角色未知时抛出。
     PermissionError
-        超过并发上限时抛出。
+        父会话或运行不可访问。
     """
     task = str(args.get("task") or "")
     role_key = str(args.get("role_key") or "general")
@@ -51,24 +37,24 @@ def _tool_spawn(args: Mapping[str, object], context: ToolContext) -> Mapping[str
         raise ValueError("当前上下文没有会话，无法委派子代理")
 
     if run_in_background:
-        outcome = asyncio.run(subagent_runner.spawn_background(
+        outcome = async_to_sync(subagent_runner.spawn_background)(
             context.user, context.session_id, context.run_id,
-            role_key=role_key, task=task,
+            role_key=role_key, task=task, workspace=str(args.get("workspace", "private")),
             budget_tokens=int(args.get("budget_tokens") or 0),
             parent_profile=context.parent_profile, model=context.model,
-        ))
+        )
         return {
             "subagent_id": outcome.subagent_id,
             "status": outcome.status,
             "message": "子代理已在后台运行，用 wait_subagent 收割结果",
         }
 
-    outcome = asyncio.run(subagent_runner.spawn_and_wait(
+    outcome = async_to_sync(subagent_runner.spawn_and_wait)(
         context.user, context.session_id, context.run_id,
-        role_key=role_key, task=task,
+        role_key=role_key, task=task, workspace=str(args.get("workspace", "private")),
         budget_tokens=int(args.get("budget_tokens") or 0),
         parent_profile=context.parent_profile, model=context.model,
-    ))
+    )
     payload: dict[str, object] = {
         "subagent_id": outcome.subagent_id,
         "status": outcome.status,
@@ -79,15 +65,27 @@ def _tool_spawn(args: Mapping[str, object], context: ToolContext) -> Mapping[str
     return payload
 
 
+def _owned_subagent(args: Mapping[str, object], context: ToolContext) -> int:
+    from src.apps.agent.models import AgentSubagent
+
+    identifier = args.get("subagent_id")
+    if type(identifier) is not int or not 0 < identifier < 2**63:
+        raise ValueError("子代理编号无效")
+    if not context.session_id or not AgentSubagent.objects.filter(
+        pk=identifier, parent_session_id=context.session_id,
+        parent_session__user_id=context.user_id, parent_session__state="open",
+    ).exists():
+        raise PermissionError("子代理不存在或无权访问")
+    return identifier
+
+
 def _tool_wait(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """收割一个子代理的结果。"""
-    subagent_id = args.get("subagent_id")
-    if subagent_id in (None, ""):
-        raise ValueError("必须提供 subagent_id")
-    outcome = asyncio.run(subagent_runner.wait_subagent(
+    subagent_id = async_to_sync(subagent_runner.checkpoint_io)(_owned_subagent, args, context)
+    outcome = async_to_sync(subagent_runner.wait_subagent)(
         int(subagent_id),
         timeout_seconds=float(args.get("timeout_seconds") or subagent_runner.DEFAULT_WAIT_SECONDS),
-    ))
+    )
     payload: dict[str, object] = {
         "subagent_id": outcome.subagent_id,
         "status": outcome.status,
@@ -103,22 +101,27 @@ def _tool_list(args: Mapping[str, object], context: ToolContext) -> Mapping[str,
     """列出本会话的子代理及状态。"""
     if context.session_id is None:
         return {"list": [], "total": 0}
-    records = subagent_runner.list_subagents(context.session_id)
+    records = subagent_runner.list_subagents(context.session_id, user_id=context.user_id)
     return {"list": records, "total": len(records)}
+
+
+def _tool_steer(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
+    return subagent_runner.steer_child(
+        _owned_subagent(args, context), context.user_id, context.session_id,
+        content=args["content"], request_id=args["request_id"],
+    )
 
 
 def _tool_interrupt(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """中断一个在跑的子代理。"""
-    subagent_id = args.get("subagent_id")
-    if subagent_id in (None, ""):
-        raise ValueError("必须提供 subagent_id")
-    cancelled = asyncio.run(subagent_runner.interrupt_subagent(int(subagent_id)))
+    subagent_id = _owned_subagent(args, context)
+    cancelled = async_to_sync(subagent_runner.interrupt_subagent)(subagent_id)
     return {
         "subagent_id": int(subagent_id),
         "interrupted": cancelled,
         "message": (
             "已发送中断" if cancelled
-            else "该子代理不在本进程运行或已结束，状态以 list_subagents 为准"
+            else "子代理已结束或中断未生效，请查询最新状态"
         ),
     }
 
@@ -152,26 +155,27 @@ SUBAGENT_TOOLS: tuple[ToolSpec, ...] = (
         parameters_schema={
             "type": "object",
             "properties": {
+                "workspace": {"type": "string", "enum": ["private", "shared_read", "shared_write"], "default": "private"},
                 "task": {
                     "type": "string",
-                    "description": "自包含的任务描述（子代理的全部输入）",
-                    "minLength": 16,
+                    "description": PARAMETERS["assignment"],
+                    "minLength": 1,
                     "maxLength": 20000,
                 },
                 "role_key": {
                     "type": "string",
-                    "description": "list_subagent_profiles 返回的 role_key；默认 general。使用当前用户有权访问且已启用的系统或个人配置。",
+                    "description": PARAMETERS["role"],
                     "maxLength":100,
                     "default": "general",
                 },
                 "run_in_background": {
                     "type": "boolean",
-                    "description": "是否后台运行（并行派多个时用）",
+                    "description": PARAMETERS["background"],
                     "default": False,
                 },
                 "budget_tokens": {
                     "type": "integer",
-                    "description": "累计 token 预算，按模型返回用量检查，单次响应可能超出；0 表示不限",
+                    "description": PARAMETERS["child_tokens"],
                     "default": 0,
                     "minimum": 0,
                 },
@@ -197,12 +201,12 @@ SUBAGENT_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "subagent_id": {
                     "type": "integer",
-                    "description": "spawn_subagent 返回的子代理 ID",
+                    "description": PARAMETERS["child_id"],
                     "minimum": 1,
                 },
                 "timeout_seconds": {
                     "type": "integer",
-                    "description": "最长等待秒数",
+                    "description": PARAMETERS["wait_limit"],
                     "default": 300,
                     "minimum": 5,
                     "maximum": 3600,
@@ -234,6 +238,20 @@ SUBAGENT_TOOLS: tuple[ToolSpec, ...] = (
         plan_mode_allowed=True,
     ),
     ToolSpec(
+        name="steer_subagent", description="向本会话正在执行或排队的子代理补充指令。",
+        parameters_schema={
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "subagent_id": {"type": "integer", "minimum": 1},
+                "content": {"type": "string", "minLength": 1, "maxLength": 20000},
+                "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            },
+            "required": ["subagent_id", "content", "request_id"],
+        },
+        risk_level=RiskLevel.READ, required_permission="agent.use", category=CATEGORY,
+        handler=_tool_steer, plan_mode_allowed=True,
+    ),
+    ToolSpec(
         name="interrupt_subagent",
         description="中断一个仍在运行的子代理（比如它跑偏了或卡住了）。",
         parameters_schema={
@@ -241,7 +259,7 @@ SUBAGENT_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "subagent_id": {
                     "type": "integer",
-                    "description": "要中断的子代理 ID",
+                    "description": PARAMETERS["interrupt_id"],
                     "minimum": 1,
                 },
             },

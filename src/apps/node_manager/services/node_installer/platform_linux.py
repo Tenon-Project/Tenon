@@ -153,6 +153,10 @@ async def install(
             content=plan.panel_ca_pem,
             mode="644",
         )
+    if plan.panel_ca_pem and os.getenv("TENON_OS_REPO_PUBLIC_ORIGIN","").rstrip("/")==plan.website_url.rstrip("/") and plan.website_url.startswith("https://"):
+        await _emit(await session.run("prepare_repo_trust", "install -d -m 0755 /etc/tenon-node/pki", timeout=20))
+        await _deploy_text_file(_emit,session,step="install_repo_trust",tmp_path=f"/tmp/.tenon-{plan.task_id}-repo-ca.pem",
+            final_path="/etc/tenon-node/pki/panel-public-ca.pem",content=plan.panel_ca_pem,mode="644")
     await _deploy_text_file(
         _emit,
         session,
@@ -198,6 +202,15 @@ async def install(
         install_cmd_parts.extend(["--pip-index-url", pip_index_url])
     command = " ".join(_remote_quote(part) for part in install_cmd_parts)
     ca_envs: list[str] = []
+    if plan.os_repo_manager:
+        # Refuse older install artifacts which would silently ignore the managed repository.
+        await _emit(await session.run("verify_managed_repo_support",
+            "grep -Fxq '# TENON_MANAGED_OS_REPO_V1' "+_remote_quote(script_path),timeout=10))
+        if plan.os_repo_manager=="apk":
+            await _emit(await session.run("verify_managed_apk_support",
+                "grep -Fxq '# TENON_MANAGED_APK_SSH_V1' "+_remote_quote(script_path),timeout=10))
+        ca_envs.extend(["TENON_OS_REPO_MANAGER="+_remote_quote(plan.os_repo_manager),
+                        "TENON_OS_REPO_DIR="+_remote_quote(plan.os_repo_dir)])
     for key, artifact in (("SOURCE", plan.artifacts.source), ("REQUIREMENTS", plan.artifacts.requirements), ("WHEELHOUSE", plan.artifacts.wheelhouse)):
         if artifact and download_ca(artifact.url, plan.website_url, plan.panel_ca_path):
             ca_envs.append(f"TENON_{key}_CA={_remote_quote(plan.panel_ca_path)}")

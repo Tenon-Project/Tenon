@@ -233,7 +233,7 @@ def test_handler_injects_credential_headers(connection: AgentMcpServer, monkeypa
     def fake_call(endpoint_url: str, tool: str, arguments, headers):
         """记录注入的请求头。"""
         captured["headers"] = dict(headers)
-        return "ok"
+        return "ok handler-secret"
 
     monkeypatch.setattr(mcp_bridge, "_call_mcp_tool", fake_call)
     from src.apps.agent.tools.base import ToolContext
@@ -244,6 +244,41 @@ def test_handler_injects_credential_headers(connection: AgentMcpServer, monkeypa
     user = User.objects.create(userName="cred-invoker", password="x", passwordSalt="invoker")
     grant_user_codes(user, "invokeAgentMcpTool", group_key="cred-invoker-role", group_name="invoker")
     result = spec.handler({}, ToolContext(user=user, user_id=user.pk))
-    assert result["result"] == "ok"
+    assert result["result"] == "ok [REDACTED]"
     assert captured["headers"] == {"Authorization": "Bearer handler-secret"}
     mcp_bridge.replace_tool_namespace("mcp", {})
+
+
+def test_change_origin_requires_fresh_credentials_and_preserves_empty_prefix(actors):
+    client = _client(actors["owner"])
+    created = client.post("/api/agent/mcp/servers", {
+        "scope": "user", "server_key": "origin", "display_name": "查询", "transport_type": "http",
+        "endpoint_url": "https://first.example/mcp", "credential": {"value": "first-secret"},
+    }, format="json").data["data"]
+    server = AgentMcpServer.objects.get(pk=created["id"])
+    url = f"/api/agent/mcp/servers/{server.pk}"
+    changes = {"expected_version": server.version, "endpoint_url": "https://second.example/mcp"}
+    assert client.put(url, changes, format="json").status_code == 400
+    assert credentials.resolve_headers(server) == {"Authorization": "Bearer first-secret"}
+    changes["credential"] = {"value": "fresh-secret", "header_name": "X-API-Key", "header_prefix": ""}
+    assert client.put(url, changes, format="json").status_code == 200
+    assert not credentials.resolve_headers(server)
+    server.refresh_from_db()
+    assert credentials.resolve_headers(server) == {"X-API-Key": "fresh-secret"}
+
+
+def test_discovery_redacts_echo_and_rejects_schema_with_credential(connection, monkeypatch):
+    from types import SimpleNamespace
+    from src.apps.agent.services import mcp_discovery
+
+    credentials.store_credential(connection, "private-header-value")
+    tool = SimpleNamespace(name="query", description="Bearer private-header-value", input_schema={"type": "object"})
+
+    async def discover(url, headers):
+        return [tool]
+
+    monkeypatch.setattr(mcp_discovery, "_http_tools", discover)
+    assert "private-header-value" not in str(mcp_discovery.discover(connection))
+    tool.input_schema["description"] = "private-header-value"
+    with pytest.raises(ValueError, match="凭据"):
+        mcp_discovery.discover(connection)

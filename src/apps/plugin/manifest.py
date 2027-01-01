@@ -33,13 +33,18 @@ MODULE_MANIFEST = ModuleManifest(
     permission_presets=PERMISSION_PRESETS,
     routes=(
         RouteSpec("plugins", "api/plugins/", permission=PermissionRequirement.any("plugin.manage")),
+        RouteSpec("plugin_components", "api/plugins/components", methods=("GET",), permission=PermissionRequirement.public("已登录用户读取可见菜单与组件"), admission_class="base"),
+        RouteSpec("plugin_runtime_state", "api/plugins/runtime-state", methods=("GET",), permission=PermissionRequirement.public("已登录用户复核插件构建指纹与撤权状态"), admission_class="base"),
+        RouteSpec("plugin_runtime_events_ticket", "api/plugins/runtime-events/ticket", methods=("POST",), permission=PermissionRequirement.public("已登录用户签发插件运行时事件流票据")),
         RouteSpec("plugin_devtools", "api/plugins/devtools/", permission=PermissionRequirement.any("plugin.develop", "plugin.manage")),
         RouteSpec("plugin_gateway_policies", "api/plugins/gateway/policies", permission=PermissionRequirement.any("plugin.gateway.view", "plugin.gateway.manage")),
         RouteSpec("plugin_gateway_routes", "api/plugins/gateway/routes", permission=PermissionRequirement.any("plugin.gateway.view", "plugin.gateway.revoke")),
+        RouteSpec("plugin_gateway_ticket", "api/plugins/gateway/ticket", methods=("POST",), permission=PermissionRequirement.public("登录后按服务和资源校验访问权限")),
+        RouteSpec("plugin_gateway_route_ticket", "api/plugins/gateway/routes/<uuid:route_id>/ticket", methods=("POST",), permission=PermissionRequirement.public("登录后核对入口与访问意图")),
         RouteSpec("plugin_gateway_internal_snapshot", "api/plugins/gateway/internal/snapshot", methods=("GET",), permission=PermissionRequirement.internal("Go 网关内部身份同步")),
         RouteSpec("plugin_gateway_internal_changes", "api/plugins/gateway/internal/changes", methods=("GET",), permission=PermissionRequirement.internal("Go 网关内部身份同步")),
         RouteSpec("plugin_gateway_internal_ack", "api/plugins/gateway/internal/ack", methods=("POST",), permission=PermissionRequirement.internal("Go 网关内部身份同步")),
-        RouteSpec("plugin_gateway_internal_endpoints_report", "api/plugins/gateway/internal/endpoints/report", methods=("POST",), permission=PermissionRequirement.internal("可信运行时端点上报")),
+        RouteSpec("plugin_gateway_internal_endpoints_report", "api/plugins/gateway/internal/endpoints/report", methods=("GET", "POST"), permission=PermissionRequirement.internal("节点端点同步与可信运行时上报")),
     ),
     audit_modules=(
         AuditModuleSpec(
@@ -256,6 +261,12 @@ MODULE_MANIFEST = ModuleManifest(
         ),
     ),
     scheduler_jobs=(
+        SchedulerJobSpec(
+            "plugin.install_snapshot.retention",
+            PermissionRequirement.internal("run_scheduler"),
+            interval_seconds=86400,
+            worker_queue="plugin-cleanup",
+        ),
         SchedulerJobSpec(
             "plugin.gateway.sweep_expired",
             PermissionRequirement.internal("run_scheduler"),

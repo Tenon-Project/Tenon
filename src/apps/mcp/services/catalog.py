@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from importlib.resources import files
 from typing import Mapping
 
 from django.core.cache import cache
@@ -58,16 +59,7 @@ MCP_PROTOCOL_VERSION = "2025-06-18"
 #: 服务端对外名（initialize.serverInfo 与 metadata）。
 SERVER_NAME = "tenon-mcp"
 #: serverInfo.instructions：MCP 客户端接入说明（step-up / 异步任务语义）。
-SERVER_INSTRUCTIONS = (
-    "Tenon MCP endpoint. Read/Write tools run directly under the "
-    "credential's base scope (up to mcp:write). Danger/System tools require "
-    "step-up authorization: the server answers 403 "
-    'WWW-Authenticate: Bearer error="insufficient_scope"; re-authenticate '
-    "via authorization_code + PKCE against the panel to get a short-lived "
-    "elevated-scope token, then retry. Long-running tools return "
-    '{"type":"async_task","task_id":...}; poll GET /api/mcp/task?task_id= '
-    "with the same bearer token."
-)
+SERVER_INSTRUCTIONS = files("src.apps.mcp").joinpath("prompt_templates/server.md").read_text(encoding="utf-8").strip()
 
 
 @dataclass(frozen=True)
@@ -100,13 +92,14 @@ def _project_spec(spec: ToolSpec) -> McpTool:
     from src.apps.mcp.services.auth import required_scope_for
 
     risk = str(spec.risk_level.value).lower()
-    description = str(spec.description or "")
-    needed_scope = required_scope_for(risk, bool(spec.requires_approval))
+    description = str(spec.model_description or "")
+    approval = bool(spec.requires_approval or spec.requires_two_factor)
+    needed_scope = required_scope_for(risk, approval)
     if risk in ("danger", "system"):
         suffix = (
             f"[risk={risk}; step-up authorization required, scope={needed_scope}]"
         )
-    elif spec.requires_approval:
+    elif approval:
         # WRITE（或声明审批的 READ）升 danger 档：人工兜底经 step-up
         # consent 的 2FA 验证承接。description 保留 risk 标注供投影断言。
         suffix = f"[risk={risk}; human approval enforced, scope={needed_scope}]"
@@ -123,7 +116,7 @@ def _project_spec(spec: ToolSpec) -> McpTool:
         category=str(spec.category or "general"),
         timeout_seconds=int(spec.timeout_seconds or 30),
         plugin_id=str(spec.plugin_id or ""),
-        requires_approval=bool(spec.requires_approval),
+        requires_approval=approval,
     )
 
 
@@ -142,6 +135,19 @@ def _cache_key(subject_user_id: int, token_level: int, risk_max_level: int) -> s
     # token 读，防枚举判定在「投影」阶段即切成不同结果集；代次随全量失效
     # 降级路径轮换（旧代键 300s 自然过期）。
     return f"{CACHE_PREFIX_MCP_TOOLCATALOG}{_catalog_epoch()}:{subject_user_id}:{min(token_level, risk_max_level)}"
+
+
+_RUN_TOOLS = frozenset({
+    "workspace_view_image", "ask_user", "compact_context", "spawn_subagent", "steer_subagent", "list_subagents",
+    "interrupt_subagent", "wait_subagent",
+})
+
+
+def lookup_tool(name):
+    from src.apps.agent.tools.registry import find_tool
+    from src.apps.mcp.services.delegation import OPERATIONS
+
+    return None if name in _RUN_TOOLS else OPERATIONS.get(name) or find_tool(name)
 
 
 def list_tools(
@@ -175,18 +181,17 @@ def list_tools(
     except PermissionError:
         # subject 未持有 useAgent：目录恒空（调用侧同样 403/404，不泄漏工具名）。
         return ()
+    from src.apps.mcp.services.delegation import OPERATIONS
+
     visible: list[McpTool] = []
-    for spec in specs:
+    specs = tuple(spec for spec in specs if spec.name not in OPERATIONS and spec.name not in _RUN_TOOLS)
+    for spec in (*specs, *(item.spec for item in OPERATIONS.values())):
         if spec.handler is None:
             continue
-        risk = str(spec.risk_level.value).lower()
-        needed = _RiskMax.level(risk)
-        # requires_approval 的 WRITE 升到 danger 档。
-        if risk == _RiskMax.WRITE and spec.requires_approval:
-            needed = _RiskMax.level(_RiskMax.DANGER)
-        if needed > ceiling:
-            continue  # 防枚举：高档工具从目录里消失
-        visible.append(_project_spec(spec))
+        row = _project_spec(spec)
+        required = row.required_scope.removeprefix("mcp:")
+        if required in _RiskMax.ALL and _RiskMax.level(required) <= ceiling:
+            visible.append(row)
     return tuple(visible)
 
 

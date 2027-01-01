@@ -31,6 +31,7 @@ class UserSummariesRequest:
     """批量读取用户摘要的请求。"""
 
     user_ids: tuple[int, ...]
+    presentation_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -150,7 +151,7 @@ class UsersClient(FixedSystemClient):
         """保存宿主注入的系统服务网关。"""
         super().__init__(gateway)
 
-    def get_summaries(self, *, user_ids: tuple[int, ...]) -> UserSummariesResponse:
+    def get_summaries(self, *, user_ids: tuple[int, ...], presentation_only: bool = False) -> UserSummariesResponse:
         """批量读取用户摘要。
 
         Args:
@@ -163,7 +164,9 @@ class UsersClient(FixedSystemClient):
             ValueError: 存在非正整数 ID 时抛出。
             TypeError: 宿主返回的摘要不符合契约时抛出。
         """
-        request = UserSummariesRequest(_normalise_user_ids(user_ids))
+        if type(presentation_only) is not bool:
+            raise ValueError("presentation_only 必须为布尔值")
+        request = UserSummariesRequest(_normalise_user_ids(user_ids), presentation_only=presentation_only)
         raw = self._dispatch("users", "summaries.read", request)
         if isinstance(raw, UserSummariesResponse):
             return raw

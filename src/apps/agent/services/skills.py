@@ -1,6 +1,8 @@
 """技能发现、真实指令加载与会话选择恢复。"""
 from __future__ import annotations
 
+from src.apps.agent import prompt_templates as templates
+
 import json
 
 from django.db import transaction
@@ -24,7 +26,7 @@ def catalog_instructions(user: User) -> str:
     if not skills:
         return ""
     entries = [{**skill_payload(skill), "description": skill.description[:120]} for skill in skills[:50]]
-    return "可用技能：\n" + json.dumps(entries, ensure_ascii=False) + "\n使用技能前调用 load_skill 读取当前正文。目录未列全时可用 list_skills 查询。技能选择以最近的加载或取消回执为准，不继承已取消的技能，不扩大当前权限与审批范围。"
+    return templates.SKILLS.format(catalog=json.dumps(entries, ensure_ascii=False))
 
 
 def _runtime_state(user: User, skill: AgentSkill, mode: str) -> SkillRuntimeState:
@@ -32,7 +34,7 @@ def _runtime_state(user: User, skill: AgentSkill, mode: str) -> SkillRuntimeStat
     selected = tuple(str(name) for name in skill.allowed_tools)
     names = {spec.name for spec in available_tools(user, mode)}
     allowed = tuple(name for name in selected if name in names) if selected else None
-    return SkillRuntimeState(active_skill_id=skill.pk, allowed_tool_names=allowed, instructions=f"当前技能：{skill.display_name or skill.skill_key}\n以下技能内容受宿主权限、审批与当前技能选择约束：\n{skill.prompt_template}")
+    return SkillRuntimeState(active_skill_id=skill.pk, allowed_tool_names=allowed, instructions=templates.ACTIVE_SKILL.format(name=skill.display_name or skill.skill_key, content=skill.prompt_template))
 
 
 def restore_session_skill(user: User, session: AgentSession, mode: str) -> SkillRuntimeState:
@@ -45,7 +47,7 @@ def restore_session_skill(user: User, session: AgentSession, mode: str) -> Skill
     try:
         record = get_extension(user, "skill", identifier, available=True)
     except (repo.NotFound, PermissionError):
-        return SkillRuntimeState(instructions="此前选用的技能已停用或不可访问，本轮不应用其历史指令。")
+        return SkillRuntimeState(instructions=templates.TEXT["unavailable"])
     if not isinstance(record, AgentSkill):
         raise ValueError("技能类型无效")
     return _runtime_state(user, record, mode)

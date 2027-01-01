@@ -205,8 +205,8 @@ async def test_inbox_tool_claims_messages(users):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_link_tools_are_read_level():
-    """跨会话工具全部是只读级（投递只是写队列表，不改对方会话状态）。"""
+async def test_sending_to_another_session_requires_write_access():
     for spec in SESSION_LINK_TOOLS:
-        assert spec.risk_level.value == "read"
-        assert spec.plan_mode_allowed is True
+        sending = spec.name == "send_session_message"
+        assert spec.risk_level.value == ("write" if sending else "read")
+        assert spec.plan_mode_allowed == (not sending)

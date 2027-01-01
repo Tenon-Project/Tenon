@@ -50,6 +50,11 @@ def test_real_mcp_handshake_and_tool_result(monkeypatch, kind: str) -> None:
     async def run() -> None:
         """在会话管理器运行期间验证真实客户端。"""
         async with manager.run():
+            from src.apps.agent.services.mcp_discovery import _http_tools
+
+            entries = await _http_tools("https://mcp.example.invalid/mcp/", {})
+            assert [item.name for item in entries] == ["echo"]
+            assert entries[0].input_schema["required"] == ["text"]
             if kind == "error":
                 with pytest.raises(ValueError, match="执行失败"):
                     await mcp_bridge._invoke_mcp_tool("https://mcp.example.invalid/mcp/", "echo", {"text": "协议验收"}, {})

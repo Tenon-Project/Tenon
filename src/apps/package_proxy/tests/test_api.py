@@ -84,6 +84,12 @@ class PackageProxyAPITests(BaseTestCase):
         row = self.client.get(f"{BASE}/artifacts?q=vision").json()["data"][0]
         self.assertTrue(row["locked"])
         self.assertEqual(row["locked_by_plugins"], ["demo"])
+        self.assertEqual(row["locked_by_plugin_names"], ["demo"])
+        from src.apps.plugin.models import Plugin
+        Plugin.objects.update_or_create(name="demo", defaults={"manifest": {"name": "Demo Plugin"}, "version": "1", "directory_name": "demo"})
+        row = self.client.get(f"{BASE}/artifacts?q=vision").json()["data"][0]
+        self.assertEqual(row["locked_by_plugins"], ["demo"])
+        self.assertEqual(row["locked_by_plugin_names"], ["Demo Plugin"])
         artifact.locks.filter(holder_kind="plugin").delete()
         self.assertEqual(self.client.delete(url).status_code, 200)
 
@@ -337,6 +343,32 @@ class PackageProxyAPITests(BaseTestCase):
         }, format="json")
         self.assertEqual(resp.status_code, 400)
         self.assertFalse(SourceGroup.objects.filter(group_id="api-g4").exists())
+
+    def test_batch_preheat_and_plugin_requester(self) -> None:
+        self._auth_admin()
+        payload = {"requirements_text": "six==1.17.0", "idempotency_key": "api-batch-preheat",
+                   "targets": [{"platform": "linux", "architecture": "x86_64", "python_version": "3.13"},
+                               {"platform": "windows", "architecture": "x86_64", "python_version": "3.13"},
+                               {"platform": "linux", "architecture": "loongarch64", "python_version": "3.12"}]}
+        response = self.client.post(f"{BASE}/preheats", payload, format="json")
+        self.assertEqual(response.status_code, 200)
+        jobs = response.json()["data"]["jobs"]
+        self.assertEqual(len(jobs), 3)
+        replay = self.client.post(f"{BASE}/preheats", payload, format="json").json()["data"]["jobs"]
+        self.assertEqual([j["job_id"] for j in jobs], [j["job_id"] for j in replay])
+        self.assertTrue(all(not j["created"] for j in replay))
+        invalid = {**payload, "targets": [payload["targets"][0]]}
+        self.assertEqual(self.client.post(f"{BASE}/preheats", invalid, format="json").status_code, 400)
+        invalid = {**payload, "idempotency_key": "api-invalid-batch", "targets": [payload["targets"][0], payload["targets"][0]]}
+        self.assertEqual(self.client.post(f"{BASE}/preheats", invalid, format="json").status_code, 400)
+        from src.apps.plugin.models import Plugin
+        Plugin.objects.update_or_create(name="test-preheat-plugin", defaults={"manifest": {"name": "Readable plugin"}, "version": "1", "directory_name": "test-preheat-plugin"})
+        job = PreheatJob.objects.get(pk=jobs[0]["job_id"])
+        job.plugin_id = "test-preheat-plugin"
+        job.requested_by = "plugin:test-preheat-plugin"
+        job.save(update_fields=["plugin_id", "requested_by"])
+        detail = self.client.get(f"{BASE}/preheats/{job.pk}").json()["data"]
+        self.assertEqual(detail["requested_by_display"], "Readable plugin")
 
     def test_preheat_lifecycle(self) -> None:
         """预热创建→详情→取消，状态机与幂等复用。"""

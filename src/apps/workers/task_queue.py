@@ -367,7 +367,7 @@ class TaskQueue:
             raise WorkerQueueUnavailable(
                 f"worker queue {queue} unavailable ({type(exc).__name__})"
             ) from exc
-        Log.info(
+        Log.debug(
             f"Worker enqueue: queue={queue} key={delayed_key or queue_key} "
             f"task_id={task_id} task_type={task_type} delay={delay_seconds}"
         )
@@ -430,12 +430,13 @@ class TaskQueue:
             ) from exc
 
     @staticmethod
-    def claim(queue: str, timeout: int = 5) -> TaskDelivery | None:
+    def claim(queue: str, timeout: int = 5, *, on_idle: Callable[[], None] | None = None) -> TaskDelivery | None:
         """原子提升到期延迟任务、回收过期租约并认领一个任务。
 
         Args:
             queue: 要认领任务的队列名称。
             timeout: 返回 ``None`` 前等待任务的最大秒数。
+            on_idle: 第一次未认领任务时、等待前执行的回调。
 
         Returns:
             携带租约任务的 ``TaskDelivery``；超时时返回 ``None``。
@@ -474,6 +475,10 @@ class TaskQueue:
                         return TaskDelivery(queue, lease, task)
                     client.zrem(claimed, lease)
                     Log.error(f"Worker: invalid task envelope on queue {queue}")
+                if on_idle is not None:
+                    idle = on_idle
+                    on_idle = None
+                    idle()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None

@@ -198,6 +198,26 @@ class ScmDataRepository:
             filters=(DataFilter("user_id", "eq", int(user_id)),),
         )
 
+    def get_user_mappings(self, user_ids: tuple[int, ...]) -> dict[int, dict[str, object]]:
+        """批量按宿主用户 ID 查询 Gitea 用户映射，消除提交列表 N+1 查询。"""
+        unique_ids = tuple(dict.fromkeys(int(uid) for uid in user_ids if int(uid) > 0))
+        if not unique_ids:
+            return {}
+        page = self._repository("GiteaUserMapping").list(
+            DataQuery(
+                filters=(DataFilter("user_id", "in", unique_ids),),
+                page=1,
+                page_size=max(len(unique_ids), 1),
+            )
+        )
+        result: dict[int, dict[str, object]] = {}
+        for row in page.records:
+            rec = _record(row)
+            uid = rec.get("user_id")
+            if isinstance(uid, int):
+                result[uid] = rec
+        return result
+
     def save_user_mapping(self, record: Mapping[str, object]) -> dict[str, object]:
         """按 user_id 幂等保存 Gitea 用户映射。"""
         values = _without_technical_fields(record)

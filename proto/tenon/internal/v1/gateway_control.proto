@@ -11,6 +11,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/internalapi;internalv1";
 
 // GatewayInternalService 供 Django 控制面通过内部 gRPC 调用 Go Gateway 反向派发节点 RPC 或查询连接状态。
 service GatewayInternalService {
+  // 控制面经网关向节点发起一元 RPC：按 full_method 路由，请求/响应为序列化的节点侧 protobuf。
   rpc InvokeNodeUnary(InvokeNodeUnaryRequest) returns (InvokeNodeUnaryResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -21,6 +22,7 @@ service GatewayInternalService {
     };
   }
 
+  // 控制面经网关向节点发起服务端流式 RPC，响应以分块流返回。
   rpc InvokeNodeServerStream(InvokeNodeServerStreamRequest) returns (stream InvokeNodeStreamChunk) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -31,6 +33,7 @@ service GatewayInternalService {
     };
   }
 
+  // 控制面主动断开指定节点的网关连接。
   rpc DisconnectNode(DisconnectNodeRequest) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -41,6 +44,7 @@ service GatewayInternalService {
     };
   }
 
+  // 查询网关运行统计与节点连接状态。
   rpc GetGatewayStats(GetGatewayStatsRequest) returns (GetGatewayStatsResponse) {
     option (tenon.options.v1.security) = {
       critical: false
@@ -52,24 +56,33 @@ service GatewayInternalService {
   }
 }
 
+// 控制面到节点的一元 RPC 调用请求。
 message InvokeNodeUnaryRequest {
   string node_uuid = 1;
-  string full_method = 2; // e.g. "/tenon.node.v1.FileService/List"
+  // 完整方法名，如 "/tenon.node.v1.FileService/List"。
+  string full_method = 2;
+  // 序列化后的节点侧请求 protobuf。
   bytes request_protobuf = 3;
   uint32 timeout_ms = 4;
+  // 发起操作的最终用户 ID（用于审计）。
   string actor_user_id = 5;
   string trace_id = 6;
+  // 需要透传给节点的 gRPC 元数据。
   map<string, string> forward_metadata = 7;
 }
 
+// 一元 RPC 调用响应。
 message InvokeNodeUnaryResponse {
   bool ok = 1;
+  // 节点侧返回的 gRPC 状态码（0 表示成功）。
   int32 grpc_code = 2;
   string error_message = 3;
+  // 序列化后的节点侧响应 protobuf。
   bytes response_protobuf = 4;
   uint64 latency_ms = 5;
 }
 
+// 控制面到节点的服务端流式 RPC 调用请求（字段语义同 InvokeNodeUnaryRequest）。
 message InvokeNodeServerStreamRequest {
   string node_uuid = 1;
   string full_method = 2;
@@ -80,36 +93,52 @@ message InvokeNodeServerStreamRequest {
   map<string, string> forward_metadata = 7;
 }
 
+// 流式响应分块。
 message InvokeNodeStreamChunk {
+  // 块序号（单调递增）。
   uint64 seq = 1;
   bytes response_protobuf = 2;
+  // 是否为最后一块。
   bool eof = 3;
+  // 出错时携带的 gRPC 状态码。
   int32 grpc_code = 4;
   string error_message = 5;
 }
 
+// 控制面断开节点连接的请求。
 message DisconnectNodeRequest {
   string node_uuid = 1;
+  // 断开原因说明。
   string reason = 2;
 }
 
+// 网关统计查询请求。
 message GetGatewayStatsRequest {
+  // 按节点 UUID 过滤；留空表示返回全部已连接节点。
   repeated string node_uuids = 1;
 }
 
+// 单个已连接节点的统计。
 message ConnectedNodeStats {
   string node_uuid = 1;
+  // 节点连接的对端地址。
   string remote_addr = 2;
+  // 当前活跃流数。
   uint32 active_streams = 3;
   int64 connected_at_ms = 4;
   int64 last_heartbeat_ms = 5;
   uint32 protocol_version = 6;
 }
 
+// 网关统计响应。
 message GetGatewayStatsResponse {
+  // 当前已连接节点数。
   uint32 connected_nodes = 1;
+  // 累计反向 RPC 调用次数。
   uint64 total_reverse_rpcs = 2;
+  // 累计接收的遥测批次数。
   uint64 total_telemetry_batches = 3;
+  // 网关运行时长（秒）。
   int64 uptime_seconds = 4;
   repeated ConnectedNodeStats nodes = 5;
 }

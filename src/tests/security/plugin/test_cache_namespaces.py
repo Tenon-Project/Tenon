@@ -169,3 +169,26 @@ def test_sensitive_namespace_discards_corrupt_value_and_returns_default(monkeypa
 
     assert value == "miss"
     assert backend.values == {}
+
+
+def test_routine_cache_logs_debug_but_sensitive_and_delete_remain_info(monkeypatch, caplog):
+    """常规缓存日志不刷屏，敏感访问与删除仍保留 INFO。"""
+    import logging
+
+    monkeypatch.setattr(plugin_cache, "cache", _Cache())
+    key = CacheKey({"challenge_id": UUID(int=1)})
+    with caplog.at_level(logging.DEBUG, logger=plugin_cache.__name__):
+        normal = PluginCacheGateway(plugin_id="sample", grants=(_grant(sensitive=False),))
+        normal.call("challenge", "get", CacheRead(key=key))
+        normal.call("challenge", "set", CacheWrite(key=key, value={"state": "ready"}, ttl_seconds=60))
+        normal.call("challenge", "add", CacheWrite(key=key, value={"state": "ready"}, ttl_seconds=60))
+        normal.call("challenge", "get", CacheRead(key=key))
+        normal.call("challenge", "delete", CacheRead(key=key))
+        with override_settings(SECRET_KEY="test-cache-audit-key"):
+            sensitive = PluginCacheGateway(plugin_id="sensitive", grants=(_grant(),))
+            sensitive.call("challenge", "set", CacheWrite(key=key, value={"state": "ready"}, ttl_seconds=60))
+            sensitive.call("challenge", "get", CacheRead(key=key))
+    records = [r for r in caplog.records if r.name == plugin_cache.__name__ and "plugin cache" in r.message]
+    assert [r.levelno for r in records] == [logging.DEBUG] * 4 + [logging.INFO] * 3
+    assert "operation=delete" in records[4].message
+    assert all("plugin=sensitive" in r.message for r in records[5:])

@@ -2,6 +2,7 @@
 from django.urls import path
 from src.apps.audit import views
 from src.apps.node_manager import views as node_views
+from src.apps.node_manager.services.terminal_audit_live import TerminalAuditLiveTicketAPIView,TerminalAuditLiveSSEView
 
 urlpatterns = [
     path('events', views.AuditEventsAPIView.as_view(), name='audit-events'),
@@ -16,6 +17,8 @@ urlpatterns = [
     path('node-sessions', views.AuditNodeSessionsAPIView.as_view(), name='audit-node-sessions'),
     path('export', views.AuditExportAPIView.as_view(), name='audit-export'),
     path('export/', views.AuditExportAPIView.as_view(), name='audit-export-slash'),
+    path('terminal-records/live/ticket', TerminalAuditLiveTicketAPIView.as_view(), name='audit-terminal-live-ticket'),
+    path('terminal-records/live/sse', TerminalAuditLiveSSEView.as_view(), name='audit-terminal-live-sse'),
     path('terminal-records/nodes', node_views.TerminalRecordNodesAPIView.as_view(), name='audit-terminal-nodes'),
     path('terminal-records/users', node_views.TerminalRecordUsersAPIView.as_view(), name='audit-terminal-users'),
     path('terminal-records/sessions', node_views.TerminalRecordSessionsAPIView.as_view(), name='audit-terminal-sessions'),

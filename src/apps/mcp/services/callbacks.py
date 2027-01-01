@@ -27,9 +27,12 @@ from typing import Mapping
 
 import mcp_types as types
 from asgiref.sync import sync_to_async
+from src.util.async_utils import owned_database_sync_to_async
 
 from src.apps.agent.tools.base import ToolOutcome
-from src.apps.agent.tools.gate import ExecutionResult
+from src.apps.agent.prompt_templates import TOOL_MESSAGES
+from src.apps.agent.services.tool_feedback import feedback_message, model_feedback
+from src.apps.agent.tools.gate import ExecutionResult, ToolArgumentError, validate_arguments
 from src.apps.mcp.constants import MAX_ERROR_TEXT_CHARS as _MAX_ERROR_TEXT
 from src.apps.mcp.services import catalog as catalog_service
 from src.apps.mcp.services.auth import (
@@ -41,6 +44,7 @@ from src.apps.mcp.services.executor import (
     ToolExecutionError,
     execute_call,
     needs_async_execution,
+    reject_mcp_arguments,
 )
 from src.apps.core.api_key.models import _RiskMax
 from src.util.logger import Log
@@ -48,7 +52,7 @@ from src.util.logger import Log
 #: 工具结果 TextContent 截断上限（字符）：MCP 客户端上下文预算友好。
 _MAX_RESULT_CHARS = 16000
 #: 异步任务结果提示：客户端据此轮询 GET /api/mcp/task?task_id=。
-_ASYNC_HINT = "工具已转入后台执行，请用 GET /api/mcp/task?task_id= 轮询结果"
+_ASYNC_HINT = TOOL_MESSAGES["async_hint"]
 
 
 def _result_text(result: ExecutionResult) -> str:
@@ -83,6 +87,11 @@ def _ok_result(result: ExecutionResult) -> types.CallToolResult:
         content=[types.TextContent(type="text", text=_result_text(result))],
         is_error=False,
     )
+
+
+def _tool_failure(name: str, payload: Mapping, outcome: str) -> types.CallToolResult:
+    message = feedback_message(model_feedback(name, payload, status=outcome))
+    return types.CallToolResult(content=[types.TextContent(type="text", text=message)], is_error=True)
 
 
 def _error_result(message: str, *, code: str) -> types.CallToolResult:
@@ -122,7 +131,7 @@ def _guard_pending_result(pending: McpGuardPending) -> types.CallToolResult:
         "status": "guard_pending",
         "guard_id": pending.guard_id,
         "confirm_url": pending.confirm_url,
-        "hint": "请在 Guard 审批中心完成审批；随后用 task_id 轮询执行结果",
+        "hint": TOOL_MESSAGES["guard_hint"],
     }
     if pending.request_id:
         payload["type"] = "async_task"
@@ -180,7 +189,7 @@ async def _on_list_tools(context: object, params: object) -> types.ListToolsResu
             risk_max_level=_RiskMax.level(identity.risk_max),
         )
 
-    rows = await sync_to_async(_rows, thread_sensitive=False)()
+    rows = await owned_database_sync_to_async(_rows, thread_sensitive=False)()
     tools = [
         types.Tool(
             name=row.name,
@@ -220,12 +229,12 @@ async def _run_sync_branch(
             risk_max_level=_RiskMax.level(identity.risk_max),
         )
 
-    rows = await sync_to_async(_rows, thread_sensitive=False)()
+    rows = await owned_database_sync_to_async(_rows, thread_sensitive=False)()
     tool_name = str(name or "").strip()
     spec_row = catalog_service.find_tool_row(rows, tool_name)
     if spec_row is None:
         # 防枚举：低档 token 看不到高档工具 → 与"不存在"同形（404 语义）。
-        return _error_result(f"工具 {tool_name} 不可用", code="tool_not_found")
+        return _error_result(TOOL_MESSAGES["tool_not_found"], code="tool_not_found")
     # 执行：scope / grant / 主体门禁在 executor.prepare 内原子收口，这里
     # 只做错误码映射。
     try:
@@ -234,18 +243,14 @@ async def _run_sync_branch(
         return _guard_pending_result(pending)
     except McpAuthError as error:
         return _error_result(
-            f"scope 不足：需要 {error.required_scope or spec_row.required_scope}",
+            TOOL_MESSAGES["scope"].format(scope=error.required_scope or spec_row.required_scope),
             code="insufficient_scope",
         )
     except ToolExecutionError as error:
-        return _error_result(error.message, code=error.code)
+        return _error_result(TOOL_MESSAGES.get(error.code, TOOL_MESSAGES["internal"]), code=error.code)
     if result.outcome is ToolOutcome.SUCCESS:
         return _ok_result(result)
-    if result.outcome is ToolOutcome.DENIED:
-        return _error_result(_result_text(result), code="denied")
-    if result.outcome is ToolOutcome.TIMEOUT:
-        return _error_result(_result_text(result), code="timeout")
-    return _error_result(_result_text(result), code="failed")
+    return _tool_failure(tool_name, result.payload, result.outcome.value)
 
 
 async def _enqueue_async_branch(
@@ -272,11 +277,18 @@ async def _enqueue_async_branch(
     from src.apps.workers.task_queue import TaskQueue
 
     tool_name = str(name or "").strip()
-    # 前置轻量门禁：工具当前必须可见（早拒不发队列噪声；worker 会全量复查）。
-    from src.apps.agent.tools import registry
-
-    if registry.find_tool(tool_name) is None:
-        return _error_result(f"工具 {tool_name} 不可用", code="tool_not_found")
+    rows = await owned_database_sync_to_async(catalog_service.cached_list_tools, thread_sensitive=False)(
+        subject_user_id=identity.subject_user_id, token_level=identity.risk_level,
+        risk_max_level=_RiskMax.level(identity.risk_max),
+    )
+    found = catalog_service.lookup_tool(tool_name)
+    if not found or catalog_service.find_tool_row(rows, tool_name) is None:
+        return _error_result(TOOL_MESSAGES["tool_not_found"], code="tool_not_found")
+    try:
+        validate_arguments(found.spec, args)
+    except ToolArgumentError as error:
+        rejected = await reject_mcp_arguments(identity, found.spec, args, error)
+        return _tool_failure(tool_name, rejected.payload, "failed")
 
     request_id = str(_uuid.uuid4())
     payload = {
@@ -329,10 +341,10 @@ async def _on_call_tool(context: object, params: object) -> types.CallToolResult
     """
     identity = get_current_identity()
     if identity is None:
-        return _error_result("未认证", code="unauthenticated")
+        return _error_result(TOOL_MESSAGES["unauthenticated"], code="unauthenticated")
     params = params if isinstance(params, types.CallToolRequestParams) else None
     if params is None:
-        return _error_result("tools/call 参数形态非法", code="invalid_params")
+        return _error_result(TOOL_MESSAGES["invalid_params"], code="invalid_params")
     name = str(params.name or "")
     raw_args = params.arguments if isinstance(params.arguments, dict) else None
     if raw_args is None:
@@ -347,13 +359,13 @@ async def _on_call_tool(context: object, params: object) -> types.CallToolResult
         return _guard_pending_result(pending)
     except McpAuthError as error:
         return _error_result(
-            f"scope 不足：需要 {error.required_scope or '-'}", code="insufficient_scope"
+            TOOL_MESSAGES["scope"].format(scope=error.required_scope or "-"), code="insufficient_scope"
         )
     except ToolExecutionError as error:
-        return _error_result(error.message, code=error.code)
+        return _error_result(TOOL_MESSAGES.get(error.code, TOOL_MESSAGES["internal"]), code=error.code)
     except Exception as error:  # noqa: BLE001 - 协议层必须返回结果而非炸断连接
         Log.error(f"[mcp] tools/call 非预期异常 tool={name}: {type(error).__name__}: {error}")
-        return _error_result("内部错误，请稍后重试", code="internal")
+        return _error_result(TOOL_MESSAGES["internal"], code="internal")
 
 
 def build_server() -> "object":

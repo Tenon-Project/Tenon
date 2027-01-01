@@ -813,6 +813,27 @@ def list_objects(bucket: str, prefix: str, *, recursive: bool = False, max_objec
     return entries
 
 
+def list_objects_page(bucket: str, prefix: str, *, start_after: str = '', max_objects: int) -> list[dict]:
+    """Return an exclusive keyset page of recursive local object metadata."""
+    if type(max_objects) is not int or not 1 <= max_objects <= 1001:
+        raise ValueError("本地对象分页大小无效")
+    entries = []
+    for name, path, is_dir in _prefix_entries(
+        bucket, prefix, recursive=True, start_after=start_after,
+    ):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            continue
+        entries.append({
+            "name": name, "is_dir": is_dir, "size": info.st_size,
+            "last_modified": datetime.fromtimestamp(info.st_mtime, tz=timezone.utc),
+        })
+        if len(entries) == max_objects:
+            break
+    return entries
+
+
 def file_sha256(path: Path) -> str:
     """流式计算本地文件的 SHA-256 十六进制摘要。
 
@@ -867,7 +888,7 @@ def iter_prefix_files(bucket: str, prefix: str) -> Iterator[Path]:
         yield path
 
 
-def _prefix_entries(bucket: str, prefix: str, *, recursive: bool) -> Iterator[tuple[str, Path, bool]]:
+def _prefix_entries(bucket: str, prefix: str, *, recursive: bool, start_after: str = '') -> Iterator[tuple[str, Path, bool]]:
     """按 S3 字符串前缀和分隔符规则产出目录项。
 
     Args:
@@ -895,7 +916,9 @@ def _prefix_entries(bucket: str, prefix: str, *, recursive: bool) -> Iterator[tu
             tuple[str, Path, bool]: ``(name, path, is_dir)`` 三元组。
         """
         try:
-            children = sorted(base.iterdir(), key=lambda path: path.name)
+            # Directory object keys have a slash suffix, which matters when a sibling
+            # file sorts between a directory name and its children (e.g. a- and a/x).
+            children = sorted(base.iterdir(), key=lambda path: path.name + ('/' if path.is_dir() else ''))
         except (FileNotFoundError, NotADirectoryError):
             return
         for path in children:
@@ -903,11 +926,15 @@ def _prefix_entries(bucket: str, prefix: str, *, recursive: bool) -> Iterator[tu
                 continue
             name = path.relative_to(root).as_posix()
             if path.is_dir():
+                directory_prefix = f'{name}/'
                 if recursive:
+                    # Skip complete subtrees already covered by the exclusive cursor.
+                    if start_after >= directory_prefix and not start_after.startswith(directory_prefix):
+                        continue
                     yield from walk(path)
-                else:
-                    yield f'{name}/', path, True
-            elif path.is_file():
+                elif directory_prefix > start_after:
+                    yield directory_prefix, path, True
+            elif path.is_file() and name > start_after:
                 yield name, path, False
 
     yield from walk(directory, start)

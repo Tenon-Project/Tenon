@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from uuid import UUID
+import time
 
 from django.db.models import Model
 
@@ -35,6 +36,8 @@ from src.util.logger import Log
 # 每轮回迁每族行数上限：单轮有界，避免回迁拖垮调度线程或 TDengine。
 DEFAULT_BATCH_SIZE = 2000
 RECOVERY_JOB_TIMEOUT = 45
+SCHEDULED_BATCH_SIZE = 200
+SCHEDULED_RECOVERY_TIMEOUT = 12
 
 
 @dataclass(frozen=True)
@@ -392,7 +395,8 @@ def _quarantine_reason(family: str, row) -> str | None:
     return None
 
 
-async def migrate_pending(batch_size: int = DEFAULT_BATCH_SIZE, *, dry_run: bool = False) -> list[FamilyMigrationResult]:
+async def migrate_pending(batch_size: int = DEFAULT_BATCH_SIZE, *, dry_run: bool = False,
+                          family_offset: int = 0) -> list[FamilyMigrationResult]:
     """回迁全部族的待回迁行；返回各族结果。
 
     任一回放失败（TDengine 再次不可用）时该行保持未标记，下轮重试；已成功
@@ -415,7 +419,9 @@ async def migrate_pending(batch_size: int = DEFAULT_BATCH_SIZE, *, dry_run: bool
         return []
     results: list[FamilyMigrationResult] = []
     connection_lost = False
-    for family, model in _family_models().items():
+    families = tuple(_family_models().items())
+    offset = family_offset % len(families)
+    for family, model in (*families[offset:], *families[:offset]):
         fetched = await sync_to_async(lambda m=model: list(fallback.pending_batch(m, batch_size)))()
         if not fetched:
             continue
@@ -466,7 +472,8 @@ async def migrate_pending(batch_size: int = DEFAULT_BATCH_SIZE, *, dry_run: bool
     return results
 
 
-async def recover_batch(batch_size: int = DEFAULT_BATCH_SIZE) -> list[FamilyMigrationResult] | None:
+async def recover_batch(batch_size: int = DEFAULT_BATCH_SIZE, *, timeout: int = RECOVERY_JOB_TIMEOUT,
+                        family_offset: int = 0) -> list[FamilyMigrationResult] | None:
     """在同一调度锁租期内完成探测和一轮回迁。
 
     Args:
@@ -477,13 +484,13 @@ async def recover_batch(batch_size: int = DEFAULT_BATCH_SIZE) -> list[FamilyMigr
     """
     from src.apps.tdengine.client import tdengine_client
 
-    async with asyncio.timeout(RECOVERY_JOB_TIMEOUT):
+    async with asyncio.timeout(timeout):
         if degradation.current_mode().degraded:
             if not await tdengine_client.health_check():
                 degradation.refresh_degraded_ttl()
                 return None
             degradation.mark_ok()
-        return await migrate_pending(batch_size)
+        return await migrate_pending(batch_size, family_offset=family_offset)
 
 
 def run_recovery_job() -> dict:
@@ -495,8 +502,14 @@ def run_recovery_job() -> dict:
     if not degradation.is_tdengine_enabled():
         return {"status": "unconfigured"}
     try:
-        results = asyncio.run(recover_batch())
+        # Rotate the first family each minute so an exhausted time budget cannot
+        # permanently starve later families. Manual migration retains its own budget.
+        results = asyncio.run(recover_batch(
+            SCHEDULED_BATCH_SIZE, timeout=SCHEDULED_RECOVERY_TIMEOUT,
+            family_offset=int(time.time() // 60),
+        ))
     except Exception as exc:
+        degradation.refresh_degraded_ttl()
         Log.warning(f"TDengine 回迁任务失败: {exc}")
         return {"status": "error", "error": str(exc)}
     if results is None:

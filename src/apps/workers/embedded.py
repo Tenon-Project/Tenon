@@ -8,6 +8,7 @@ from src.apps.node_manager.workers import (
     stop_gateway_stream_consumers,
 )
 from src.apps.workers.runner import WorkerRunner
+from src.apps.workers.runtime import worker_queue_lanes
 from src.apps.workers.task_queue import get_all_handlers
 
 
@@ -52,12 +53,12 @@ class EmbeddedWorker:
         if self.started:
             return self
         handlers = get_all_handlers()
-        selected_queues = self.queues[:self.max_concurrent]
-        for queue in selected_queues:
+        for queue, lane in worker_queue_lanes(self.queues, max_concurrent=self.max_concurrent):
             runner = WorkerRunner(queue, handlers, poll_timeout=self.poll_timeout)
+            name = f"embedded-worker-{queue}" if lane == 1 else f"embedded-worker-{queue}-{lane}"
             thread = threading.Thread(
                 target=runner.run,
-                name=f"embedded-worker-{queue}",
+                name=name,
                 daemon=True,
             )
             self.runners.append(runner)

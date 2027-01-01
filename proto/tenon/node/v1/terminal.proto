@@ -8,6 +8,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 
 // TerminalService 承载双向流式交互终端会话（terminal:* / safe:Terminal_not_enabled）。
 service TerminalService {
+  // 打开双向流式终端会话。
   rpc OpenSession(stream TerminalClientFrame) returns (stream TerminalServerFrame) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -19,6 +20,7 @@ service TerminalService {
   }
 }
 
+// 终端会话创建帧：在节点本地以 os_user 身份启动 shell，不接受任意主机端口。
 message TerminalCreateSession {
   reserved 2, 3, 5, 8;
   reserved "host", "port", "password_encrypted", "allow_pivot";
@@ -27,26 +29,32 @@ message TerminalCreateSession {
   string username = 4;
   uint32 cols = 6;
   uint32 rows = 7;
+  // 以该节点系统用户身份登录。
   string os_user = 9;
   string shell = 10;
 }
 
+// 终端输入帧。
 message TerminalInput {
   string uuid = 1;
   bytes data = 2;
+  // 整行命令输入。
   string command = 3;
 }
 
+// 终端尺寸调整帧。
 message TerminalResize {
   string uuid = 1;
   uint32 cols = 2;
   uint32 rows = 3;
 }
 
+// 终端会话关闭帧。
 message TerminalCloseSession {
   string uuid = 1;
 }
 
+// 客户端到节点的终端帧信封。
 message TerminalClientFrame {
   oneof frame {
     TerminalCreateSession create_session = 1;
@@ -56,32 +64,38 @@ message TerminalClientFrame {
   }
 }
 
+// 会话创建成功帧。
 message TerminalSessionCreated {
   string index = 1;
   string uuid = 2;
 }
 
+// 终端输出帧。
 message TerminalOutput {
   string uuid = 1;
   bytes data = 2;
   string output = 3;
 }
 
+// 登录失败帧。
 message TerminalLoginFailed {
   string index = 1;
   string reason = 2;
 }
 
+// 终端功能未启用帧。
 message TerminalNotEnabled {
   string index = 1;
   string msg = 2;
 }
 
+// 会话关闭帧。
 message TerminalSessionClosed {
   string uuid = 1;
   string reason = 2;
 }
 
+// 节点到客户端的终端帧信封。
 message TerminalServerFrame {
   oneof frame {
     TerminalSessionCreated session_created = 1;

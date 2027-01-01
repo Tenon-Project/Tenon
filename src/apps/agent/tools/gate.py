@@ -17,10 +17,11 @@ import asyncio
 from dataclasses import dataclass
 from typing import Mapping
 
-from asgiref.sync import sync_to_async
+from rest_framework.exceptions import ValidationError
 
 from src.apps.agent.models import AgentApproval, ApprovalStatus, ToolCallStatus
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolOutcome, ToolSpec
+from src.util.async_utils import owned_database_sync_to_async
 from src.util.logger import Log
 
 
@@ -40,7 +41,54 @@ class ExecutionResult:
 
 
 class ToolArgumentError(ValueError):
-    """模型参数校验失败，不记录包含原始参数的异常堆栈。"""
+    def __init__(self, message, code="invalid_arguments", **details):
+        super().__init__(message)
+        self.payload = {"error": message, "failure_code": code, **details}
+
+
+def _field_issues(errors, path=()):
+    if isinstance(errors, Mapping):
+        for name, nested in errors.items():
+            yield from _field_issues(nested, path if name == "non_field_errors" else (*path, name))
+    elif isinstance(errors, list):
+        for index, nested in enumerate(errors):
+            yield from _field_issues(nested, (*path, index) if isinstance(nested, (dict, list)) else path)
+    else:
+        yield {"path": list(path), "rule": "field", "reason": errors}
+
+
+def _violation(error):
+    path = list(error.absolute_path)
+    rule = error.validator
+    value = error.instance
+    issue = {"path": path, "rule": rule}
+    if error.context:
+        issue["branches"] = [
+            {"branch": child.schema_path[0], **_violation(child)} for child in error.context
+        ]
+    if rule == "required":
+        issue["missing"] = [name for name in error.validator_value if name not in value]
+        properties = error.schema.get("properties", {})
+        issue["expected"] = {
+            name: {key: constraint for key, constraint in properties[name].items()
+                   if key in ("type", "enum", "const", "format", "minimum", "maximum", "minLength", "maxLength")}
+            for name in issue["missing"] if isinstance(properties.get(name), dict)
+        }
+    elif rule == "additionalProperties":
+        import re
+        schema = error.schema
+        issue["unexpected"] = [name for name in value if name not in schema.get("properties", {})
+                               and not any(re.search(pattern, name) for pattern in schema.get("patternProperties", {}))]
+        issue["allowed"] = list(schema.get("properties", {}))
+    elif rule in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "type", "enum",
+                  "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "pattern", "const"):
+        issue["expected"] = error.validator_value
+    if rule == "type":
+        issue["actual_type"] = {str: "string", dict: "object", list: "array", bool: "boolean", int: "integer",
+                                float: "number", type(None): "null"}.get(type(value), "unknown")
+    elif rule in ("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"):
+        issue["actual_size"] = len(value)
+    return issue
 
 
 def _validation_nodes(value: object, limit: int) -> int:
@@ -50,13 +98,41 @@ def _validation_nodes(value: object, limit: int) -> int:
     while pending:
         count += 1
         if count > limit:
-            raise ToolArgumentError("工具参数校验规模超出限制，请拆分请求")
+            raise ToolArgumentError("工具参数校验规模超出限制，请拆分请求", "validation_budget")
         item = pending.pop()
         if isinstance(item, Mapping):
             pending.extend(item.values())
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
     return count
+
+
+def validate_arguments(spec: ToolSpec, args: Mapping[str, object]) -> None:
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+    import json
+
+    try:
+        encoded=json.dumps(dict(args),allow_nan=False,ensure_ascii=False)
+    except (ValueError,TypeError,RecursionError) as error:
+        raise ToolArgumentError("工具参数必须是有限 JSON", "invalid_json") from error
+    if len(encoded.encode())>65536:
+        raise ToolArgumentError("工具参数过大", "arguments_too_large", max_bytes=65536)
+    if spec.validation_work_limit:
+        schema_nodes = _validation_nodes(spec.parameters_schema, spec.validation_work_limit)
+        _validation_nodes(args, max(1, spec.validation_work_limit // schema_nodes))
+    validator = Draft202012Validator(spec.parameters_schema, registry=Registry())
+    violations = []
+    seen = set()
+    for error in validator.iter_errors(dict(args)):
+        key = (tuple(error.absolute_path), tuple(error.absolute_schema_path))
+        if key not in seen:
+            seen.add(key)
+            violations.append(_violation(error))
+    if violations:
+        first = violations[0]
+        field = ".".join(map(str, first["path"] + first.get("missing", []))) or "parameters"
+        raise ToolArgumentError(f"工具参数不符合声明: {field} ({first['rule']})", violations=violations)
 
 
 def _run_handler_with_delegation(
@@ -166,6 +242,51 @@ def _run_handler_in_worker(
         close_old_connections()
 
 
+def _reserve_write(spec, args, context, call_id):
+    from hashlib import sha256
+    import json
+    from django.db import transaction
+    from src.apps.agent.models import AgentRun, AgentToolCall, RunStatus
+    from src.apps.agent.security.sanitizer import sanitize_payload
+
+    identity = sha256(f"{context.run_id}:{call_id}".encode()).hexdigest()
+    digest = sha256(json.dumps(dict(args), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    with transaction.atomic():
+        run = AgentRun.objects.select_for_update().filter(
+            pk=context.run_id, session_id=context.session_id, session__user_id=context.user_id,
+        ).first()
+        if run is None or run.status != RunStatus.RUNNING:
+            raise PermissionError("任务已结束或运行归属不符")
+        record, created = AgentToolCall.objects.get_or_create(
+            idempotency_key="write:" + identity,
+            defaults={
+                "run_id": run.pk, "user_id": context.user_id, "session_id": context.session_id,
+                "call_id": call_id[:100], "operation_id": spec.name, "tool_name": spec.name,
+                "args_redacted": sanitize_payload(dict(args)), "source_plugin_id": spec.plugin_id or "host",
+                "risk_level": spec.risk_level.value, "status": ToolCallStatus.EXECUTING,
+                "metadata": {"category": spec.category, "arguments_hash": digest},
+            },
+        )
+        if created:
+            return record.pk, None
+        if (record.tool_name != spec.name or record.metadata.get("arguments_hash") != digest
+                or record.user_id != context.user_id or record.source_plugin_id != (spec.plugin_id or "host")):
+            raise PermissionError("工具调用编号已绑定其他操作")
+        if record.status == ToolCallStatus.COMPLETED:
+            return record.pk, ExecutionResult(ToolOutcome.SUCCESS, record.result_redacted or {}, record.pk)
+        return record.pk, ExecutionResult(ToolOutcome.FAILED, {
+            "error": "操作已登记，请核对原始执行结果后再决定是否重试",
+            "failure_code": "already_recorded", "status": record.status, "tool_call_id": record.pk,
+        }, record.pk)
+
+
+async def reject_arguments(spec, args, context, error, *, call_id, approval_record=None, tool_call_id=None):
+    return await _finalize(
+        spec, args, context, approval_record, ToolOutcome.FAILED, error.payload, str(error),
+        call_id=call_id, tool_call_id=tool_call_id,
+    )
+
+
 async def execute_tool(
     spec: ToolSpec,
     args: Mapping[str, object],
@@ -195,7 +316,7 @@ async def execute_tool(
     if spec.handler is None:
         return ExecutionResult(
             outcome=ToolOutcome.FAILED,
-            payload={"error": f"工具 {spec.name} 未实现"},
+            payload={"error": f"工具 {spec.name} 未实现", "failure_code": "unavailable"},
         )
 
     if (
@@ -205,34 +326,11 @@ async def execute_tool(
     ):
         return ExecutionResult(
             outcome=ToolOutcome.DENIED,
-            payload={"error": "审批未通过"},
+            payload={"error": "审批未通过", "failure_code": "approval_denied"},
         )
 
     try:
-        from jsonschema import Draft202012Validator
-        from referencing import Registry
-        import json
-
-        try:
-            encoded=json.dumps(dict(args),allow_nan=False,ensure_ascii=False)
-        except (ValueError,TypeError,RecursionError) as error:
-            raise ToolArgumentError("工具参数必须是有限 JSON") from error
-        if len(encoded.encode())>65536:
-            raise ToolArgumentError("工具参数过大")
-        if spec.validation_work_limit:
-            schema_nodes = _validation_nodes(spec.parameters_schema, spec.validation_work_limit)
-            _validation_nodes(args, max(1, spec.validation_work_limit // schema_nodes))
-        error=next(Draft202012Validator(spec.parameters_schema,registry=Registry()).iter_errors(dict(args)),None)
-        if error is not None:
-            if error.validator == "required":
-                # required 错误挂在对象层级（absolute_path 为空），缺失字段名
-                # 只在 message 里（"'node_uuid' is a required property"）。
-                missing=error.message.split("'")[1] if "'" in error.message else ""
-                prefix=".".join(str(part) for part in error.absolute_path)
-                field=f"{prefix}.{missing}" if prefix else (missing or "parameters")
-            else:
-                field=".".join(str(part) for part in error.absolute_path) or "parameters"
-            raise ToolArgumentError(f"工具参数不符合声明: {field} ({error.validator})")
+        validate_arguments(spec, args)
         # 统一资源级权限门禁（覆盖直接执行、审批后恢复执行与子 Agent）：
         # 在实际执行 handler 之前由宿主 ResourceAuthzService 校验目标节点/集群权限。
         def _check_resource_gate() -> tuple[bool, str]:
@@ -255,7 +353,7 @@ async def execute_tool(
                 return False, "执行主体用户不存在或已禁用"
             return check_tool_resource_permission(spec, args, actor)
 
-        res_allowed, res_reason = await sync_to_async(_check_resource_gate, thread_sensitive=True)()
+        res_allowed, res_reason = await owned_database_sync_to_async(_check_resource_gate, thread_sensitive=True)()
         if not res_allowed:
             return await _finalize(
                 spec,
@@ -263,11 +361,19 @@ async def execute_tool(
                 context,
                 approval_record,
                 ToolOutcome.DENIED,
-                {"error": res_reason or "无权访问目标资源"},
+                {"error": res_reason or "无权访问目标资源", "required_permission": spec.required_permission},
                 res_reason or "无权访问目标资源",
                 call_id=call_id,
                 tool_call_id=tool_call_id,
             )
+
+        if (context.run_id and call_id and spec.risk_level is not RiskLevel.READ
+                and tool_call_id is None and approval_record is None):
+            tool_call_id, replay = await owned_database_sync_to_async(_reserve_write, thread_sensitive=True)(
+                spec, args, context, call_id,
+            )
+            if replay is not None:
+                return replay
 
         # 工具执行由 pydantic_ai 在**异步上下文**里调用，而工具内部几乎都要
         # 走 ORM。Django 在事件循环线程里直连同步 ORM 会抛
@@ -279,7 +385,7 @@ async def execute_tool(
         # handler：超时返回时 handler 可能仍在继续并产生副作用。因此超时
         # 一律按"结果未知、不可自动重试"处理（见下面的告警）。
         result = await asyncio.wait_for(
-            sync_to_async(_run_handler_in_worker, thread_sensitive=False)(
+            owned_database_sync_to_async(_run_handler_in_worker, thread_sensitive=False)(
                 spec, args, context, approval_record,
             ),
             timeout=max(1, int(spec.timeout_seconds)),
@@ -292,15 +398,20 @@ async def execute_tool(
         return await _finalize(
             spec, args, context, approval_record, ToolOutcome.TIMEOUT,
             {
-                "error": f"执行超时（{spec.timeout_seconds} 秒）",
+                "error": f"执行超时（{spec.timeout_seconds} 秒）", "timeout_seconds": spec.timeout_seconds,
                 # 结果未知且可能已有副作用：调用方（LLM）不应自动重试。
                 "retryable": False,
             },
             "执行超时",
             call_id=call_id, tool_call_id=tool_call_id,
         )
+    except ValidationError as error:
+        invalid = ToolArgumentError("工具参数不符合声明", violations=list(_field_issues(error.get_codes())))
+        return await reject_arguments(spec, args, context, invalid, call_id=call_id,
+                                      approval_record=approval_record, tool_call_id=tool_call_id)
     except ToolArgumentError as error:
-        return await _finalize(spec,args,context,approval_record,ToolOutcome.FAILED,{"error":str(error)},str(error),call_id=call_id,tool_call_id=tool_call_id)
+        return await reject_arguments(spec, args, context, error, call_id=call_id,
+                                      approval_record=approval_record, tool_call_id=tool_call_id)
     except PermissionError as error:
         # 工具内部的对象级权限拒绝：这是正常结果，不是系统错误。
         return await _finalize(
@@ -315,7 +426,7 @@ async def execute_tool(
         Log.error(f"[Agent] 工具执行失败 {spec.name} ({type(error).__name__}): {message}")
         return await _finalize(
             spec, args, context, approval_record, ToolOutcome.FAILED,
-            {"error": message}, message,
+            {"error": message, "exception_type": type(error).__name__}, message,
             call_id=call_id, tool_call_id=tool_call_id,
         )
 
@@ -427,8 +538,6 @@ async def _settle_audit(
     Returns:
         int | None：实际写入的投影行主键；写入失败时为 None。
     """
-    from asgiref.sync import sync_to_async as _sync_to_async
-
     def _write() -> int | None:
         """写入或更新审计投影行。
 
@@ -458,7 +567,10 @@ async def _settle_audit(
                     user_id=int(context.user_id or 0),
                     session_id=context.session_id,
                     call_id=call_id,
-                    metadata={"category": spec.category},
+                    metadata={"category": spec.category, **({
+                        "channel": "mcp", "mcp_client_id": context.audit_extra.get("mcp_client_id"),
+                        "mcp_request_id": call_id,
+                    } if context.audit_extra.get("channel") == "mcp" else {})},
                     status=status,
                     error=str(error_message or "")[:2000],
                 )
@@ -479,7 +591,7 @@ async def _settle_audit(
             Log.warning(f"[Agent] 写工具审计失败 {spec.name}: {error}")
             return None
 
-    return await _sync_to_async(_write, thread_sensitive=False)()
+    return await owned_database_sync_to_async(_write, thread_sensitive=False)()
 
 
 def tool_call_status_for(outcome: ToolOutcome) -> str:

@@ -9,7 +9,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 
 // ProcessService 承载进程列表流、杀进程与进程级 GPU 遥测配置（process_list:* / node:per_proc_gpu_*）。
 service ProcessService {
-  // process_list:start / process_list:stop / process_list:show
+  // process_list:start / process_list:stop / process_list:show 进程列表流。
   rpc StreamProcessList(StreamProcessListRequest) returns (stream ProcessListSnapshot) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -20,7 +20,7 @@ service ProcessService {
     };
   }
 
-  // process_list:kill
+  // process_list:kill 结束进程。
   rpc KillProcess(KillProcessRequest) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -31,7 +31,7 @@ service ProcessService {
     };
   }
 
-  // node:per_proc_gpu_enable / node:per_proc_gpu_disable / node:per_proc_gpu_configure
+  // node:per_proc_gpu_enable / node:per_proc_gpu_disable / node:per_proc_gpu_configure 进程级 GPU 遥测配置。
   rpc ConfigurePerProcGpu(ConfigurePerProcGpuRequest) returns (ConfigurePerProcGpuResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -43,32 +43,41 @@ service ProcessService {
   }
 }
 
+// 进程列表流请求。
 message StreamProcessListRequest {
   string request_id = 1;
   // 0 表示单次快照：服务端发送一帧后结束流；大于 0 时按该间隔持续推送。
   uint32 interval_seconds = 2;
 }
 
+// 进程信息。
 message ProcessInfo {
   int32 pid = 1;
   string name = 2;
   string username = 3;
   string status = 4;
+  // CPU 使用率（百分比）。
   double cpu_percent = 5;
+  // 内存占用（字节）。
   double memory_usage = 6;
+  // Swap 占用（字节）。
   uint64 swap_usage = 7;
 }
 
+// 进程列表快照。
 message ProcessListSnapshot {
   int64 timestamp_ms = 1;
   repeated ProcessInfo process_list = 2;
 }
 
+// 结束进程请求。
 message KillProcessRequest {
   int32 pid = 1;
+  // 是否结束整个进程树（含子进程）。
   bool tree_mode = 2;
 }
 
+// 进程级 GPU 遥测配置模式。
 enum PerProcGpuMode {
   PER_PROC_GPU_MODE_UNSPECIFIED = 0;
   PER_PROC_GPU_MODE_ENABLE = 1;
@@ -76,17 +85,21 @@ enum PerProcGpuMode {
   PER_PROC_GPU_MODE_CONFIGURE = 3;
 }
 
+// 进程级 GPU 遥测配置请求。
 message ConfigurePerProcGpuRequest {
   string node_uuid = 1;
   PerProcGpuMode mode = 2;
   bool enabled = 3;
   uint32 sample_interval_seconds = 4;
+  // 批处理聚合窗口（秒）。
   uint32 batch_seconds = 5;
   uint32 max_samples_per_batch = 6;
 }
 
+// 进程级 GPU 遥测配置响应。
 message ConfigurePerProcGpuResponse {
   bool ok = 1;
   bool enabled = 2;
+  // 未生效时的原因说明。
   string reason = 3;
 }

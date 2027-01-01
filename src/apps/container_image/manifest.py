@@ -2,6 +2,7 @@
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,
+    BusinessLogKindSpec,
     ModuleManifest,
     PermissionRequirement,
     RouteSpec,
@@ -63,4 +64,14 @@ MODULE_MANIFEST = ModuleManifest(
     ),
     audit_modules=AUDIT_MODULES,
     audit_actions=AUDIT_ACTIONS,
+    business_log_kinds=(
+        BusinessLogKindSpec(
+            "container_image",
+            "build_output",
+            "audit.module.containerImage",
+            stream_mode="stdout_stderr",
+            allowed_streams=("stdout", "stderr"),
+            permission_codes=("container_image.manage",),
+        ),
+    ),
 )

@@ -285,8 +285,11 @@ def resume_pending_call(guard_id: str) -> dict[str, object]:
         discard_pending_call(guard_id)
         return {"ok": True, "status": "succeeded"}
     status = outcome if outcome in {"denied", "timeout"} else "failed"
-    error = str(dict(result.payload or {}).get("error") or status)
-    _persist_result(record, {"status": status, "error": error[:200]})
+    from src.apps.agent.services.tool_feedback import feedback_message, model_feedback
+
+    feedback = model_feedback(str(payload["tool_name"]), result.payload, status=status)
+    error = feedback["error_code"]
+    _persist_result(record, {"status": status, "error": error, "message": feedback_message(feedback)})
     discard_pending_call(guard_id)
     return {"ok": False, "status": failure_status(status), "error": error}
 

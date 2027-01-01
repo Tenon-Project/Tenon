@@ -18,6 +18,17 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 PLUGIN_DEVTOOLS_MATRIX = [
     {
+        "id": "business_logs.execution",
+        "area": "business_logs",
+        "surface": "Execution output, authenticated search streams and node acknowledgements",
+        "required_permissions": [],
+        "must_cover": [
+            "拒绝重复声明、越界路径、身份冲突与未授权的插件调用",
+            "只允许已认证的项目成员读取对应执行记录，撤权后中止搜索",
+            "批量输出必须绑定已签名动作和当前连接，重连拒绝旧回执与旧授权",
+        ],
+    },
+    {
         "id": "performance.thread_isolation",
         "area": "performance",
         "surface": "WebSocket / SSE / plugin lifecycle / worker queues",
@@ -144,7 +155,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "agent",
         "surface": "MCP tool registry, current connection authorization and pinned public transport",
         "required_permissions": ["invokeAgentMcpTool", "manageAgentMcpServer"],
-        "must_cover": ["模型工具名合法且稳定唯一", "整批动态工具快照原子替换", "重复同步更新删除和停用无残留", "旧审批与 handler 不能调用变更后连接", "执行时复核最终用户权限", "参数 Schema 拒绝外部引用和非法结构", "传输固定公网 IP 并保留 TLS SNI", "逐请求同源限制阻止重定向和 SSE 内网目标", "环境代理不能改变出站目标", "响应字节和总时长有界", "未配置沙箱不能在宿主启动 stdio", "错误不回传原始连接异常或凭据"],
+        "must_cover": ["要求审批的只读工具按实际授权档位过滤", "模型工具名合法且稳定唯一", "整批动态工具快照原子替换", "重复同步更新删除和停用无残留", "旧审批与 handler 不能调用变更后连接", "执行时复核最终用户权限", "参数 Schema 拒绝外部引用和非法结构", "传输固定解析 IP 并保留 TLS SNI", "内网 HTTP 拒绝解析到公网且不发送凭据", "发现任务按用户、连接与版本隔离，重复执行跳过且结果不自动覆盖", "逐请求同源限制阻止重定向和 SSE 内网目标", "环境代理不能改变出站目标", "响应字节和总时长有界", "未配置沙箱不能在宿主启动 stdio", "错误不回传原始连接异常或凭据"],
     },
     {
         "id": "agent.panel_host_tools",
@@ -158,7 +169,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "agent",
         "surface": "stdio MCP execution inside deployment-pinned Docker sandbox",
         "required_permissions": ["useAgent", "manageAgentMcpServer"],
-        "must_cover": ["镜像由部署层固定且用户不能传 Docker 参数", "容器无网络只读根目录非 root 且丢弃 capabilities", "CPU 内存 PID 与时长上限真实生效", "镜像未配置或 Docker 不可用明确失败", "宿主绝不直接启动 stdio 进程", "CLI 中断后按容器名显式终止防孤儿容器", "stdio 结果提取拒绝协议错误并脱敏", "工具名与注册仍走统一门控和审批"],
+        "must_cover": ["受管节点必须检查当前用户的节点权限、签名、防重放与安全开关", "渲染仅限当前会话显式输入，禁止外网、路径穿越、覆盖和跨用户读取", "镜像由部署层固定且用户不能传 Docker 参数", "容器无网络只读根目录非 root 且丢弃 capabilities", "CPU 内存 PID 与时长上限真实生效", "镜像未配置或 Docker 不可用明确失败", "宿主绝不直接启动 stdio 进程", "CLI 中断后按容器名显式终止防孤儿容器", "stdio 结果提取拒绝协议错误并脱敏", "初始化成功后才允许调用工具，校验响应编号和总字节数", "工具名与注册仍走统一门控和审批"],
     },
     {
         "id": "agent.extension_install",
@@ -179,7 +190,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "agent",
         "surface": "session menu, fork history, signed-in share snapshots and lifecycle maintenance",
         "required_permissions": ["useAgent"],
-        "must_cover": ["管理员与普通用户仅管理本人会话", "置顶归档版本与幂等", "会话和运行请求键按归属隔离", "PostgreSQL 并发分叉和删除撤销锁顺序", "分叉历史只读且不继承操作授权", "分享需用户登录且拒绝节点令牌", "分享凭证仅位于片段和请求头", "登录与二次验证不将片段编码进查询参数", "票据链接用户信息和标题脱敏", "过期撤销与来源删除拒绝读取", "有界快照清理可重跑", "分页大数据与失败回滚"],
+        "must_cover": ["管理员与普通用户仅管理本人会话", "置顶归档版本与幂等", "会话和运行请求键按归属隔离", "子代理列表、等待和中断校验用户与父会话归属", "长任务心跳与待审批状态不被误清理", "PostgreSQL 并发分叉和删除撤销锁顺序", "分叉历史只读且不继承操作授权", "分享需用户登录且拒绝节点令牌", "分享凭证仅位于片段和请求头", "登录与二次验证不将片段编码进查询参数", "票据链接用户信息和标题脱敏", "过期撤销与来源删除拒绝读取", "有界快照清理可重跑", "分页大数据与失败回滚"],
     },
     {
         "id": "agent.configuration_scopes",
@@ -207,7 +218,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area":"agent",
         "surface":"plan tools, goal lifecycle, context tools and session workflow endpoint",
         "required_permissions":["useAgent"],
-        "must_cover":["会话计划持久化与版本冲突", "管理员与普通用户仅访问本人状态", "无权限与跨会话访问拒绝", "目标幂等键按用户会话隔离", "模型不能写预算消耗", "工具参数拒绝未知字段和非法类型", "工具名称全局唯一且整批注册原子", "压缩摘要与边界原子提交", "压缩不跳过长历史且不覆盖并发元数据", "斜杠命令真实接线与运行中限制", "不新增文件或命令执行通道"],
+        "must_cover":["子代理定向纠偏的归属、幂等和终态竞争", "共享工作区只读隔离与跨会话拒绝", "Python 沙箱按输入授权、无外网、非 root、失败不发布产物和超时回收", "计划依赖环和越界路径拒绝", "会话计划持久化与版本冲突", "运行中调整校验用户与运行归属、顺序、幂等和终态冲突", "恢复限定本人最近中断任务、重复提交和审计脱敏", "管理员与普通用户仅访问本人状态", "无权限与跨会话访问拒绝", "目标幂等键按用户会话隔离", "模型不能写预算消耗", "工具参数拒绝未知字段和非法类型", "工具名称全局唯一且整批注册原子", "压缩摘要与边界原子提交", "压缩不跳过长历史且不覆盖并发元数据", "斜杠命令真实接线与运行中限制", "工作区工具不得直连宿主文件系统或在宿主执行用户代码", "图片按会话授权并避免原始二进制写入审计"],
     },
     {
         "id": "agent.form_response_recovery",
@@ -263,7 +274,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "agent",
         "surface": "model-visible tool descriptions and parameter schemas",
         "required_permissions": ["useAgent"],
-        "must_cover": ["模型请求保留工具声明的参数描述、必填项与嵌套约束", "只读和计划档位不暴露写工具", "Schema 投影不修改原声明", "工具注册保留最终用户权限门控"],
+        "must_cover": ["工具按需发现遵守角色、技能及个人归属范围", "模型请求保留工具声明的参数描述、必填项与嵌套约束", "只读和计划档位不暴露写工具", "Schema 投影不修改原声明", "工具注册保留最终用户权限门控"],
     },
     {
         "id": "agent.session_workspace_vfs",
@@ -299,6 +310,16 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "surface": "POST /api/plugins/{id}/enable and GET /api/plugins/{id}/enable/{task_id}",
         "required_permissions": ["plugin.manage"],
         "must_cover": ["跨用户和跨插件任务不可读", "重复提交不重复执行", "保留审批校验"],
+    },
+    {
+        "id": "setting.log_storage",
+        "area": "setting",
+        "surface": "GET and POST /api/settings/log-storage/*",
+        "required_permissions": [
+            "setting.log_storage.read", "setting.log_storage.manage",
+            "setting.log_storage.probe", "setting.log_storage.migrate",
+        ],
+        "must_cover": ["无权限拒绝", "凭证不回显", "敏感操作二次验证", "探测结果绑定操作者和配置版本", "迁移期间禁止切换"],
     },
     {
         "id": "audit.events.page",
@@ -540,6 +561,13 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "surface": "credential-free scoped object PUT through a fixed storage proxy",
         "required_permissions": [],
         "must_cover": ["闭包插件身份与预期对象路径一致", "拒绝越界编码重复签名未知参数及传输选项", "固定PUT不携带用户凭据且拒绝重定向", "非2xx及网络错误脱敏", "支持中断并阻止后续确认", "普通HTTP原安全边界不放宽"],
+    },
+    {
+        "id": "node.inventory.hardware",
+        "area": "node_manager",
+        "surface": "ReportInventory and scoped node summaries",
+        "required_permissions": [],
+        "must_cover": ["拒绝越界容量和未知字段", "仅返回可见节点的硬件信息", "虚拟分区不计入容量，同一设备不重复计数", "缺失存储信息不产生可用容量"],
     },
     {
         "id": "node.events.presence_level",
@@ -970,6 +998,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
             "网关事件重放校验消费归属与投递次数，死信写入失败不确认，瞬时故障保留重试且日志不记录载荷",
             "节点侧 safe flag 以 gRPC 错误尾帧拒绝时进程接口返回 403 NODE_FEATURE_DISABLED 且不得回退旧快照缓存",
             "overview base_info 只暴露无敏感信息的 safe flag 开关快照，未握手节点为空对象",
+            "筛选节点统计保留 ID 规范化、去重和授权范围，缺失节点不泄露，且并发写入安全",
         ],
     },
     {
@@ -1048,6 +1077,19 @@ PLUGIN_DEVTOOLS_MATRIX = [
             "live verification is read-only and allows only Worker or actual host-bound Guard execute/current active super-admin HTTP; claimed actors, regular users, disabled users, previews, websocket and cross-plugin invocations rejected",
             "foreign plugin/pool/architecture, forged digest, stale revoked result and invalid policy fail closed; legacy static allowlist remains unchanged",
             "placement lookup returns only sanitized pool, architecture and verified quota capability for the caller's current resource; selection tries actual eligible offered architectures without host identity or reservation; retirement cannot remove an image with unresolved references",
+        ],
+    },
+    {
+        "id": "plugin.gateway_registered_services",
+        "area": "plugin",
+        "surface": "插件服务入口、资源授权与网关转发",
+        "required_permissions": ["plugin.gateway.view", "plugin.gateway.manage", "plugin.gateway.revoke"],
+        "must_cover": [
+            "策略读取、变更和撤销分别校验权限，公开入口须经审批，未声明服务或越权注册被拒绝",
+            "Guard 确认绑定完整策略规则、目标端口、版本、容错方式和幂等键；篡改、回执重放、无管理权限预检均拒绝；团队批准后实际执行且复核发起人权限",
+            "登录意图、票据和会话绑定入口与主体，跨资源、跨域、重放和撤权后的请求不得到达上游",
+            "内部同步拒绝公网入口和伪造副本，乱序更新、节点端点复用和跨网关断流不得恢复旧路由或重放写入",
+            "HTTP、SSE 与 WebSocket 限制并发和缓冲，断开连接后释放配额，失联宽限不超过服务租约",
         ],
     },
     {
@@ -1217,6 +1259,17 @@ PLUGIN_DEVTOOLS_MATRIX = [
         ],
     },
     {
+        "id": "container_image.build_context_streaming",
+        "area": "container_image",
+        "surface": "Build Context 流式归档与分页摘要",
+        "required_permissions": ["container_image.manage"],
+        "must_cover": [
+            "归档输入按块读取，文件数、解压字节、路径及元数据大小受限，异常关闭连接与清理临时归档",
+            "Build Context 和版本摘要不加载正文列且不降低权限，跨上下文版本查询拒绝",
+            "构建任务摘要不返回临时下载签名，完整敏感地址访问留痕，普通查询不产生业务审计",
+        ],
+    },
+    {
         "id": "container_image.registry_account_auth_injection",
         "area": "container_image",
         "surface": "registry account CRUD, Fernet password encryption, Panel→Node auth injection, registry sync",
@@ -1232,6 +1285,21 @@ PLUGIN_DEVTOOLS_MATRIX = [
             "Node 端 registry_sync 更新 daemon.json 和 config.json",
             "HTTP 仓库需确认不安全标记",
             "验证连接使用 Docker Registry v2 /v2/ 端点 + Bearer token 流程",
+        ],
+    },
+    {
+        "id": "os_package_proxy.managed_repositories",
+        "area": "os_package_proxy",
+        "surface": "受管 APT/YUM、逐源代理、只读网关、受管节点、私有包和缓存维护",
+        "required_permissions": ["os_package_proxy."+name for name in ("read","configure","upload_hosted","freeze","preheat","lock","cleanup","node_bind")],
+        "must_cover": [
+            "网关内部身份与逐次有效的节点或任务租约缺一不可，304 及分片同样需要鉴权",
+            "仅可访问签名仓库路径及登记的版本和架构，摘要切换或不匹配不得完成传输",
+            "逐跳核验出站策略及地址，镜像、代理的凭证不得互传或泄露",
+            "RPM/Debian 包头、XML 和解压资源消耗均有上限；拒绝外部实体",
+            "跨节点、用户、插件和任务隔离，节点受控源仅由授权用户应用或回滚",
+            "签名私钥与会话明文不得写入可见日志和缓存列表；已撤销凭证即时拒绝",
+            "Guard 受理和消费前重新核验权限；私有包、锁定制品、冻结和进行中的读不得被清理",
         ],
     },
     {
@@ -1528,6 +1596,7 @@ GROUP_OPERATIONS_MATRIX = [
             "插件卸载后运行时必须从重载表注销，否则活动排空永久超时",
             "数据根接受 POSIX、Windows 盘符与 UNC 绝对路径，拒绝盘符根与相对路径",
             "节点崩溃遗留的闸门（持有进程已消失）不得永久拒绝写入",
+            "无总配额仍拒绝真实物理空间不足；有限配额目录计量不阻塞事件循环，取消不得提前释放在途存储租约",
         ],
     },
     {
@@ -1715,6 +1784,7 @@ SYSTEM_MAINTENANCE_MATRIX = [
         "surface": "frozen cluster targets, approved rolling batches, health gates and recovery",
         "required_permissions": ["viewClusterMaintenance", "executeClusterMaintenance", "releaseClusterMaintenance"],
         "must_cover": [
+            "Agent 和 MCP 提交、查询、取消和放行维护时复核权限、目标节点和批次归属",
             "健康检查按冻结批次读取在线、版本与时间状态，各节点独立执行检查",
             "节点范围和运行详情按每个节点再次授权，跨节点 IDOR 拒绝",
             "未知 action 快照和健康策略字段拒绝，幂等键冲突不可改变既有任务",
@@ -1729,6 +1799,34 @@ SYSTEM_MAINTENANCE_MATRIX = [
 
 
 MCP_OPEN_API_MATRIX = [
+    {
+        "id": "mcp_open_api.workspace",
+        "area": "mcp_open_api",
+        "surface": "workspace_create, workspace_read, workspace_list, read_plan, update_plan",
+        "required_permissions": ["useAgent", "mcp:read", "mcp:write"],
+        "must_cover": ["工作区随凭据隔离", "伪造会话编号被拒绝", "计划版本与审计会话归属"],
+    },
+    {
+        "id": "mcp_open_api.delegation",
+        "area": "mcp_open_api",
+        "surface": "agent_delegate, agent_task_status, agent_task_steer, agent_task_queue, agent_task_cancel, agent_task_resume",
+        "required_permissions": ["useAgent", "mcp:write"],
+        "must_cover": ["同一用户不同凭据隔离", "重复提交和重复投递不多次执行", "撤销后禁止执行", "停止后不重新派发", "人工恢复与队列顺序", "队列失联后只补发未领取的委托"],
+    },
+    {
+        "id": "mcp_open_api.tool_feedback",
+        "area": "mcp_open_api",
+        "surface": "tools/call, Agent tool messages, approval resume, task results",
+        "required_permissions": ["useAgent"],
+        "must_cover": ["参数错误逐项定位且不回显敏感输入", "无效写入不审批不执行并保留失败审计", "异步错误仅发起凭据可查", "上游错误凭据脱敏", "模型消息与历史回放语义一致"],
+    },
+    {
+        "id": "mcp_open_api.triggers",
+        "area": "mcp_open_api",
+        "surface": "POST /api/mcp/events, agent_trigger_create, agent_trigger_list, agent_trigger_change, agent_trigger_fire, agent.trigger_tick",
+        "required_permissions": ["useAgent", "mcp:write"],
+        "must_cover": ["凭据和事件来源隔离", "事件重放去重及正文冲突", "暂停后旧投递失效", "凭据撤销后禁止执行", "周期任务避免重叠和重复领取"],
+    },
     {
         "id": "mcp_open_api.credential_management",
         "area": "mcp_open_api",

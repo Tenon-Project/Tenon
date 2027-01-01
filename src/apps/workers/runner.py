@@ -58,7 +58,9 @@ class WorkerRunner:
 
     def _run_loop(self):
         """Worker 主循环：认领任务并分发，队列不可用时按指数退避重试。"""
-        from src.apps.workers.execution import maintain_receipt_connection
+        from django.db import DEFAULT_DB_ALIAS
+        from src.apps.performance.db_connections import release_idle_connection
+        from src.apps.workers.execution import receipt_alias
         from src.apps.workers.task_queue import TaskQueue, WorkerQueueUnavailable
 
         Log.info(f"Worker started on queue: {self.queue}")
@@ -66,16 +68,24 @@ class WorkerRunner:
             signal.signal(signal.SIGTERM, lambda *_: self.stop())
             signal.signal(signal.SIGINT, lambda *_: self.stop())
 
+        def release_idle_database_sessions():
+            release_idle_connection()
+            alias = receipt_alias()
+            if alias != DEFAULT_DB_ALIAS:
+                release_idle_connection(alias)
+
         queue_retry_delay = 1
         while self._running:
             try:
-                delivery = TaskQueue.claim(self.queue, timeout=self.poll_timeout)
+                delivery = TaskQueue.claim(
+                    self.queue, timeout=self.poll_timeout, on_idle=release_idle_database_sessions,
+                )
                 queue_retry_delay = 1
                 if delivery is None:
-                    maintain_receipt_connection()
                     continue
                 self._process_delivery(delivery)
             except WorkerQueueUnavailable as exc:
+                release_idle_database_sessions()
                 Log.warning(
                     f"Worker queue unavailable on {self.queue}; "
                     f"retrying in {queue_retry_delay}s: {exc}"
@@ -373,7 +383,7 @@ class WorkerRunner:
 
         # 走到这里的任务都会实际执行（禁用插件、延后、死信与无处理器已提前结束），
         # 在此记录接收日志以避免每轮轮询产生噪音。
-        Log.info(f"Worker: received task {task_id} ({task_type}) on queue {self.queue}")
+        Log.debug(f"Worker: received task {task_id} ({task_type}) on queue {self.queue}")
 
         # 统一封装为 TaskEnvelope，避免下游各自从裸字典取值。
         envelope = TaskEnvelope(
@@ -711,7 +721,7 @@ class WorkerRunner:
             if not settled and isinstance(acquired, tuple):
                 self._extend_lock(acquired, completed=True)
             self._ack_source_dlq(source_dlq_task_id, delivery)
-            Log.info(f"Worker: task {task_id} ({task_type}) completed")
+            Log.debug(f"Worker: task {task_id} ({task_type}) completed")
             return settled
 
     @staticmethod

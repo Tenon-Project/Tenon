@@ -448,7 +448,7 @@ class TestReadMethodsSelfHealOnConnectionError(TransactionTestCase):
         assert rows == []
         assert degradation.current_mode().degraded is False
 
-    def test_subtable_ddl_failure_falls_back(self):
+    def test_subtable_ddl_failure_discards_node_history(self):
         """子表 DDL 失败（冷启动 + TDengine 不可达）必须仍能降级。
 
         子表缓存为空时第一条写入必经 DDL；若 ensure 在降级包装外，
@@ -477,9 +477,9 @@ class TestReadMethodsSelfHealOnConnectionError(TransactionTestCase):
                 loadavg_15m=0.3,
             ))
 
-        assert ok is True, 'DDL 失败必须降级补写而不是抛错'
+        assert ok is False, 'DDL 失败时节点历史采样可丢弃而非抛错'
         ainsert.assert_not_called()
-        assert TelemetryNodeUsage.objects.filter(node_uuid=NODE_UUID).exists()
+        assert not TelemetryNodeUsage.objects.filter(node_uuid=NODE_UUID).exists()
         _clear_degraded_key()
 
 
@@ -600,7 +600,7 @@ class TestWriteMethodsFallBackOnConnectionError(TransactionTestCase):
         _clear_degraded_key()
         super().tearDown()
 
-    def test_write_node_usage_persists_to_fallback_on_connection_error(self):
+    def test_write_node_usage_discards_history_on_connection_error(self):
         """节点使用率写入异常 → 降级表落行。"""
         timestamp = datetime.fromtimestamp(TS_MS / 1000, tz=datetime_timezone.utc)
         with patch(
@@ -623,10 +623,8 @@ class TestWriteMethodsFallBackOnConnectionError(TransactionTestCase):
                 timestamp=timestamp,
             ))
 
-        assert ok is True
-        row = TelemetryNodeUsage.objects.get(node_uuid=NODE_UUID)
-        assert row.cpu_usage == 42
-        assert row.ts == TS_MS
+        assert ok is False
+        assert not TelemetryNodeUsage.objects.filter(node_uuid=NODE_UUID).exists()
         assert degradation.current_mode().degraded is True
 
     def test_write_node_usage_without_fallback_propagates_error(self):

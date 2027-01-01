@@ -12,14 +12,16 @@ Agent 无法复用，也会把"没权限"误报成"工具不存在"。
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from asgiref.sync import sync_to_async
 from pydantic_ai import Agent, RunContext
+from pydantic_ai.messages import BinaryContent, ToolReturn
 from pydantic_ai.tools import ToolDefinition
 
-from src.apps.agent.prompts import PLAN_LIKE_MODES, render_system_prompt
+from src.apps.agent import prompt_templates as templates
+from src.apps.agent.prompts import render_system_prompt
 from src.apps.agent.security.sanitizer import sanitize_payload
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec, SkillRuntimeState, SKILL_CONTROL_TOOLS
 from src.apps.agent.tools.gate import execute_tool
@@ -40,7 +42,9 @@ class AgentProfile:
     is_superuser: bool = False
     mode: str = PermissionMode.PLAN
     allowed_nodes: tuple[str, ...] = ()
-    tool_catalog: tuple[str, ...] = field(default=())
+    tool_catalog: tuple[str, ...] | None = None
+    discovery_enabled: bool = False
+    discovered_tools: set[str] = field(default_factory=set, repr=False, compare=False)
     configuration_instructions:str=field(default="",repr=False)
     skill_catalog: str = field(default="", repr=False)
     skill_state: SkillRuntimeState = field(default_factory=SkillRuntimeState, repr=False)
@@ -53,6 +57,10 @@ class AgentProfile:
     user_id: int = 0
     session_id: int | None = None
     run_id: int | None = None
+    shared_workspace_id: int | None = None
+    context_window: int = 0
+    steering_seq: int = 0
+    tool_authorizer: Callable[[ToolSpec], bool] | None = field(default=None, repr=False)
     has_two_factor: bool = False
     #: 用户对之前异步提问的回答（还没被消费的）。渲染进提示词让模型能
     #: 按新信息修正已做的决定。
@@ -129,7 +137,7 @@ class AgentProfile:
         is_superuser: bool = False,
         mode: str = PermissionMode.PLAN,
         allowed_nodes: Sequence[str] = (),
-        tool_catalog: Sequence[str] = (),
+        tool_catalog: Sequence[str] | None = None,
         configuration_instructions:str="",
         skill_catalog: str = "",
         skill_state: SkillRuntimeState | None = None,
@@ -151,7 +159,7 @@ class AgentProfile:
             is_superuser=is_superuser,
             mode=normalized_mode,
             allowed_nodes=tuple(str(item) for item in allowed_nodes),
-            tool_catalog=tuple(str(item) for item in tool_catalog),
+            tool_catalog=None if tool_catalog is None else tuple(str(item) for item in tool_catalog),
             configuration_instructions=configuration_instructions,
             skill_catalog=skill_catalog,
             skill_state=skill_state if skill_state is not None else SkillRuntimeState(),
@@ -245,6 +253,8 @@ def _permission_denial(spec: ToolSpec, profile: AgentProfile) -> Mapping[str, ob
     Returns:
         拒绝载荷；有权限或无需权限时返回 None。
     """
+    if profile.tool_authorizer is not None and not profile.tool_authorizer(spec):
+        return {"error": "委托权限已失效或工具超出范围", "tool": spec.name, "denied_by_permission": "delegation"}
     if profile.skill_state.allowed_tool_names is not None and spec.name not in profile.skill_state.allowed_tool_names and spec.name not in SKILL_CONTROL_TOOLS:
         return {"error": "当前技能不允许使用此工具，可先切换技能或取消技能选择", "tool": spec.name, "denied_by_permission": "skill"}
     if spec.owner_user_id is not None and spec.owner_user_id != profile.user_id:
@@ -457,7 +467,7 @@ def _make_tool_function(spec: ToolSpec):
     Returns:
         供 `Agent(tools=[...])` 使用的函数。
     """
-    async def _invoke(ctx: RunContext[AgentProfile], **kwargs) -> Mapping[str, object]:
+    async def _invoke(ctx: RunContext[AgentProfile], **kwargs) -> Mapping[str, object] | ToolReturn | str:
         """执行工具并返回结构化结果。
 
         门控（审批判定 + 权限）与审计在这里完成，执行本身交给
@@ -466,12 +476,20 @@ def _make_tool_function(spec: ToolSpec):
         """
         from src.apps.agent.models import ToolCallStatus
         from src.apps.agent.tools import approval_flow
+        from src.apps.agent.services.tool_feedback import feedback_message, model_feedback
 
         profile = ctx.deps
         context = profile.to_tool_context()
-        # 模型侧调用标识：pydantic_ai 每次调用都会生成，用它把内联结构、
-        # 审计投影与前端实时事件串成一条链。
+        if profile.shared_workspace_id and spec.category == "workspace" and not spec.plugin_id:
+            context = replace(context, shared_workspace_id=profile.shared_workspace_id)
         call_id = str(getattr(ctx, "tool_call_id", "") or "")
+
+        def feedback(payload, status):
+            if status == "success":
+                return payload
+            receipt = model_feedback(spec.name, payload, status=status, call_id=call_id,
+                                     risk=spec.risk_level.value, source=spec.plugin_id or "host")
+            return feedback_message(receipt)
         # 实时「开始」事件：工具一被调用就让前端在**调用发生处**插一张
         # 运行中的卡（而不是等运行结束才批量出现）。前端按 `toolCallId`
         # 与随后的 finished 事件原地合并，因此这里的状态是 running。
@@ -495,7 +513,7 @@ def _make_tool_function(spec: ToolSpec):
         # **未捕获异常**：started 事件已在上面发出，若主体直接上抛（权限
         # 查询、审批流程、执行委托等任何环节崩溃），终态事件就丢了，前端
         # 卡片永远停在 running。
-        async def _execute_gated() -> Mapping[str, object]:
+        async def _execute_gated() -> Mapping[str, object] | ToolReturn | str:
             """执行门控与工具的完整主体，返回给模型的结构化结果。"""
             # 权限先于审批判定：没有权限的操作不该弹审批框让用户白点一次。
             # `required_permission` 是工具声明里的宿主权限码，插件贡献的工具
@@ -513,14 +531,34 @@ def _make_tool_function(spec: ToolSpec):
                 await _record_and_emit_tool_call(
                     profile, spec, call_id, kwargs,
                     status=ToolCallStatus.DENIED,
-                    error=str(denied.get("error") or ""),
+                    result=denied, error=str(denied.get("error") or ""),
                     started_at=started_at,
                 )
-                return denied
+                return feedback(denied, ToolCallStatus.DENIED)
 
-            decision = decide_for_mode(
-                spec, mode=profile.mode, has_two_factor=profile.has_two_factor,
-            )
+            if profile.run_id and profile.session_id:
+                from src.apps.agent.services.workflow import pending_instructions
+
+                if await pending_instructions(profile.run_id, profile.steering_seq).aexists():
+                    reason = "用户已调整任务，本次工具未执行。请结束当前步骤，等待新指令。"
+                    await _record_and_emit_tool_call(
+                        profile, spec, call_id, kwargs, status=ToolCallStatus.CANCELLED,
+                        error=reason, started_at=started_at,
+                    )
+                    return {"interrupted": True, "message": templates.TEXT["steering"]}
+
+            try:
+                decision = decide_for_mode(
+                    spec, mode=profile.mode, has_two_factor=profile.has_two_factor,
+                )
+            except PermissionError as error:
+                payload = {"error": str(error), "failure_code": "two_factor_required"}
+                await _record_denial(spec, kwargs, context, payload, call_id=call_id)
+                await _record_and_emit_tool_call(
+                    profile, spec, call_id, kwargs, status=ToolCallStatus.DENIED,
+                    result=payload, error=str(error), started_at=started_at,
+                )
+                return feedback(payload, ToolCallStatus.DENIED)
             if not decision.allowed:
                 # 档位不允许：直接拒绝，**不弹审批框**。
                 # 反序（先审批再告知不许）会让用户白点一次确认。
@@ -538,13 +576,24 @@ def _make_tool_function(spec: ToolSpec):
                 await _record_and_emit_tool_call(
                     profile, spec, call_id, kwargs,
                     status=ToolCallStatus.DENIED,
-                    error=str(decision.reason or ""),
+                    result=payload, error=str(decision.reason or ""),
                     started_at=started_at,
                 )
-                return payload
+                return feedback(payload, ToolCallStatus.DENIED)
 
             approval_record = None
             if decision.requires_approval:
+                from src.apps.agent.tools.gate import ToolArgumentError, reject_arguments, validate_arguments
+
+                try:
+                    validate_arguments(spec, kwargs)
+                except ToolArgumentError as error:
+                    result = await reject_arguments(spec, kwargs, context, error, call_id=call_id)
+                    await _record_and_emit_tool_call(
+                        profile, spec, call_id, kwargs, status=ToolCallStatus.FAILED,
+                        result=result.payload, error=str(error), started_at=started_at,
+                    )
+                    return feedback(result.payload, ToolCallStatus.FAILED)
                 # 会话记忆：用户在审批卡上选择"本会话内允许"后，同一工具+同一
                 # 参数的后续调用不再弹框。系统级操作不适用（见 has_approval）。
                 remembered = await sync_to_async(
@@ -570,11 +619,12 @@ def _make_tool_function(spec: ToolSpec):
                             thread_sensitive=False,
                         )(outcome.approval_id)
                         if approval_record is None:
-                            return {
-                                "error": "审批记录不可用，已拒绝执行",
-                                "tool": spec.name,
-                                "risk_level": str(spec.risk_level.value),
-                            }
+                            payload = {"error": "审批记录不可用，已拒绝执行", "failure_code": "approval_unavailable"}
+                            await _record_and_emit_tool_call(
+                                profile, spec, call_id, kwargs, status=ToolCallStatus.DENIED, result=payload,
+                                error=payload["error"], started_at=started_at,
+                            )
+                            return feedback(payload, ToolCallStatus.DENIED)
                     else:
                         payload = approval_flow.approval_outcome_payload(outcome, spec)
                         # 待审批不是拒绝：工具卡显示"等待确认"，运行可以收尾。
@@ -584,7 +634,7 @@ def _make_tool_function(spec: ToolSpec):
                             error="",
                             started_at=started_at,
                         )
-                        return payload
+                        return feedback(payload, ToolCallStatus.WAITING_APPROVAL)
 
             result = await execute_tool(
                 spec, kwargs, context,
@@ -618,7 +668,18 @@ def _make_tool_function(spec: ToolSpec):
                 error=str(payload.get("error") or ""),
                 started_at=started_at,
             )
-            return payload
+            if (result.outcome.value == "success" and "workspace_render" in profile.tool_catalog
+                    and spec.name in {"workspace_create", "workspace_edit", "workspace_replace", "workspace_python"}):
+                target = kwargs.get("output" if spec.name == "workspace_python" else "path")
+                if isinstance(target, str) and target.lower().endswith(
+                    (".html", ".htm", ".pdf", ".pptx", ".docx", ".odp", ".odt")
+                ):
+                    profile.discovered_tools.add("workspace_render")
+            if context.model_images and result.outcome.value == "success":
+                return ToolReturn(return_value=payload, content=[
+                    BinaryContent(data=data, media_type=mime) for mime, data in context.model_images
+                ])
+            return feedback(payload, result.outcome.value)
 
         try:
             return await _execute_gated()
@@ -635,11 +696,11 @@ def _make_tool_function(spec: ToolSpec):
             raise
 
     _invoke.__name__ = spec.name
-    _invoke.__doc__ = spec.description
+    _invoke.__doc__ = spec.model_description
     return _invoke
 
 
-def _prepare_tool_definition(spec: ToolSpec):
+def _prepare_tool_definition(spec: ToolSpec, deferred: set[str] | None = None):
     """每次模型请求按当前技能选择准备可见工具。"""
     async def prepare(
         ctx: RunContext[AgentProfile], tool_definition: ToolDefinition,
@@ -648,19 +709,52 @@ def _prepare_tool_definition(spec: ToolSpec):
         selected = ctx.deps.skill_state.allowed_tool_names
         if selected is not None and spec.name not in selected and spec.name not in SKILL_CONTROL_TOOLS:
             return None
+        if selected is None and deferred and spec.name in deferred and spec.name not in ctx.deps.discovered_tools:
+            return None
         tool_definition.parameters_json_schema = deepcopy(dict(spec.parameters_schema))
         return tool_definition
 
     return prepare
 
 
-def _register_tools(agent: Agent, specs: Sequence[ToolSpec]) -> None:
+def _register_tools(agent: Agent, specs: Sequence[ToolSpec]) -> bool:
     """把工具注册到 Agent。
 
     Args:
         agent: 目标 Agent。
         specs: 要注册的工具。
     """
+    deferred = {
+        spec.name for spec in specs if spec.handler is not None and (
+            spec.plugin_id or spec.owner_user_id is not None or spec.name == "present_ui"
+            or spec.category in {"docker", "host_panel", "file", "workspace", "power", "dev", "mcp", "maintenance"}
+        )
+    }
+    if deferred and not any(spec.name == "search_tools" for spec in specs):
+        @agent.tool(description=templates.TEXT["search_tools"])
+        async def search_tools(ctx: RunContext[AgentProfile], query: str = "", page: int = 1) -> dict[str, object]:
+            selected = ctx.deps.skill_state.allowed_tool_names
+            terms = query.casefold().split()
+            matches = []
+            for item in specs:
+                if item.handler is None or (selected is not None and item.name not in selected
+                                            and item.name not in SKILL_CONTROL_TOOLS):
+                    continue
+                haystack = f"{item.name} {item.category} {item.description} {item.model_description}".casefold()
+                if all(term in haystack for term in terms):
+                    matches.append(item)
+            matches.sort(key=lambda item: (item.name.casefold() != query.strip().casefold(), item.name))
+            offset = (max(1, page) - 1) * 10
+            rows = matches[offset:offset + 10]
+            ctx.deps.discovered_tools.update(item.name for item in rows)
+            return {
+                "tools": [{"name": item.name, "category": item.category, "description": item.model_description,
+                           "risk": item.risk_level.value} for item in rows],
+                "total": len(matches), "next_page": max(1, page) + 1 if offset + 10 < len(matches) else None,
+            }
+    else:
+        deferred.clear()
+
     for spec in specs:
         if spec.handler is None:
             Log.warning(f"[Agent] 工具 {spec.name} 没有执行函数，跳过注册")
@@ -677,7 +771,8 @@ def _register_tools(agent: Agent, specs: Sequence[ToolSpec]) -> None:
         # 用 `agent.tool` 而不是 `tool_plain`：门控需要 `RunContext` 拿画像
         # （确认模式、二次验证状态、可见节点）。`tool_plain` 会直接报
         # "RunContext annotations can only be used with tools that take context"。
-        agent.tool(_make_tool_function(spec), prepare=_prepare_tool_definition(spec))
+        agent.tool(_make_tool_function(spec), prepare=_prepare_tool_definition(spec, deferred))
+    return bool(deferred)
 
 
 def build_agent(
@@ -706,18 +801,24 @@ def build_agent(
     specs = tuple(spec for spec in specs if spec.owner_user_id is None or spec.owner_user_id == profile.user_id)
     if not profile.is_superuser:
         specs = tuple(spec for spec in specs if not spec.superuser_only)
-    if profile.tool_catalog:
+    if profile.tool_catalog is not None:
         specs=tuple(spec for spec in specs if spec.name in profile.tool_catalog)
     if allowed_tool_names is not None:
         allowed = set(str(item) for item in allowed_tool_names)
         specs = tuple(spec for spec in specs if spec.name in allowed)
+    from pydantic_ai.capabilities.process_history import ProcessHistory
+    from src.apps.agent.services.live_history import fold_tool_history
+
     agent = Agent(
+        capabilities=[ProcessHistory(fold_tool_history)],
         model=model,
         deps_type=AgentProfile,
         output_type=str,
         system_prompt="",  # 实际提示词在 dynamic_instructions 里渲染
     )
-    _register_tools(agent, specs)
+    discovery_enabled = _register_tools(agent, specs)
+    profile = replace(profile, tool_catalog=tuple(spec.name for spec in specs if spec.handler is not None),
+                      discovery_enabled=discovery_enabled, discovered_tools=set())
     tool_count = len([spec for spec in specs if spec.handler is not None])
     # 工具数与角色提示词写进画像：渲染器从画像读，不再闭包捕获——
     # 闭包捕获会让同一 Agent 多次复用时拿到旧值，也妨碍缓存前缀稳定。
@@ -754,35 +855,7 @@ def _profile_with_render_inputs(
     Returns:
         带渲染输入的画像；用于替换 `run_stream(..., deps=...)` 的取值。
     """
-    if profile.tool_count == tool_count and profile.role_prompt == role_prompt:
-        return profile
-    return AgentProfile(
-        username=profile.username,
-        language=profile.language,
-        is_superuser=profile.is_superuser,
-        mode=profile.mode,
-        allowed_nodes=profile.allowed_nodes,
-        tool_catalog=profile.tool_catalog,
-        configuration_instructions=profile.configuration_instructions,
-        persona_instructions=profile.persona_instructions,
-        skill_catalog=profile.skill_catalog,
-        skill_state=profile.skill_state,
-        user=profile.user,
-        user_id=profile.user_id,
-        session_id=profile.session_id,
-        run_id=profile.run_id,
-        has_two_factor=profile.has_two_factor,
-        pending_answers=profile.pending_answers,
-        model=profile.model,
-        tool_count=tool_count,
-        role_prompt=role_prompt,
-        # 共享同一个收集列表：构建后的画像才是 `deps`，工具调用记录写进
-        # 它；若这里新建独立列表，调用方从原画像读到的永远是空。
-        tool_call_log=profile.tool_call_log,
-        # 实时事件出口同样要带过去：工具 `_invoke` 读的是渲染后画像（deps），
-        # 丢了它工具调用就退化成"运行结束才批量补发"。
-        event_sink=profile.event_sink,
-    )
+    return replace(profile, tool_count=tool_count, role_prompt=role_prompt)
 
 
 def build_plan_agent(model: Any, profile: AgentProfile) -> Agent[AgentProfile, str]:
@@ -795,33 +868,7 @@ def build_plan_agent(model: Any, profile: AgentProfile) -> Agent[AgentProfile, s
     Returns:
         计划模式 Agent 与应传给 `run_stream(deps=...)` 的画像。
     """
-    # 用直接构造而不是 `of`：`of` 的签名不含 `tool_call_log`，而这里必须
-    # 共享原画像的收集列表——工具调用写进重建后的画像，调用方从原画像
-    # drain 时同样能看到。
-    forced = AgentProfile(
-        username=str(profile.username or ""),
-        language=str(profile.language or ""),
-        is_superuser=profile.is_superuser,
-        mode=PermissionMode.PLAN,
-        allowed_nodes=tuple(str(item) for item in profile.allowed_nodes),
-        tool_catalog=tuple(str(item) for item in profile.tool_catalog),
-        configuration_instructions=profile.configuration_instructions,
-        persona_instructions=profile.persona_instructions,
-        skill_catalog=profile.skill_catalog,
-        skill_state=profile.skill_state,
-        user=profile.user,
-        user_id=int(profile.user_id or 0),
-        session_id=profile.session_id,
-        run_id=profile.run_id,
-        has_two_factor=profile.has_two_factor,
-        pending_answers=tuple(dict(item) for item in profile.pending_answers),
-        model=profile.model,
-        # 实时事件出口必须带过去：计划模式同样会调只读工具，丢了 sink
-        # 这些工具调用就退化成"运行结束才批量补发"，调用处不再有实时卡。
-        event_sink=profile.event_sink,
-        tool_call_log=profile.tool_call_log,
-    )
-    return build_agent(model, forced)
+    return build_agent(model, replace(profile, mode=PermissionMode.PLAN))
 
 
 def build_agent_for_mode(

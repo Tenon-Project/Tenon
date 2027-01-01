@@ -1,0 +1,110 @@
+{
+  "invalid_arguments": [
+    "The arguments do not match the tool schema.",
+    "Correct the listed fields using the current schema. Submit only the corrected call."
+  ],
+  "invalid_json": [
+    "The arguments are not finite JSON.",
+    "Replace invalid values with JSON-compatible values."
+  ],
+  "arguments_too_large": [
+    "The encoded arguments exceed the byte limit.",
+    "Reduce the input or split independent items."
+  ],
+  "validation_budget": [
+    "The input and schema are too complex to validate together.",
+    "Reduce nesting or split independent items."
+  ],
+  "permission_denied": [
+    "The current identity lacks access to this operation or target.",
+    "Check the required permission and target scope. Do not bypass the denial."
+  ],
+  "identity_missing": [
+    "This run has no authenticated user.",
+    "Ask the user to reconnect before attempting the action."
+  ],
+  "skill": [
+    "The active skill excludes this tool.",
+    "Check the skill scope and use an allowed tool or change the active skill if appropriate."
+  ],
+  "delegation": [
+    "The delegation expired or excludes this tool.",
+    "Report the scope mismatch to the delegating agent."
+  ],
+  "owner": [
+    "This personal tool belongs to another account.",
+    "Use a tool available to this account."
+  ],
+  "super_admin": [
+    "This operation requires a system administrator.",
+    "Report the missing role."
+  ],
+  "mode_denied": [
+    "The current execution mode does not permit this action.",
+    "Continue permitted work and explain which change requires a different mode."
+  ],
+  "two_factor_required": [
+    "Two-factor authentication is required for this action.",
+    "Ask the user to configure two-factor authentication before continuing."
+  ],
+  "approval_pending": [
+    "The action is awaiting human approval.",
+    "Wait for the decision. Do not resubmit or report completion."
+  ],
+  "approval_denied": [
+    "The action was not approved.",
+    "Do not repeat it. Explain the impact and continue independent work."
+  ],
+  "approval_unavailable": [
+    "The approval record is unavailable.",
+    "Check the approval state before proceeding."
+  ],
+  "timeout": [
+    "The tool did not finish within the time limit. It may still be running.",
+    "Look up the operation or check the target state before considering another attempt."
+  ],
+  "already_recorded": [
+    "This call has already been recorded.",
+    "Reconcile the original receipt and current state before considering another attempt."
+  ],
+  "unavailable": [
+    "The tool has no active handler.",
+    "Refresh the tool catalog and check whether the integration is enabled."
+  ],
+  "mcp_tool_error": [
+    "The MCP server reported a tool error.",
+    "Inspect the server diagnostics and check for partial effects before correcting the request."
+  ],
+  "mcp_protocol_error": [
+    "The MCP response was invalid or incomplete.",
+    "Check the server protocol, response ID and tool declaration. Verify any effects before retrying."
+  ],
+  "mcp_unavailable": [
+    "The MCP session could not complete.",
+    "Check server availability, authentication and transport settings. Verify any effects before retrying."
+  ],
+  "sandbox_unavailable": [
+    "The execution sandbox is unavailable.",
+    "Check the configured image and container runtime."
+  ],
+  "not_found": [
+    "The requested resource was not found.",
+    "Verify the identifier, path and visibility in the current scope."
+  ],
+  "conflict": [
+    "The resource changed or its state conflicts with the request.",
+    "Read the latest version and reconcile pending changes."
+  ],
+  "invalid_input": [
+    "The tool rejected an input or precondition.",
+    "Check the affected fields and current resource state before revising the request."
+  ],
+  "execution_failed": [
+    "The tool reported a failure.",
+    "Inspect the diagnostics and verify any partial effects before deciding how to continue."
+  ],
+  "cancelled": [
+    "The operation was interrupted.",
+    "Check the latest instructions and reconcile any partial effects."
+  ]
+}

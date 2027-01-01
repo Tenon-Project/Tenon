@@ -36,18 +36,28 @@ def build_plugin_namespace(plugin_id: str) -> str:
 class StorageQuotaConfig:
     """插件存储配额与内容约束配置。"""
 
-    bucket_quota_bytes: int
+    bucket_quota_bytes: int | None
     max_object_bytes: int
     allowed_content_types: Tuple[str, ...]
     retention_days: int
 
+    @staticmethod
+    def parse_bucket_quota(storage: dict) -> int | None:
+        """仅省略字段表示不限制总容量；显式值必须为正整数。"""
+        if "bucket_quota_bytes" not in storage:
+            return None
+        value = storage["bucket_quota_bytes"]
+        if type(value) is not int or value <= 0:
+            raise ValueError("bucket_quota_bytes 必须为正整数")
+        return value
+
     def __post_init__(self):
         """校验配额各字段为正数且相互不冲突。"""
-        if self.bucket_quota_bytes <= 0:
+        if self.bucket_quota_bytes is not None and (type(self.bucket_quota_bytes) is not int or self.bucket_quota_bytes <= 0):
             raise ValueError("bucket_quota_bytes 必须为正数")
         if self.max_object_bytes <= 0:
             raise ValueError("max_object_bytes 必须为正数")
-        if self.max_object_bytes > self.bucket_quota_bytes:
+        if self.bucket_quota_bytes is not None and self.max_object_bytes > self.bucket_quota_bytes:
             raise ValueError("max_object_bytes 不能超过 bucket_quota_bytes")
         if not self.allowed_content_types:
             raise ValueError("allowed_content_types 不能为空")
@@ -139,6 +149,14 @@ class ObjectMetadata:
     last_modified: object
 
 
+@dataclass(frozen=True)
+class ObjectListPage:
+    """Recursive object metadata page; a non-null cursor means more keys remain."""
+
+    items: Tuple[ObjectMetadata, ...]
+    next_cursor: str | None
+
+
 class StoragePort(Protocol):
     """插件数据存储接口（文件系统隔离）"""
 
@@ -185,6 +203,12 @@ class StoragePort(Protocol):
         actions: Tuple[str, ...] = (),
     ) -> TemporaryCredentialsResult:
         """签发限定前缀与动作范围的临时对象存储凭据。"""
+        ...
+
+    def list_objects_page(
+        self, plugin_id: str, prefix: str = "", *, cursor: str | None = None, limit: int = 1000,
+    ) -> ObjectListPage:
+        """Read one bounded authoritative object page."""
         ...
 
     def read_object(

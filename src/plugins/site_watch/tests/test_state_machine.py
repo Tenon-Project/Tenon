@@ -392,3 +392,22 @@ def test_threshold_matrix(previous, consecutive, threshold, expected) -> None:
     next_status = _apply_probe_result(ctx, endpoint, _probe_down())
 
     assert next_status == expected
+
+
+@pytest.mark.parametrize("alerts_enabled", [True, False])
+def test_history_submit_failure_does_not_precede_live_notifications(monkeypatch, alerts_enabled):
+    from types import SimpleNamespace
+    import plugins.site_watch.backend as backend
+
+    endpoint = _endpoint_record(status=STATUS_UP, failure_threshold=1)
+    ctx = _build_ctx(endpoint, _rule_record(enabled=alerts_enabled))
+    order = []
+    monkeypatch.setattr(backend, "_publish_endpoint_status", lambda *args: order.append("stream"))
+    monkeypatch.setattr(backend, "_notify_down", lambda *args: order.append("notify"))
+    def fail(*args, **kwargs):
+        assert endpoint.fields["status"] == STATUS_DOWN
+        order.append("history")
+        raise ConnectionError("history offline")
+    ctx.telemetry = SimpleNamespace(enqueue_metrics=fail)
+    assert backend._apply_probe_result(ctx, endpoint, _probe_down()) == STATUS_DOWN
+    assert order == (["stream", "notify", "history"] if alerts_enabled else ["stream", "history"])

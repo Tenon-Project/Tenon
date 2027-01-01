@@ -122,6 +122,12 @@ def _install_exception_hooks() -> None:
 
 _install_exception_hooks()
 threading.Thread(target=watchdog.run, name="asgi-watchdog", daemon=True).start()
+try:
+    from src.apps.performance.infra_sampler import start_diagnostics_runtime
+
+    start_diagnostics_runtime()
+except Exception as _diag_exc:
+    Log.warning(f"[ASGI] 全链路诊断运行时启动失败（不影响主服务）: {_diag_exc}")
 
 
 class _ExceptionCatchingASGI:
@@ -169,7 +175,14 @@ class _ExceptionCatchingASGI:
 # 会先截胡），故挂在 NativeSSEHttpRouter 之前；其余 HTTP 请求透传 SSE → Django。
 _dynamic_router = get_dynamic_ws_router()
 preload_urlconf()
+from django.db import connections
+from src.apps.performance.http_admission import DiagnosticTimingASGI, HttpAdmission
+
 _django_http_app = get_asgi_application()
+if connections["default"].vendor == "postgresql":
+    _django_http_app = HttpAdmission.from_env(_django_http_app)
+else:
+    _django_http_app = DiagnosticTimingASGI(_django_http_app)
 
 application = AuditDeliveryASGI(_ExceptionCatchingASGI(ProtocolTypeRouter({
     "http": McpHttpRouter(NativeSSEHttpRouter(_django_http_app)),

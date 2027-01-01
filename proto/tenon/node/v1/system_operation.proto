@@ -9,7 +9,19 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 
 // SystemOperationService 承载电源控制、受控系统维护与预览执行操作。
 service SystemOperationService {
-  // node:system_operation (reboot / shutdown)
+  // 由已登记节点的受控维护通道执行；只接受结构化仓库，不接收文件路径或 shell。
+  rpc ApplyManagedRepo(ApplyManagedRepoRequest) returns (ManagedRepoState) {
+    option (tenon.options.v1.security) = { critical: true permission_code: "os_package_proxy.node_bind" safe_flag: "system_maintenance" default_timeout_ms: 30000 audit_category: "node.maintenance" };
+  }
+  // 从快照恢复受控仓库配置。
+  rpc RestoreManagedRepo(RestoreManagedRepoRequest) returns (ManagedRepoState) {
+    option (tenon.options.v1.security) = { critical: true permission_code: "os_package_proxy.node_bind" safe_flag: "system_maintenance" default_timeout_ms: 30000 audit_category: "node.maintenance" };
+  }
+  // 查询受控仓库当前状态。
+  rpc GetManagedRepoState(GetManagedRepoStateRequest) returns (ManagedRepoState) {
+    option (tenon.options.v1.security) = { critical: true permission_code: "os_package_proxy.read" safe_flag: "system_maintenance" default_timeout_ms: 10000 audit_category: "node.maintenance" };
+  }
+  // node:system_operation 电源操作（reboot / shutdown）。
   rpc ExecutePowerOperation(PowerOperationRequest) returns (PowerOperationResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -20,7 +32,7 @@ service SystemOperationService {
     };
   }
 
-  // node:system_maintenance
+  // node:system_maintenance 执行系统维护。
   rpc ExecuteMaintenance(ExecuteMaintenanceRequest) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -31,7 +43,7 @@ service SystemOperationService {
     };
   }
 
-  // node:system_maintenance_cancel
+  // node:system_maintenance_cancel 取消系统维护。
   rpc CancelMaintenance(CancelMaintenanceRequest) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -42,7 +54,7 @@ service SystemOperationService {
     };
   }
 
-  // node:maintenance_preview_execute
+  // node:maintenance_preview_execute 执行已预览的维护操作。
   rpc PreviewMaintenanceExecute(PreviewMaintenanceExecuteRequest) returns (PreviewMaintenanceExecuteResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -53,7 +65,7 @@ service SystemOperationService {
     };
   }
 
-  // node:package_cache_preview
+  // node:package_cache_preview 预览软件包缓存清理。
   rpc PreviewPackageCache(PreviewPackageCacheRequest) returns (PreviewPackageCacheResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -64,7 +76,7 @@ service SystemOperationService {
     };
   }
 
-  // node:package_cache_execute
+  // node:package_cache_execute 执行软件包缓存清理。
   rpc ExecutePackageCache(ExecutePackageCacheRequest) returns (ExecutePackageCacheResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -76,11 +88,13 @@ service SystemOperationService {
   }
 }
 
+// 电源操作请求。
 message PowerOperationRequest {
   string request_id = 1;
   string operation = 2; // "reboot" | "shutdown"
 }
 
+// 电源操作响应。
 message PowerOperationResponse {
   string request_id = 1;
   string status = 2; // "accepted" | "executing" | "failed"
@@ -88,33 +102,78 @@ message PowerOperationResponse {
   string error_message = 4;
 }
 
+// 系统维护执行请求。
 message ExecuteMaintenanceRequest {
   string request_id = 1;
   string operation = 2;
   repeated string packages = 3;
+  // 指定更新条目 ID 列表。
   repeated string update_ids = 4;
+  // 包搜索关键字。
   string query = 5;
   string package_kind = 6; // "formula" | "cask"
   uint32 timeout_seconds = 7;
+  // 临时受控仓库（仅本次维护使用）。
+  ManagedRepoBundle ephemeral_repo = 8;
 }
 
+// 受控仓库条目。
+message ManagedRepoEntry {
+  string slug = 1;
+  repeated string suites = 2;
+  repeated string components = 3;
+  string public_key = 4;
+  string releasever = 5;
+  string basearch = 6;
+  // 是否要求包签名。
+  bool package_signature_required = 7;
+  // 仅允许经过校验的字面仓库路径；apk v2 需包含确切的官方公钥文件名。
+  repeated string apk_paths = 8;
+  map<string,string> apk_public_keys = 9;
+  string apk_os = 10;
+}
+// 受控仓库配置束。
+message ManagedRepoBundle {
+  string origin = 1;
+  // 仓库格式（deb / apk 等）。
+  string format = 2;
+  string username = 3;
+  string password = 4;
+  repeated ManagedRepoEntry entries = 5;
+  string arch = 6;
+}
+// 应用受控仓库配置请求。
+message ApplyManagedRepoRequest { string request_id = 1; uint64 revision = 2; ManagedRepoBundle sources = 3; }
+// 恢复受控仓库快照请求。
+message RestoreManagedRepoRequest { string request_id = 1; string snapshot_id = 2; }
+// 受控仓库状态查询请求。
+message GetManagedRepoStateRequest {}
+// 受控仓库状态。
+message ManagedRepoState { string state = 1; string snapshot_id = 2; uint64 revision = 3; }
+
+// 维护取消请求。
 message CancelMaintenanceRequest {
   string request_id = 1;
 }
 
+// 维护预览目标资源。
 message MaintenancePreviewTarget {
   string resource_type = 1; // "image" | "container" | "volume"
   string resource_id = 2;
   map<string, string> labels = 3;
 }
 
+// 维护预览执行请求。
 message PreviewMaintenanceExecuteRequest {
   string request_id = 1;
+  // 预览会话 ID。
   string preview_id = 2;
+  // 预览快照校验哈希（防止预览与执行之间被篡改）。
   string snapshot_sha256 = 3;
   repeated MaintenancePreviewTarget targets = 4;
 }
 
+// 预览执行单项结果。
 message MaintenancePreviewOutcomeItem {
   string resource_type = 1;
   string resource_id = 2;
@@ -122,13 +181,17 @@ message MaintenancePreviewOutcomeItem {
   string reason = 4;
 }
 
+// 预览执行结果数据。
 message MaintenancePreviewResultData {
   repeated MaintenancePreviewOutcomeItem items = 1;
   uint64 actual_freed_bytes = 2;
+  // 清理前磁盘占用（挂载点 -> 已用字节）。
   map<string, uint64> before_disk = 3;
+  // 清理后磁盘占用（挂载点 -> 已用字节）。
   map<string, uint64> after_disk = 4;
 }
 
+// 维护预览执行响应。
 message PreviewMaintenanceExecuteResponse {
   string request_id = 1;
   string preview_id = 2;
@@ -139,10 +202,12 @@ message PreviewMaintenanceExecuteResponse {
   string error = 7;
 }
 
+// 软件包缓存预览请求。
 message PreviewPackageCacheRequest {
   string request_id = 1;
 }
 
+// 软件包缓存来源。
 message PackageCacheSource {
   string source_id = 1;
   string package_manager = 2;
@@ -151,6 +216,7 @@ message PackageCacheSource {
   bool truncated = 5;
 }
 
+// 软件包缓存预览数据。
 message PackageCachePreviewData {
   string platform = 1;
   repeated PackageCacheSource sources = 2;
@@ -158,6 +224,7 @@ message PackageCachePreviewData {
   string snapshot_sha256 = 4;
 }
 
+// 软件包缓存预览响应。
 message PreviewPackageCacheResponse {
   string request_id = 1;
   bool ok = 2;
@@ -166,6 +233,7 @@ message PreviewPackageCacheResponse {
   string error = 5;
 }
 
+// 软件包缓存清理执行请求。
 message ExecutePackageCacheRequest {
   string request_id = 1;
   string preview_id = 2;
@@ -173,6 +241,7 @@ message ExecutePackageCacheRequest {
   string package_manager = 4;
 }
 
+// 软件包缓存清理执行数据。
 message PackageCacheExecutionData {
   uint64 actual_freed_bytes = 1;
   uint64 before_reclaimable_bytes = 2;
@@ -180,6 +249,7 @@ message PackageCacheExecutionData {
   string package_manager = 4;
 }
 
+// 软件包缓存清理执行响应。
 message ExecutePackageCacheResponse {
   string request_id = 1;
   string preview_id = 2;

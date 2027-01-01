@@ -90,3 +90,26 @@ async def test_model_invokes_plan_tool_and_persists_result(users,session)->None:
     assert result.output=="计划已保存"
     saved=await sync_to_async(planning.read_plan)(users[0],session.pk)
     assert saved["plan"]==[{"step":"验证实际调用","status":"pending"}]
+
+
+def test_parallel_plan_join_and_artifact_recovery(users, session):
+    steps = [
+        {"id": "a", "step": "调查", "status": "in_progress", "artifacts": ["reports/a.md"]},
+        {"id": "b", "step": "检查", "status": "in_progress"},
+        {"id": "c", "step": "汇总", "status": "pending", "depends_on": ["a", "b"]},
+    ]
+    saved = planning.update_plan(users[0], session.pk, {"plan": steps, "expected_version": 0})
+    assert planning.read_plan(users[0], session.pk) == saved
+    for index, patch in (
+        (0, {"id": "b"}), (0, {"artifacts": ["../out"]}), (2, {"depends_on": ["unknown"]}),
+        (2, {"status": "in_progress"}), (2, {"depends_on": ["c"]}),
+    ):
+        invalid = [dict(item) for item in steps]
+        invalid[index].update(patch)
+        with pytest.raises(ValidationError):
+            planning.update_plan(users[0], session.pk, {"plan": invalid, "expected_version": 1})
+    assert planning.read_plan(users[0], session.pk) == saved
+    for item in steps[:2]:
+        item["status"] = "completed"
+    steps[2]["status"] = "in_progress"
+    assert planning.update_plan(users[0], session.pk, {"plan": steps, "expected_version": 1})["version"] == 2

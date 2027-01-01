@@ -113,14 +113,29 @@ def test_reclaim_stale_runs_closes_old_running_run(user):
     run = repo.create_run(session.pk, user_message="hi")
     AgentRun.objects.filter(pk=run.pk).update(
         created_at=timezone.now() - timedelta(hours=2),
+        updated_at=timezone.now() - timedelta(hours=2),
     )
 
     reclaimed = maintenance.reclaim_stale_runs(minutes=30)
 
     assert reclaimed == 1
     refreshed = AgentRun.objects.get(pk=run.pk)
-    assert refreshed.status == RunStatus.CANCELLED
+    assert refreshed.status == RunStatus.FAILED
     assert "超时" in refreshed.error_message
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", [RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.WAITING_APPROVAL])
+def test_preserve_active_or_waiting_run(user, status):
+    session = repo.create_session(user, title="后台任务")
+    run = repo.create_run(session.pk, user_message="检查进度")
+    old = timezone.now() - timedelta(hours=3)
+    AgentRun.objects.filter(pk=run.pk).update(
+        status=status, created_at=old, updated_at=timezone.now() if status == RunStatus.RUNNING else old,
+    )
+    assert maintenance.reclaim_stale_runs() == 0
+    run.refresh_from_db()
+    assert run.status == status
 
 
 @pytest.mark.django_db

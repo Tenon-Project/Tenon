@@ -1,0 +1,147 @@
+# 插件注册式网关转发外部 TLS 终止与流式反代模板（由 deploy/nginx/entrypoint.sh 在 GATEWAY_SERVICE_PROXY_ENABLED=1 时渲染）。
+# 安全与流式约束：
+# 1. 严禁自动重放（proxy_next_upstream off），防止 Open 已发但 Ready/响应丢失时重复执行写请求；
+# 2. 全路径关闭请求与响应缓冲（proxy_request_buffering off; proxy_buffering off），保障大包上传、SSE 与 WebSocket 全双工；
+# 3. 彻底剥离客户端伪造的 X-Tenon-* / X-SM-* / Forwarded 内部身份头，仅注入受控 Host、协议与真实对端地址；
+# 4. 严禁公开 /api/plugins/gateway/internal/ 或 /_gateway/internal/ 等管理同步接口；未知域名统一拒绝（421）。
+
+upstream plugin_service_gateway {
+        zone plugin_service_gateway 64k;
+__SERVICE_PROXY_UPSTREAM_SERVERS__
+}
+
+# 预批准的泛子域隔离区（如 *.apps.example.test）
+server {
+        listen 80;
+        listen 127.0.0.1:9443 ssl;
+        http2 on;
+        server_name *.__SERVICE_PROXY_APPS_ZONE__;
+
+        ssl_certificate __SERVICE_PROXY_WILDCARD_CERT__;
+        ssl_certificate_key __SERVICE_PROXY_WILDCARD_KEY__;
+        ssl_protocols TLSv1.2 TLSv1.3;
+
+        if ($tenon_reject_plain_http) { return 403; }
+
+        location ^~ /api/plugins/gateway/internal/ {
+                return 404;
+        }
+        location ^~ /_gateway/internal/ {
+                return 404;
+        }
+        location = /api/plugins/training-workspace/git-http { return 404; }
+        location ^~ /api/plugins/training-workspace/git-http/ { return 404; }
+        location = /api/plugins/training-core/git-http { return 404; }
+        location ^~ /api/plugins/training-core/git-http/ { return 404; }
+        location = /_gateway/healthz {
+                return 404;
+        }
+
+        location / {
+                proxy_pass http://plugin_service_gateway;
+                proxy_http_version 1.1;
+                proxy_next_upstream off;
+                proxy_request_buffering off;
+                proxy_buffering off;
+                client_max_body_size 0;
+                proxy_connect_timeout 5s;
+                proxy_read_timeout 3600s;
+                proxy_send_timeout 3600s;
+
+                proxy_set_header Upgrade $http_upgrade;
+                proxy_set_header Connection $tenon_connection_upgrade;
+                proxy_set_header Host $host;
+                proxy_set_header X-Forwarded-Host $host;
+                proxy_set_header X-Forwarded-Proto $scheme;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $remote_addr;
+
+                # 清除任何外来内部身份头
+                proxy_set_header Forwarded "";
+                proxy_set_header X-SM-Trusted-Ingress-Token "";
+                proxy_set_header X-SM-Trusted-Ingress-Verified "";
+                proxy_set_header X-Tenon-Gateway-Secret "";
+                proxy_set_header X-Tenon-Verified-Gateway-Id "";
+                proxy_set_header X-Tenon-Gateway-Id "";
+                proxy_set_header X-Tenon-Gateway-Boot-Id "";
+                proxy_set_header X-Tenon-Gateway-Ts "";
+                proxy_set_header X-Tenon-Gateway-Sig "";
+                proxy_set_header X-Tenon-Node-Uuid "";
+                proxy_set_header X-Tenon-Node-Ts "";
+                proxy_set_header X-Tenon-Node-Sig "";
+        }
+}
+
+# 预批准的独立自定义域名（如 custom.example.test）
+server {
+        listen 80;
+        listen 127.0.0.1:9443 ssl;
+        http2 on;
+        server_name __SERVICE_PROXY_CUSTOM_DOMAIN__;
+
+        ssl_certificate __SERVICE_PROXY_CUSTOM_CERT__;
+        ssl_certificate_key __SERVICE_PROXY_CUSTOM_KEY__;
+        ssl_protocols TLSv1.2 TLSv1.3;
+
+        if ($tenon_reject_plain_http) { return 403; }
+
+        location ^~ /api/plugins/gateway/internal/ {
+                return 404;
+        }
+        location ^~ /_gateway/internal/ {
+                return 404;
+        }
+        location = /api/plugins/training-workspace/git-http { return 404; }
+        location ^~ /api/plugins/training-workspace/git-http/ { return 404; }
+        location = /api/plugins/training-core/git-http { return 404; }
+        location ^~ /api/plugins/training-core/git-http/ { return 404; }
+        location = /_gateway/healthz {
+                return 404;
+        }
+
+        location / {
+                proxy_pass http://plugin_service_gateway;
+                proxy_http_version 1.1;
+                proxy_next_upstream off;
+                proxy_request_buffering off;
+                proxy_buffering off;
+                client_max_body_size 0;
+                proxy_connect_timeout 5s;
+                proxy_read_timeout 3600s;
+                proxy_send_timeout 3600s;
+
+                proxy_set_header Upgrade $http_upgrade;
+                proxy_set_header Connection $tenon_connection_upgrade;
+                proxy_set_header Host $host;
+                proxy_set_header X-Forwarded-Host $host;
+                proxy_set_header X-Forwarded-Proto $scheme;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $remote_addr;
+
+                proxy_set_header Forwarded "";
+                proxy_set_header X-SM-Trusted-Ingress-Token "";
+                proxy_set_header X-SM-Trusted-Ingress-Verified "";
+                proxy_set_header X-Tenon-Gateway-Secret "";
+                proxy_set_header X-Tenon-Verified-Gateway-Id "";
+                proxy_set_header X-Tenon-Gateway-Id "";
+                proxy_set_header X-Tenon-Gateway-Boot-Id "";
+                proxy_set_header X-Tenon-Gateway-Ts "";
+                proxy_set_header X-Tenon-Gateway-Sig "";
+                proxy_set_header X-Tenon-Node-Uuid "";
+                proxy_set_header X-Tenon-Node-Ts "";
+                proxy_set_header X-Tenon-Node-Sig "";
+        }
+}
+
+# 未知 Host 兜底拒绝：防止未绑定的 Host 落入面板或 Gitea 默认站点（R03）
+server {
+        listen 80 default_server;
+        listen 127.0.0.1:9443 ssl default_server;
+        server_name _;
+
+        ssl_certificate __SERVICE_PROXY_WILDCARD_CERT__;
+        ssl_certificate_key __SERVICE_PROXY_WILDCARD_KEY__;
+        ssl_protocols TLSv1.2 TLSv1.3;
+
+        return 421;
+}

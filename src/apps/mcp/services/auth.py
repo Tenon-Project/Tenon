@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import contextvars
 
-from asgiref.sync import sync_to_async
+from src.util.async_utils import owned_database_sync_to_async
 from django.http import HttpRequest
 
 from src.apps.core.api_key.models import _RiskMax
@@ -318,7 +318,7 @@ async def resolve_identity(request: HttpRequest) -> tuple[McpAuthIdentity | None
         return None, _st, body
 
     try:
-        token = await _parse_async(raw)
+        token, key = await _parse_and_load_key_async(raw)
     except McpTokenError as error:
         reason = error.reason
         if reason in ("missing", "malformed", "expired"):
@@ -334,7 +334,6 @@ async def resolve_identity(request: HttpRequest) -> tuple[McpAuthIdentity | None
         _st, body = auth_failed_response(request, description=desc)
         return None, _st, body
 
-    key = await _load_key_async(token.client_id)
     if key is None:
         # token 层已查过凭据状态；这里是给 identity 存风险上限的冗余读。
         _st, body = auth_failed_response(request, description="Credential inactive")
@@ -345,33 +344,16 @@ async def resolve_identity(request: HttpRequest) -> tuple[McpAuthIdentity | None
     return identity, None, None
 
 
-async def _parse_async(raw: str) -> McpToken:
-    """在工作线程内解析并校验原始 MCP 访问令牌。
-
-    Args:
-        raw: 去除 ``Bearer `` 前缀后的令牌原文。
-
-    Returns:
-        解析后的 ``McpToken`` 对象。
-    """
-    return await sync_to_async(mcp_tokens.parse_token, thread_sensitive=False)(raw)
-
-
-async def _load_key_async(client_id: str):
-    """在工作线程内按 ``client_id`` 查询 API Key 记录。
-
-    Args:
-        client_id: API Key 的 ``client_id``。
-
-    Returns:
-        匹配的 ``ApiKey`` 实例；不存在时返回 ``None``。
-    """
+async def _parse_and_load_key_async(raw: str):
+    """在同一数据库线程中依次校验 MCP 令牌和读取当前凭据。"""
     from src.apps.core.api_key.models import ApiKey
 
-    return await sync_to_async(
-        lambda: ApiKey.objects.filter(client_id=client_id).first(),
-        thread_sensitive=False,
-    )()
+    def resolve():
+        token = mcp_tokens.parse_token(raw)
+        key = ApiKey.objects.filter(client_id=token.client_id).first()
+        return token, key
+
+    return await owned_database_sync_to_async(resolve, thread_sensitive=False)()
 
 
 def required_scope_for(risk_level_name: str, requires_approval: bool) -> str:

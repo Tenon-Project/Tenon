@@ -9,6 +9,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 // ServiceProxy 承载网关向在线节点已核验本地端点发起的受限 HTTP / SSE / WebSocket 双向流代理。
 // 严禁在协议帧中传入任意可拨号的目标主机或端口；节点仅根据本地绑定表与短期授权证明连接受管目标。
 service ServiceProxy {
+  // 双向流代理：网关与节点之间按帧转发 HTTP / SSE / WebSocket 流量。
   rpc Open(stream Frame) returns (stream Frame) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -20,45 +21,61 @@ service ServiceProxy {
   }
 }
 
+// 头字段（值为原始字节）。
 message Header {
   string name = 1;
   bytes value = 2;
 }
 
+// 代理开启帧：携带路由、端点引用与授权证明。
 message Open {
   string request_id = 1;
   string route_id = 2;
+  // 路由版本（防止使用过期路由）。
   uint64 route_version = 3;
+  // 端点引用（节点本地绑定表中的标识）。
   string endpoint_ref = 4;
+  // 端点代际（标识端点配置版本）。
   uint64 endpoint_generation = 5;
+  // 节点连接纪元。
   string node_epoch = 6;
+  // 授权证明（短期 grant）。
   bytes grant = 7;
   string method = 8;
+  // 相对请求路径（不含主机与端口）。
   string relative_uri = 9;
   repeated Header headers = 10;
+  // 是否协议升级（WebSocket）。
   bool upgrade = 11;
+  // 代理策略版本。
   uint64 policy_version = 12;
 }
 
+// 端点就绪帧。
 message Ready {
   uint64 endpoint_generation = 1;
 }
 
+// 响应头帧（状态行 + 头字段）。
 message ResponseHead {
   uint32 status = 1;
   repeated Header headers = 2;
 }
 
+// 响应体数据帧。
 message Data {
   bytes payload = 1;
 }
 
+// 尾部头帧（HTTP trailers）。
 message Trailers {
   repeated Header headers = 1;
 }
 
+// 半关闭帧（发送端结束写入）。
 message HalfClose {}
 
+// 代理取消原因。
 enum CancelReason {
   CANCEL_REASON_UNSPECIFIED = 0;
   CANCEL_REASON_CLIENT_DISCONNECTED = 1;
@@ -69,10 +86,12 @@ enum CancelReason {
   CANCEL_REASON_BACKPRESSURE_OVERFLOW = 6;
 }
 
+// 取消帧。
 message Cancel {
   CancelReason reason = 1;
 }
 
+// 代理错误码。
 enum ProxyErrorCode {
   PROXY_ERROR_CODE_UNSPECIFIED = 0;
   PROXY_ERROR_CODE_UNAUTHORIZED_GRANT = 1;
@@ -86,11 +105,13 @@ enum ProxyErrorCode {
   PROXY_ERROR_CODE_UNSUPPORTED_CAPABILITY = 9;
 }
 
+// 错误帧。
 message Error {
   ProxyErrorCode code = 1;
   string request_id = 2;
 }
 
+// 代理协议帧信封（oneof 八种帧类型）。
 message Frame {
   oneof kind {
     Open open = 1;

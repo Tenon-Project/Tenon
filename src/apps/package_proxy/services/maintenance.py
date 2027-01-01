@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Exists, OuterRef, Sum
 from django.utils import timezone
 
 from src.apps.package_proxy.models import Artifact, ArtifactLock, CachePolicy, PreheatJob
@@ -39,6 +39,7 @@ class CleanupOutcome:
     active_skipped: int
     freed_bytes: int
     failed_skipped: int = 0
+    budget_exhausted: bool = False
 
 
 def current_usage_bytes() -> int:
@@ -61,13 +62,18 @@ def ensure_capacity_for(extra_bytes: int) -> None:
     used = current_usage_bytes()
     if used + extra_bytes <= policy.max_cache_bytes:
         return
+    outcome = None
     if policy.lru_eviction_enabled:
-        run_lru_cleanup(target_free_bytes=used + extra_bytes - policy.max_cache_bytes)
+        outcome = run_lru_cleanup(target_free_bytes=used + extra_bytes - policy.max_cache_bytes)
     used = current_usage_bytes()
     if used + extra_bytes > policy.max_cache_bytes:
+        detail = (
+            "本轮清理已达到批次上限，请稍后重试"
+            if outcome and outcome.budget_exhausted else "请扩容或清理锁定文件"
+        )
         raise CapacityError(
             f"缓存容量不足：已用 {used} 字节，预热需再新增 {extra_bytes} 字节，"
-            f"上限 {policy.max_cache_bytes} 字节；请扩容或清理锁定文件"
+            f"上限 {policy.max_cache_bytes} 字节；{detail}"
         )
 
 
@@ -103,11 +109,22 @@ def run_lru_cleanup(*, target_free_bytes: int = 0) -> CleanupOutcome:
     freed = 0
     candidates = (
         Artifact.objects.filter(status=Artifact.STATUS_READY)
-        .order_by("last_accessed_at", "created_at")
+        .order_by("last_accessed_at", "created_at", "pk")
     )
     if not policy.preheat_evictable:
         candidates = candidates.exclude(preheat_items__result__in=("succeeded", "skipped"))
-    batch = list(candidates[: CLEANUP_BATCH_SIZE * 4])
+    candidates = candidates.annotate(
+        _is_locked=Exists(ArtifactLock.objects.filter(artifact_id=OuterRef("pk")))
+    )
+    now = timezone.now()
+    locked_skipped = candidates.filter(_is_locked=True).count()
+    unlocked = candidates.filter(_is_locked=False)
+    active_skipped = unlocked.filter(read_until__gt=now).count()
+    eligible = unlocked.exclude(read_until__gt=now)
+    scan_limit = CLEANUP_BATCH_SIZE * 4
+    batch = list(eligible[: scan_limit + 1])
+    has_more = len(batch) > scan_limit
+    batch = batch[:scan_limit]
     locked = _locked_candidates(batch)
     for artifact in batch:
         scanned += 1
@@ -155,6 +172,7 @@ def run_lru_cleanup(*, target_free_bytes: int = 0) -> CleanupOutcome:
         active_skipped=active_skipped,
         failed_skipped=failed_skipped,
         freed_bytes=freed,
+        budget_exhausted=freed < target_free_bytes and (has_more or scanned < len(batch)),
     )
 
 

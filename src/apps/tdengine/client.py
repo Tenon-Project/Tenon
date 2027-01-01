@@ -2,6 +2,8 @@ import aiohttp
 import asyncio
 import base64
 import threading
+import time
+from contextvars import ContextVar
 from concurrent.futures import Future
 from typing import Optional
 
@@ -10,6 +12,24 @@ from asgiref.sync import async_to_sync
 from src.apps.tdengine.config import get_tdengine_config
 from src.apps.tdengine.exceptions import TDengineConnectionError, TDengineQueryError
 from src.util.logger import Log
+
+
+HISTORY_QUERY_CONCURRENCY = 4
+HISTORY_QUERY_TOTAL_SECONDS = 8
+HISTORY_QUERY_CONNECT_SECONDS = 2
+HISTORY_QUERY_READ_SECONDS = 5
+HISTORY_PROBE_SECONDS = 2
+HISTORY_COOLDOWN_SECONDS = 5
+
+_REQUEST_PROFILE: ContextVar[str] = ContextVar("tdengine_request_profile", default="")
+
+
+class TDengineHistoryBusyError(TDengineQueryError):
+    """Historical query admission is full; this does not mean TDengine is down."""
+
+
+class TDengineHistoryTimeoutError(TDengineQueryError):
+    """A historical SQL query exceeded its budget while the service remained reachable."""
 
 
 class TDengineClient:
@@ -32,6 +52,9 @@ class TDengineClient:
         # 避免初始化者 await 自己的完成信号而死锁。
         self._init_task: Optional[asyncio.Task] = None
         self._active_requests = 0
+        self._history_slots = threading.BoundedSemaphore(HISTORY_QUERY_CONCURRENCY)
+        self._history_probe_lock = threading.Lock()
+        self._history_cooldown_until = 0.0
 
     def _get_async_lock(self) -> asyncio.Lock:
         """惰性创建 asyncio.Lock，避免在模块加载时绑定事件循环。
@@ -55,6 +78,7 @@ class TDengineClient:
             self._init_event = None
             self._init_task = None
             self._config = get_tdengine_config()
+            self._history_cooldown_until = 0.0
             self._async_lock = None
             self._async_lock_loop = None
         if session and not session.closed:
@@ -66,6 +90,7 @@ class TDengineClient:
         self._async_session = None
         self._async_session_loop = None
         self._config = get_tdengine_config()
+        self._history_cooldown_until = 0.0
         self._initialized = False
         self._init_event = None
         self._init_task = None
@@ -270,12 +295,26 @@ class TDengineClient:
                     )
             except Exception as exc:
                 Log.warning(f"TDengine 旧会话清理失败（忽略）: {exc}")
+        profile = _REQUEST_PROFILE.get()
+        if profile == "history":
+            timeout = aiohttp.ClientTimeout(
+                total=HISTORY_QUERY_TOTAL_SECONDS,
+                connect=HISTORY_QUERY_CONNECT_SECONDS,
+                sock_connect=HISTORY_QUERY_CONNECT_SECONDS,
+                sock_read=HISTORY_QUERY_READ_SECONDS,
+            )
+        elif profile == "probe":
+            timeout = aiohttp.ClientTimeout(
+                total=HISTORY_PROBE_SECONDS, connect=1, sock_connect=1, sock_read=1,
+            )
+        else:
+            timeout = aiohttp.ClientTimeout(total=30)
         try:
             async with session.post(
                 url,
                 data=sql.encode('utf-8'),
                 headers=self._headers(),
-                timeout=aiohttp.ClientTimeout(total=30),
+                timeout=timeout,
             ) as resp:
                 body = await resp.json()
                 self._check_response_body(body, sql)
@@ -322,7 +361,10 @@ class TDengineClient:
             event.set_result(None)
         except BaseException as exc:
             if isinstance(exc, asyncio.CancelledError):
-                event.set_exception(TDengineConnectionError('TDengine 初始化已中断'))
+                if _REQUEST_PROFILE.get() == "history":
+                    event.set_exception(TDengineHistoryTimeoutError("TDengine 历史查询初始化已中断"))
+                else:
+                    event.set_exception(TDengineConnectionError('TDengine 初始化已中断'))
             else:
                 event.set_exception(exc)
             raise
@@ -423,8 +465,63 @@ class TDengineClient:
         Returns:
             查询结果行字典列表。
         """
-        body = await self.aexecute(sql)
-        return self._parse_rows(body)
+        profile = _REQUEST_PROFILE.get()
+        if profile == "probe":
+            return self._parse_rows(await self._raw_aexecute(sql))
+        # ensure_stables calls DESCRIBE recursively. It belongs to the current
+        # initialization budget, not a second independent historical-query slot.
+        if self._init_task is asyncio.current_task():
+            return self._parse_rows(await self.aexecute(sql))
+        if not str(self._config.get('url') or '').strip():
+            raise TDengineConnectionError("TDengine 未配置（TDENGINE_URL 为空），无法执行查询")
+        with self._lock:
+            cooling = time.monotonic() < self._history_cooldown_until
+        if cooling or not self._history_slots.acquire(blocking=False):
+            raise TDengineHistoryBusyError("TDengine 历史查询繁忙，请稍后重试")
+        token = _REQUEST_PROFILE.set("history")
+        try:
+            try:
+                async with asyncio.timeout(HISTORY_QUERY_TOTAL_SECONDS):
+                    return self._parse_rows(await self.aexecute(sql))
+            except TDengineConnectionError as exc:
+                # A connection timeout is a real outage. A timeout after TCP
+                # connection might instead be an expensive SQL query.
+                cause = exc.__cause__ or exc.__context__
+                if isinstance(cause, asyncio.TimeoutError) and not isinstance(cause, aiohttp.ConnectionTimeoutError):
+                    await self._classify_history_timeout(exc)
+                raise
+            except asyncio.TimeoutError as exc:
+                await self._classify_history_timeout(exc)
+                raise
+        finally:
+            _REQUEST_PROFILE.reset(token)
+            self._history_slots.release()
+
+    async def _classify_history_timeout(self, exc: BaseException) -> None:
+        """Probe connectivity once per cooldown rather than misclassifying slow SQL."""
+        with self._lock:
+            now = time.monotonic()
+            if now < self._history_cooldown_until:
+                raise TDengineHistoryTimeoutError("TDengine 历史查询超时") from exc
+            self._history_cooldown_until = now + HISTORY_COOLDOWN_SECONDS
+        if not self._history_probe_lock.acquire(blocking=False):
+            raise TDengineHistoryTimeoutError("TDengine 历史查询超时") from exc
+        token = _REQUEST_PROFILE.set("probe")
+        try:
+            try:
+                async with asyncio.timeout(HISTORY_PROBE_SECONDS):
+                    body = await self._raw_aexecute("SELECT SERVER_VERSION()")
+                reachable = bool(self._parse_rows(body))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                reachable = False
+            if not reachable:
+                raise TDengineConnectionError("TDengine 历史查询及连接探测均超时") from exc
+            raise TDengineHistoryTimeoutError("TDengine 历史查询超时") from exc
+        finally:
+            _REQUEST_PROFILE.reset(token)
+            self._history_probe_lock.release()
 
     async def ainsert(self, sql: str) -> bool:
         """执行写入语句。
@@ -518,11 +615,20 @@ class TDengineClient:
         Returns:
             能正常返回服务版本时为 True，否则为 False。
         """
+        if not self._history_probe_lock.acquire(blocking=False):
+            return False
+        token = _REQUEST_PROFILE.set("probe")
         try:
-            result = await self.aquery("SELECT SERVER_VERSION()")
+            if not str(self._config.get('url') or '').strip():
+                return False
+            async with asyncio.timeout(HISTORY_PROBE_SECONDS):
+                result = await self.aquery("SELECT SERVER_VERSION()")
             return len(result) > 0
         except Exception:
             return False
+        finally:
+            _REQUEST_PROFILE.reset(token)
+            self._history_probe_lock.release()
 
     async def close(self):
         """加锁关闭当前持有的异步 HTTP 会话。"""

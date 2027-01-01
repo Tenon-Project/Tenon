@@ -24,7 +24,7 @@ class McpConfig(AppConfig):
 
     def ready(self) -> None:
         """导入 worker handler 并装配缓存失效接线（纯注册，零副作用）。"""
-        from src.apps.mcp.services import events
+        from src.apps.mcp.services import delegation, events
         from src.apps.mcp.services import tasks  # noqa: F401 触发 @task_handler 注册
 
         events.register()

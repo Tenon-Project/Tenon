@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import power_data
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -67,24 +68,21 @@ def _tool_power_status(args: Mapping[str, object], context: ToolContext) -> Mapp
 
 _NODE_UUID_PROPERTY = {
     "type": "string",
-    "description": "节点 UUID（来自 node_list 工具）",
+    "description": PARAMETERS["node_uuid"],
     "minLength": 1,
     "maxLength": 64,
 }
 
 _IDEMPOTENCY_PROPERTY = {
     "type": "string",
-    "description": (
-        "幂等键，必填。同一幂等键重复提交不会重复执行——"
-        "电源操作不可逆，重复调用会造成真实的服务中断。"
-    ),
+    "description": PARAMETERS["power_key"],
     "minLength": 1,
     "maxLength": 96,
 }
 
 _REASON_PROPERTY = {
     "type": "string",
-    "description": "操作原因，会写入审计",
+    "description": PARAMETERS["audit_reason"],
     "default": "",
     "maxLength": 512,
 }
@@ -143,7 +141,7 @@ POWER_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "operation_id": {
                     "type": "string",
-                    "description": "提交电源操作时返回的 operation_id",
+                    "description": PARAMETERS["power_operation"],
                     "minLength": 1,
                     "maxLength": 64,
                 },

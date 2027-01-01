@@ -7,7 +7,7 @@
 2. **不能递归**：子代理工具不在子代理的工具集里
 3. **不能向用户提问**：ask_user 不在子代理的工具集里（父等子、子等用户
    = 死锁）
-4. **任务描述必须自包含**：少于 16 字直接拒绝
+4. 拒绝空白任务，允许简短指令
 
 执行器测试用 mock 模型验证真实流程（建子会话、跑任务、写回结果、收割），
 不 mock 数据层——状态机与落库正是要验证的部分。
@@ -135,13 +135,10 @@ def test_unknown_role_is_rejected():
         role_for("no-such-role")
 
 
-def test_task_must_be_self_contained():
-    """过短的任务描述直接拒绝。
-
-    子代理看不到父对话，一句话的任务几乎必然跑偏。
-    """
-    with pytest.raises(ValueError, match="自包含|过短"):
-        SubagentSpec(role_key="general", task="看看节点")
+def test_task_accepts_short_instructions_and_rejects_whitespace():
+    assert SubagentSpec(role_key="general", task="列出在线节点").task == "列出在线节点"
+    with pytest.raises(ValueError, match="不能为空"):
+        SubagentSpec(role_key="general", task="  ")
 
 
 def test_task_metadata_must_be_serializable():
@@ -149,7 +146,7 @@ def test_task_metadata_must_be_serializable():
     with pytest.raises(ValueError, match="不可序列化"):
         SubagentSpec(
             role_key="general",
-            task="这是一个足够长的任务描述，用于通过最小长度校验",
+            task="查询节点状态",
             metadata={"x": object()},
         )
 
@@ -244,6 +241,8 @@ async def test_spawn_and_wait_completes(owner, parent_session, fake_model):
     class _Profile:
         """父代理档案桩：提供 spawn 所需的身份、模式与工具目录字段。"""
 
+        language = "zh-CN"
+        persona_instructions = ""
         username = owner.userName
         is_superuser = False
         mode = "accept_edits"
@@ -266,7 +265,7 @@ async def test_spawn_and_wait_completes(owner, parent_session, fake_model):
     assert outcome.status == SubagentStatus.COMPLETED
     assert "子代理结论" in outcome.result
     assert calls, "子代理应该真的跑过"
-    assert "只读勘察" in calls[0]["role_prompt"]
+    assert "Investigate in read-only mode" in calls[0]["role_prompt"]
     # 子代理没有二次验证状态：系统级操作必拒。
     assert calls[0]["has_two_factor"] is False
     record = await sync_to_async(AgentSubagent.objects.get)(pk=outcome.subagent_id)
@@ -287,6 +286,8 @@ async def test_background_spawn_then_wait(owner, parent_session, fake_model):
     class _Profile:
         """父代理档案桩：提供 spawn 所需的身份、模式与工具目录字段。"""
 
+        language = "zh-CN"
+        persona_instructions = ""
         username = owner.userName
         is_superuser = False
         mode = "accept_edits"
@@ -324,12 +325,12 @@ async def test_wait_unknown_subagent_reports_unknown(owner, parent_session):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_spawn_rejects_short_task(owner, parent_session):
-    """过短任务在 spawn 阶段就被拒，不建记录。"""
+async def test_spawn_rejects_empty_task(owner, parent_session):
+    """空任务在 spawn 阶段就被拒，不建记录。"""
     with pytest.raises(ValueError):
         await subagent_runner.spawn_and_wait(
             owner, int(parent_session.pk), None,
-            role_key="general", task="太短",
+            role_key="general", task="",
             parent_profile=None, model=object(),
         )
 
@@ -351,6 +352,8 @@ async def test_failed_subagent_records_error(owner, parent_session, monkeypatch)
     class _Profile:
         """父代理档案桩：提供 spawn 所需的身份、模式与工具目录字段。"""
 
+        language = "zh-CN"
+        persona_instructions = ""
         username = owner.userName
         is_superuser = False
         mode = "accept_edits"
@@ -389,7 +392,7 @@ async def test_spawn_tool_requires_model(owner, parent_session):
     spec = next(item for item in SUBAGENT_TOOLS if item.name == "spawn_subagent")
 
     result = await _run_tool(spec, {
-        "task": "一个足够长的任务描述用于通过校验",
+        "task": "查看当前状态",
     }, parent_session, owner, model_obj=None)
 
     assert "模型对象" in str(result["payload"].get("error", "")) or result["outcome"].value == "failed"
@@ -397,14 +400,32 @@ async def test_spawn_tool_requires_model(owner, parent_session):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_spawn_tool_rejects_short_task(owner, parent_session):
-    """工具层同样拒绝过短任务。"""
+async def test_spawn_tool_rejects_empty_task(owner, parent_session):
+    """工具层同样拒绝空任务。"""
     spec = next(item for item in SUBAGENT_TOOLS if item.name == "spawn_subagent")
 
-    result = await _run_tool(spec, {"task": "太短"}, parent_session, owner, model_obj=object())
+    result = await _run_tool(spec, {"task": ""}, parent_session, owner, model_obj=object())
 
     assert result["outcome"].value == "failed"
     assert "minLength" in str(result["payload"]["error"])
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_background_tool_survives_handler_return(owner, parent_session, fake_model):
+    import asyncio
+
+    install, _ = fake_model
+    install()
+    tools = {tool.name: tool for tool in SUBAGENT_TOOLS}
+    started = await _run_tool(tools["spawn_subagent"], {
+        "task": "读取训练任务执行进度并核对当前资源状态", "run_in_background": True,
+    }, parent_session, owner, model_obj=object())
+    identifier = started["payload"]["subagent_id"]
+    result = await asyncio.wait_for(_run_tool(tools["wait_subagent"], {
+        "subagent_id": identifier,
+    }, parent_session, owner, model_obj=object()), timeout=10)
+    assert result["payload"]["status"] == "completed"
 
 
 async def _run_tool(spec, args, parent_session, owner, *, model_obj):
@@ -420,6 +441,8 @@ async def _run_tool(spec, args, parent_session, owner, *, model_obj):
     class _Profile:
         """父代理档案桩：提供 spawn 所需的身份、模式与工具目录字段。"""
 
+        language = "zh-CN"
+        persona_instructions = ""
         username = owner.userName
         is_superuser = False
         mode = "accept_edits"

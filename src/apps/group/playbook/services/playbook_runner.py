@@ -328,6 +328,17 @@ class PlaybookRunner:
         step_run.started_at = timezone.now()
         await sync_to_async(step_run.save)(update_fields=["status", "started_at"])
 
+        from src.apps.os_package_proxy.services.playbook_package import dispatch as dispatch_packages
+        receipts=await dispatch_packages(self._run,step,selection,"execute",shell_command,request_uuid)
+        if receipts is not None:
+            step_run.completed_at=timezone.now();step_run.status="completed"
+            await sync_to_async(step_run.save)(update_fields=["status","completed_at"])
+            _publish_playbook_plugin_event("playbook.step_complete",{"playbook_run_uuid":str(self._run.uuid),"step_name":step.name,"step_order":step.order,"status":"completed","package_receipts":receipts})
+            if step.register_as and len(step.register_as)<=self.MAX_VARIABLE_KEY_LENGTH:
+                variables[step.register_as]={"package_receipts":receipts,"step_order":step.order};self._run.variables=variables
+                await sync_to_async(self._run.save)(update_fields=["variables"])
+            return
+
         execute = await sync_to_async(ClusterExecute.objects.create)(
             group=self._run.target_group,
             user=self._run.started_by,
@@ -427,6 +438,11 @@ class PlaybookRunner:
             if not allowed:
                 raise PlaybookApprovalPending(request_uuid)
 
+            from src.apps.os_package_proxy.services.playbook_package import dispatch as dispatch_packages
+            receipts=await dispatch_packages(self._run,failed_step,selection,"rollback",shell_command,request_uuid)
+            if receipts is not None:
+                failed_step_run.status="rolled_back";await sync_to_async(failed_step_run.save)(update_fields=["status"]);return
+
             execute = await sync_to_async(ClusterExecute.objects.create)(
                 group=self._run.target_group,
                 user=self._run.started_by,
@@ -524,7 +540,9 @@ class PlaybookRunner:
             uuid.NAMESPACE_URL,
             f"playbook:{self._run.uuid}:{step.uuid}:{operation}:{command_hash}:{binding_hash}",
         )
-        requires_explicit_approval = self._effective_audit_level == "high" or bool(rendered_risks)
+        from src.apps.os_package_proxy.services.playbook_package import parse as parse_package
+        typed=parse_package(shell_command)
+        requires_explicit_approval = self._effective_audit_level == "high" or bool(rendered_risks) or (typed is not None and (typed.transport=="openwrt_ssh" or typed.operation in ("install_packages","upgrade_packages")))
 
         from src.apps.core.guard.contracts import (
             ActorKind,

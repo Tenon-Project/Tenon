@@ -112,6 +112,14 @@ class ToolSpec:
     validation_work_limit: int = 0
     owner_user_id: int | None = None
 
+    @property
+    def model_description(self) -> str:
+        from src.apps.agent.prompt_templates import TOOLS
+
+        if self.plugin_id or self.owner_user_id is not None or self.category == "mcp":
+            return self.description
+        return TOOLS.get(self.name, self.description)
+
     def __post_init__(self) -> None:
         """校验声明自洽性。
 
@@ -179,6 +187,8 @@ class ToolContext:
     has_two_factor: bool = False
     model: object = None
     parent_profile: object = None
+    shared_workspace_id: int | None = None
+    model_images: list[tuple[str, bytes]] = field(default_factory=list, repr=False, compare=False)
     skill_state: SkillRuntimeState = field(default_factory=SkillRuntimeState)
     #: 工具执行期间额外的审计上下文（如目标节点、目标集群）。
     audit_extra: dict[str, object] = field(default_factory=dict)

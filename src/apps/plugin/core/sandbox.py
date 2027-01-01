@@ -1788,13 +1788,16 @@ class PluginSandbox:
         depth = _sync_depth.get()
         if depth and depth not in self._nested_slots:
             raise PluginExecutionError(plugin_id, "插件嵌套调用过深", "ExecutionDepthError")
+        submitted_at = monotonic()
         caller_context = copy_context()
         caller_context.run(_sync_depth.set, depth + 1)
         if deadline is not None:
             caller_context.run(_sync_deadline.set, deadline)
 
         def run_with_context():
-            """在调用方上下文副本中执行插件调用，前后关闭过期数据库连接。"""
+            """在调用方上下文副本中执行插件调用，前后关闭过期数据库连接并上报沙箱计时。"""
+            started_at = monotonic()
+            wait_ms = max(0.0, (started_at - submitted_at) * 1000.0)
 
             def invoke():
                 """进入插件上下文并在导入守卫与运行期守卫双重保护下执行目标函数，异常归一化。"""
@@ -1859,6 +1862,14 @@ class PluginSandbox:
                     raise PluginExecutionError(plugin_id, "插件排队超时", "TimeoutError", retryable=True)
                 return caller_context.run(invoke)
             finally:
+                exec_ms = max(0.0, (monotonic() - started_at) * 1000.0)
+                try:
+                    with host_runtime_context():
+                        from src.apps.performance.diagnostics import record_sandbox_timing
+
+                        caller_context.run(record_sandbox_timing, wait_ms, exec_ms)
+                except Exception:
+                    pass
                 with host_runtime_context():
                     _close_worker_connections()
 
@@ -2013,10 +2024,11 @@ class PluginSandbox:
 
 def _safe_execution_failure(error: Exception) -> tuple[str, str, bool]:
     """仅在原始输出通道内抑制异常值与 traceback 格式化。"""
-    from src.apps.plugin.core.crash_dump import SENSITIVE_OUTPUT_ERROR, in_sensitive_output_diagnostics, sensitive_output_error_identity
+    from src.apps.plugin.core.crash_dump import current_sensitive_diagnostic_message
 
-    if in_sensitive_output_diagnostics() or sensitive_output_error_identity(error) is not None:
-        return SENSITIVE_OUTPUT_ERROR, "", True
+    message=current_sensitive_diagnostic_message(error)
+    if message is not None:
+        return message, "", True
     return str(error), "\n" + traceback.format_exc(), False
 
 

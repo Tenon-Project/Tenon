@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from types import MappingProxyType
 from typing import Any, Mapping
 
@@ -84,6 +85,7 @@ class AgentChatConsumer(AsyncBaseConsumer):
         self.username: str = ""
         self.session_id: str = ""
         self.group_name: str = ""
+        self._sent_runs = deque(maxlen=32)
 
     async def connect(self) -> None:
         """校验身份与会话归属后接受连接。"""
@@ -164,6 +166,8 @@ class AgentChatConsumer(AsyncBaseConsumer):
         try:
             if command == CommandType.SEND:
                 await chat_service.handle_send(self, data)
+            elif command == CommandType.RESUME:
+                await chat_service.handle_resume(self, data)
             elif command == CommandType.CONFIRM:
                 await chat_service.handle_confirm(self, data)
             elif command == CommandType.ABORT:
@@ -198,6 +202,13 @@ class AgentChatConsumer(AsyncBaseConsumer):
             event_type: 事件类型，前端按它分派渲染。
             payload: 事件载荷；必须已脱敏。
         """
+        if payload and payload.get("run_id") and event_type in {
+            EventType.RUN_STARTED, EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_CANCELLED,
+        }:
+            key = (event_type, str(payload["run_id"]), payload.get("seq"))
+            if key in self._sent_runs:
+                return
+            self._sent_runs.append(key)
         await self.send(json.dumps({
             "action": "agent:event",
             "data": {
@@ -214,6 +225,11 @@ class AgentChatConsumer(AsyncBaseConsumer):
         的 `type` 字段）。
         """
         payload = message.get("payload") or {}
+        if payload.get("type") in {
+            EventType.RUN_STARTED, EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_CANCELLED,
+        }:
+            await self.send_envelope(payload["type"], payload.get("payload"))
+            return
         await self.send(json.dumps({
             "action": "agent:event",
             "data": payload,

@@ -321,6 +321,7 @@ INSTALLED_APPS = [
     'src.apps.core.runtime_control',  # 通用 Runtime Host/Pool/Placement/Lease 控制面
     'src.apps.core.host_process',  # 宿主侧托管子进程与运行时包管理
     'src.apps.core.guard',  # 统一审批与操作确认内核
+    'src.apps.core.business_logs',  # 通用业务日志多后端存储内核
     'src.apps.core.llm',  # LLM 连接器注册表
     'src.apps.agent',  # AI Agent 运行时（会话/运行/审批/审计/用量）
     'src.apps.core.captcha',  # 验证码服务商注册表
@@ -348,6 +349,7 @@ INSTALLED_APPS = [
     "src.apps.group.drift",  # 配置漂移检测
     "src.apps.container_image",  # 容器镜像管理
     "src.apps.package_proxy",  # pip 中央代理（源组、镜像、缓存策略）
+    "src.apps.os_package_proxy",  # APT/YUM 仓库独立权限域
     "src.apps.screen",  # 数据大屏 SSE
     'src.apps.plugin',  # 插件系统
     'src.apps.tdengine',  # 时序数据库适配器
@@ -524,6 +526,9 @@ if DATABASES['default']['ENGINE'] == 'django.db.backends.sqlite3':
 else:
     # 驱动级 TCP 连接超时，与 preflight 看门狗形成双保险防止挂死。
     _apply_db_connect_timeout(DATABASES, 5)
+    from Tenon.postgres_pool import configure_asgi_postgres_pool
+
+    configure_asgi_postgres_pool(DATABASES["default"])
 
 AUTH_PASSWORD_VALIDATORS = [
     {

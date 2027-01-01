@@ -130,11 +130,41 @@ def plugin_progress(job: PreheatJob) -> dict:
     }
 
 
+def plugin_display_names(plugin_ids: set[str]) -> dict[str, str]:
+    """从持久化插件清单批量取得名称，未安装的历史插件保留其标识。"""
+    from src.apps.plugin.models import Plugin
+
+    names = {pid: pid for pid in plugin_ids}
+    for pid, manifest in Plugin.objects.filter(name__in=plugin_ids).values_list("name", "manifest"):
+        label = manifest.get("name") if isinstance(manifest, dict) else None
+        if isinstance(label, str) and label.strip():
+            names[pid] = label
+    return names
+
+
 def requester_names(jobs: list[PreheatJob]) -> dict[str, str]:
-    """只查询任务发起者的用户名，不返回个人资料或联系方式。"""
+    """批量解析实名用户和插件清单显示名称。"""
     from src.apps.user_manager.models import User
-    ids = {int(j.requested_by) for j in jobs if j.requested_by.isdecimal() and 0 < int(j.requested_by) < 2**31}
-    return {str(pk): name for pk, name in User.objects.filter(pk__in=ids).values_list("pk", "userName")}
+
+    def user_id(job):
+        raw = job.requested_by
+        if job.plugin_id and raw.startswith(f"plugin:{job.plugin_id}:user:"):
+            raw = raw.removeprefix(f"plugin:{job.plugin_id}:user:")
+        return int(raw) if raw.isdecimal() and 0 < int(raw) < 2**31 else None
+
+    ids = {uid for job in jobs if (uid := user_id(job)) is not None}
+    users = dict(User.objects.filter(pk__in=ids).values_list("pk", "userName"))
+    plugin_ids = {job.plugin_id for job in jobs if job.plugin_id}
+    plugins = plugin_display_names(plugin_ids)
+    names = {}
+    for job in jobs:
+        name = users.get(user_id(job), "")
+        if job.plugin_id:
+            plugin_name = plugins.get(job.plugin_id, job.plugin_id)
+            names[job.requested_by] = f"{plugin_name} · {name}" if name else plugin_name
+        elif name:
+            names[job.requested_by] = name
+    return names
 
 
 def job_summary(job: PreheatJob, *, detail: bool = False, requester_name: str = "") -> dict:

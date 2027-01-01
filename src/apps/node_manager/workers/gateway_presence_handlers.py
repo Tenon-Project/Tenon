@@ -224,7 +224,7 @@ def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> N
         ACCELERATOR_INVENTORY_TASK_TYPE,
         normalize_mig_inventory,
     )
-    from src.apps.node_manager.utils.nodeUtil import dedupe_disk_partitions
+    from src.apps.node_manager.utils.nodeUtil import dedupe_disk_partitions, parse_non_negative_uint64, update_hardware
     from src.apps.workers.task_queue import TaskQueue
 
     resolved_uuid = str(node_uuid or payload.get("node_uuid") or "").strip()
@@ -253,6 +253,8 @@ def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> N
             base_info.memory_total = _safe_int(refresh_info.get("memory_total"), base_info.memory_total or 0)
 
             raw_disks = refresh_info.get("disks")
+            update_hardware(base_info, cpu_info.get("model"), refresh_info.get("storage_total_bytes"),
+                            refresh_info.get("storage_free_bytes"), raw_disks if isinstance(raw_disks, list) else [])
             if isinstance(raw_disks, list):
                 disks = dedupe_disk_partitions(raw_disks)
                 devices = [d["device"] for d in disks]
@@ -263,8 +265,8 @@ def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> N
                     disk = existing.get(item["device"]) or Node_DiskPartition(node=node, device=item["device"])
                     disk.mount_point = item["mount_point"]
                     disk.fs_type = item["fs_type"]
-                    disk.total = item["total"]
-                    disk.used = item["used"]
+                    disk.total = parse_non_negative_uint64(item.get("total"))
+                    disk.used = parse_non_negative_uint64(item.get("used", 0), disk.total)
                     disk.save()
                     persisted.append(disk)
                 base_info.disk_list.set(persisted)
@@ -287,6 +289,7 @@ def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> N
                         "architecture": profile_text("architecture"),
                         "system_role": profile_text("system_role"),
                         "linux_id": profile_text("linux_id"),
+                        "openwrt_target":profile_text("openwrt_target")[:96],"openwrt_arch":profile_text("openwrt_arch")[:48],"kernel_vermagic":profile_text("kernel_vermagic")[:128],
                         "id_like": list(profile.get("id_like") or []),
                         "version_id": profile_text("version_id"),
                         "version_codename": profile_text("version_codename"),
@@ -313,13 +316,15 @@ def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> N
     if isinstance(mig_inventory, Mapping) and isinstance(mig_inventory.get("gpus"), list):
         try:
             accelerators = normalize_mig_inventory(mig_inventory.get("gpus"))
+            from src.apps.node_manager.services.accelerator_static_order import static_task_payload
+            inventory_payload, idempotency_key = static_task_payload(resolved_uuid, accelerators, payload)
             TaskQueue.enqueue(
                 queue="default",
                 task_type=ACCELERATOR_INVENTORY_TASK_TYPE,
-                payload={"node_uuid": resolved_uuid, "accelerators": accelerators},
-                idempotency_key=f"node-accelerator-inventory:{resolved_uuid}",
+                payload=inventory_payload,
+                idempotency_key=idempotency_key,
             )
-        except Exception as exc:
+        except (ValueError, TypeError) as exc:
             Log.warning(f"[GatewayEvents] 处理 MIG 加速器清单失败 node={resolved_uuid}: {exc}")
 
 

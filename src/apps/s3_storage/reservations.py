@@ -1,4 +1,5 @@
 from concurrent.futures import Future
+from contextlib import contextmanager
 from threading import Lock
 from datetime import timedelta
 from hashlib import sha256
@@ -81,3 +82,45 @@ def reserve_uploads(*, scope: str, entries: tuple[tuple[str, int], ...], observe
     rows.bulk_create(create)
     rows.bulk_update(list(previous.values()), ["size", "expires_at"])
     return deadline
+
+@contextmanager
+def admit_synchronous_write(*, scope: str, binding: str, observed_at,
+                            used: int, previous_size: int, size: int, limit: int):
+    """Serialize finite-quota writes against upload grants and fence stale scans."""
+    if not binding or min(used, previous_size, size) < 0 or previous_size > used:
+        raise AdmissionDenied("插件存储用量不可用")
+    error = None
+    with transaction.atomic():
+        owner, _ = StorageQuotaScope.objects.select_for_update().get_or_create(scope=scope)
+        if owner.swept_through and owner.swept_through > observed_at:
+            raise AdmissionDenied("存储用量已过期，请重试")
+        active = StorageUploadReservation.objects.filter(scope=owner, expires_at__gt=observed_at)
+        total_reserved = active.aggregate(total=Sum("size"))["total"] or 0
+        target_binding = sha256(binding.encode()).hexdigest()
+        target_reserved = active.filter(binding=target_binding).values_list("size", flat=True).first() or 0
+        # A live upload URL could overwrite the target during this scan. Do not
+        # credit the observed size in that case; reserve the larger possible write.
+        credited_size = previous_size if not target_reserved else 0
+        if used - credited_size + total_reserved - target_reserved + max(size, target_reserved) > limit:
+            raise AdmissionDenied("插件存储配额不足")
+        try:
+            # Keep the reservation/fence transaction recoverable if the storage
+            # fallback raises a database error after changing the physical object.
+            with transaction.atomic():
+                yield
+        except BaseException as exc:
+            error = exc
+            # An object store timeout is not proof that a write did not happen.
+            # Keep the declared size reserved for the maximum signed URL lifetime.
+            lease, _ = StorageUploadReservation.objects.get_or_create(
+                scope=owner, binding=target_binding,
+                defaults={"size": size, "expires_at": timezone.now() + timedelta(days=7)},
+            )
+            lease.size = max(size, lease.size)
+            lease.expires_at = max(lease.expires_at, timezone.now() + timedelta(days=7))
+            lease.save(update_fields=["size", "expires_at"])
+        finally:
+            owner.swept_through = timezone.now()
+            owner.save(update_fields=["swept_through"])
+    if error is not None:
+        raise error

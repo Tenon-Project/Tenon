@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from src.apps.permission_manager.util.api_permission import api_permission
-from src.apps.core.guard.contracts import GuardDenied
+from src.apps.core.guard.contracts import GuardDenied, ReceiptInvalid
 from src.apps.plugin.api.gateway_serializers import (
     parse_policy_create,
     parse_policy_filter,
@@ -20,6 +20,7 @@ from src.apps.plugin.api.gateway_serializers import (
 from src.apps.plugin.services.gateway.authorization import (
     GatewayIntentExpiredError,
     issue_ticket,
+    load_navigation_intent,
 )
 from src.apps.plugin.services.gateway.policies import (
     GATEWAY_POLICY_WRITE_KIND_ID,
@@ -111,6 +112,9 @@ def _map_gateway_exception(request: Request, exc: Exception) -> Response:
             http_status=410,
         )
     if isinstance(exc, GatewayGuardChallengeError):
+        if exc.outcome == "approval":
+            return api_success(data={"outcome": "approval", "guard_id": exc.guard_id},
+                               request_id=req_id, http_status=202)
         return api_fail(
             message=str(exc),
             code="guard_challenge_required",
@@ -123,7 +127,7 @@ def _map_gateway_exception(request: Request, exc: Exception) -> Response:
                 "guard_id": exc.guard_id,
             },
         )
-    if isinstance(exc, GuardDenied):
+    if isinstance(exc, (GuardDenied, ReceiptInvalid)):
         return api_fail(
             message=str(exc),
             code="guard_denied",
@@ -207,7 +211,8 @@ class PolicyListView(APIView):
         """经 Guard 校验后创建网关转发策略。"""
         try:
             actor_id = _actor_user_id(request)
-            dto = parse_policy_create(_extract_body_mapping(request))
+            body = dict(_extract_body_mapping(request))
+            dto = parse_policy_create(body)
             receipt_token = str(request.META.get("HTTP_X_GUARD_RECEIPT") or "").strip() or None
             approval_ref = consume_gateway_guard_receipt(
                 user_id=actor_id,
@@ -217,6 +222,8 @@ class PolicyListView(APIView):
                     "plugin_id": dto.owner_plugin_id,
                     "service": dto.service,
                     "allow_public": dto.allow_public,
+                    "policy_id": None,
+                    "mutation": body,
                 },
                 receipt_token=receipt_token,
             )
@@ -243,7 +250,8 @@ class PolicyDetailView(APIView):
         """经 Guard 与乐观版本校验后更新策略。"""
         try:
             actor_id = _actor_user_id(request)
-            dto = parse_policy_patch(_extract_body_mapping(request))
+            body = dict(_extract_body_mapping(request))
+            dto = parse_policy_patch(body)
             existing = get_visible_policy(policy_id)
             effective_allow_public = (
                 bool(existing["allow_public"])
@@ -259,6 +267,8 @@ class PolicyDetailView(APIView):
                     "plugin_id": str(existing["owner_plugin_id"]),
                     "service": str(existing["service"]),
                     "allow_public": effective_allow_public,
+                    "policy_id": str(existing["id"]),
+                    "mutation": body,
                 },
                 receipt_token=receipt_token,
             )
@@ -303,7 +313,8 @@ class RevokeView(APIView):
         """经 Guard 校验后按期望版本撤销活动路由。"""
         try:
             actor_id = _actor_user_id(request)
-            dto = parse_revoke_request(_extract_body_mapping(request))
+            body = dict(_extract_body_mapping(request))
+            dto = parse_revoke_request(body)
             receipt_token = str(request.META.get("HTTP_X_GUARD_RECEIPT") or "").strip() or None
             approval_ref = consume_gateway_guard_receipt(
                 user_id=actor_id,
@@ -311,6 +322,7 @@ class RevokeView(APIView):
                 guard_payload={
                     "route_id": str(route_id),
                     "expected_version": dto.expected_version,
+                    "mutation": body,
                 },
                 receipt_token=receipt_token,
             )
@@ -323,14 +335,15 @@ class RevokeView(APIView):
 class TicketView(APIView):
     """当前登录用户为受保护网关入口签发一次性兑换票据的视图。"""
 
-    def post(self, request: Request, route_id: str) -> Response:
+    def post(self, request: Request, route_id: str | uuid.UUID | None = None) -> Response:
         """校验登录用户对目标路由资源的权限并签发短期一次性票据（Cache-Control: no-store）。"""
         try:
             actor_id = _actor_user_id(request)
             intent_id = parse_ticket_request(_extract_body_mapping(request))
+            target_route_id = str(route_id) if route_id is not None else str(load_navigation_intent(intent_id).get("route_id") or "")
             ticket_data = issue_ticket(
                 actor_user_id=actor_id,
-                route_id=route_id,
+                route_id=target_route_id,
                 intent_id=intent_id,
             )
             resp = api_success(data=ticket_data, http_status=201, request_id=_request_id(request))

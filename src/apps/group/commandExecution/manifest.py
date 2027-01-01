@@ -2,6 +2,7 @@
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,
+    BusinessLogKindSpec,
     ModuleManifest,
     PermissionRequirement,
     RouteSpec,
@@ -131,5 +132,15 @@ MODULE_MANIFEST = ModuleManifest(
     guard_kinds=(
         build_cluster_command_kind(),
         build_federation_execute_kind(),
+    ),
+    business_log_kinds=(
+        BusinessLogKindSpec(
+            "command_execution",
+            "command_output",
+            "audit.module.commandExecution",
+            stream_mode="stdout_stderr",
+            allowed_streams=("stdout", "stderr"),
+            permission_codes=("cluster.task.manage",),
+        ),
     ),
 )

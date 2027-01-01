@@ -143,8 +143,10 @@ def _audit_target(payload: dict) -> str:
     return "-"
 
 
-def _write_docker_log(request: HttpRequest, node: Node, resource: str, operation: str, payload: dict):
-    """按操作类型写入访问日志或审计记录。"""
+def _write_docker_log(request: HttpRequest, node: Node, resource: str, operation: str, payload: dict, *, succeeded: bool = True):
+    """保留实际操作及敏感读取的审计；普通成功资源列表不记录。"""
+    if succeeded and operation in {"list", "stats", "info", "df", "version", "ps"}:
+        return
     user_id = get_user_id_from_request(request)
     action_label = f"{resource}.{operation}"
     content = f"节点: {node.name}({node.uuid}) 操作: {action_label} 目标: {_audit_target(payload)}"
@@ -278,7 +280,7 @@ def dispatch_docker_action(
                 "operation": normalized_operation,
             },
         )
-    _write_docker_log(request, node, normalized_resource, normalized_operation, payload)
+    _write_docker_log(request, node, normalized_resource, normalized_operation, payload, succeeded=bool(result.get("ok")))
     if not result.get("ok"):
         return api_fail(
             message=str(result.get("error") or result.get("message") or "Docker管理操作失败"),

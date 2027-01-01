@@ -415,6 +415,9 @@ def _map_grpc_status_code(grpc_code: int, error_message: str) -> str:
     Returns:
         面板内部错误码字符串。
     """
+    if (grpc_code == _status_code(Status.FAILED_PRECONDITION)
+            and error_message == "tenon-output-batch-guard: node protocol mismatch before send"):
+        return "OUTPUT_BATCH_PROTOCOL_MISMATCH_BEFORE_SEND"
     if grpc_code == _status_code(Status.UNAVAILABLE):
         return "NODE_OFFLINE"
     if grpc_code == _status_code(Status.DEADLINE_EXCEEDED):
@@ -1045,6 +1048,28 @@ class GatewayGrpcClient:
             reason=reason,
             gateway_addr=gateway_addr,
         )
+
+    async def output_batch_gateway(self, node_uuid: str, *, minimum_protocol: int = 31, probe_guard=False) -> str | None:
+        """Return the live guard-capable gateway or leave negotiation disabled."""
+        if minimum_protocol not in (31, 32):
+            raise ValueError("unsupported reliable output protocol guard")
+        addr = await self.resolve_gateway_addr(node_uuid)
+        channel, pool_key = self._acquire_channel(addr)
+        try:
+            stub = GatewayInternalServiceStub(channel)
+            async with stub.GetGatewayStats.open(timeout=3.0, metadata=self._auth_metadata()) as stream:
+                await stream.send_message(gateway_control_pb2.GetGatewayStatsRequest(node_uuids=[node_uuid]), end=True)
+                await stream.recv_initial_metadata()
+                metadata = stream.initial_metadata or {}
+                stats = await stream.recv_message()
+            capability = ("x-tenon-output-gap-probe-guard" if probe_guard else
+                          "x-tenon-output-gap-guard" if minimum_protocol == 32 else "x-tenon-output-batch-guard")
+            if metadata.get(capability) != "1" or stats is None:
+                return None
+            return addr if any(item.node_uuid == node_uuid and item.protocol_version >= minimum_protocol for item in stats.nodes) else None
+        except (GRPCError, OSError):
+            self._evict_channel(pool_key, channel)
+            return None
 
     async def get_gateway_stats(
         self,

@@ -39,7 +39,7 @@ MODULE_MANIFEST = ModuleManifest(
         RouteSpec("agent-instructions","api/agent/instructions/<str:scope>",methods=("GET","PUT"),permission=PermissionRequirement.any("agent.use")),
         RouteSpec("agent-user-preferences","api/agent/user-preferences",methods=("GET","PUT"),permission=PermissionRequirement.any("agent.use")),
         RouteSpec("agent-tool-catalog","api/agent/tools",methods=("GET",),permission=PermissionRequirement.any("agent.use","agent.manage","agent.skill.manage")),
-        RouteSpec("agent-session-workflow","api/agent/sessions/<int:session_id>/workflow",methods=("GET",),permission=PermissionRequirement.any("agent.use")),
+        RouteSpec("agent-session-workflow","api/agent/sessions/<int:session_id>/workflow",methods=("GET","POST"),permission=PermissionRequirement.any("agent.use")),
         RouteSpec(
             "agent-sessions",
             "api/agent/sessions",
@@ -148,6 +148,12 @@ MODULE_MANIFEST = ModuleManifest(
             "agent-mcp-server-detail",
             "api/agent/mcp/servers/<str:server_id>",
             methods=("GET", "PUT", "PATCH", "DELETE"),
+            permission=PermissionRequirement.any("agent.use", "agent.mcp.manage"),
+        ),
+        RouteSpec(
+            "agent-mcp-discovery",
+            "api/agent/mcp/servers/<str:server_id>/discovery",
+            methods=("GET", "POST"),
             permission=PermissionRequirement.any("agent.use", "agent.mcp.manage"),
         ),
         RouteSpec(
@@ -269,6 +275,8 @@ MODULE_MANIFEST = ModuleManifest(
     # 使用 agent_tools，宿主按调用身份投影成 LLM 可见工具。
     plugin_services=(AGENT_TOOLS_PLUGIN_SERVICE,),
     scheduler_jobs=(
+        SchedulerJobSpec("agent.trigger_tick", PermissionRequirement.internal("run_scheduler"),
+                         interval_seconds=15, worker_queue="mcp"),
         # 小时折 rollup：把明细聚合成趋势图用的桶。
         SchedulerJobSpec(
             "agent.rollup_usage_hourly",

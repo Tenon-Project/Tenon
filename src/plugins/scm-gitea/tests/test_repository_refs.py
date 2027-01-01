@@ -386,3 +386,75 @@ def test_commit_author_uses_native_account_binding_and_never_guesses_email_or_na
     for i in [1, 2, 3, 5, 6]:
         assert "author_user_id" not in result[i] and "author_kind" not in result[i]
     assert result[6]["author_name"] == "external"
+
+
+def test_immutable_mode_cache_across_scoped_service_calls():
+    from uuid import uuid4
+    import base64
+    from backend.client import GiteaApiError
+
+    calls = []
+    endpoint_scope = ("https://gitea.test", str(uuid4()))
+    branch_commit = "b" * 40
+    tree = "c" * 40
+    deep = "d" * 40
+    denied = False
+    fail_tree = False
+
+    class PaginatedClient(FakeClient):
+        def immutable_tree_cache_scope(self):
+            return endpoint_scope
+
+        def request(self, method, path, *, json=None, params=None):
+            calls.append((path, dict(params or {})))
+            if "/contents/" in path:
+                if denied:
+                    raise GiteaApiError("forbidden", status_code=403)
+                raw = b"version https://git-lfs.github.com/spec/v1" if path.endswith("lfs") else b"payload"
+                return {"type": "file", "encoding": "base64", "content": base64.b64encode(raw).decode(), "size": len(raw)}
+            if fail_tree:
+                raise GiteaApiError("unavailable", status_code=503)
+            sha = path.rsplit("/", 1)[-1]
+            def entry(path, mode, sha):
+                return {"path": path, "mode": mode, "sha": sha}
+            if sha in {COMMIT, branch_commit}:
+                if params["page"] == 1:
+                    return {"tree": [entry("unrelated", "100644", COMMIT)], "truncated": True}
+                return {"tree": [entry("src", "040000", tree)], "truncated": False}
+            if sha == tree:
+                return {"tree": [entry("deep", "040000", deep)], "truncated": False}
+            return {"tree": [entry("file", "100644", COMMIT), entry("exec", "100755", COMMIT),
+                             entry("link", "120000", COMMIT), entry("gitlink", "160000", COMMIT)], "truncated": False}
+
+    store = FakeStore({REPOSITORY_ID: _binding()})
+    def opened(path, commit=COMMIT):
+        plane = _plane(caller="training-core", store=store,
+                       ref_service=RepositoryRefService(client=PaginatedClient(), bindings=store))
+        return plane.file(_payload(commit=commit, path=f"src/deep/{path}"))
+
+    assert opened("file")["mode"] == "100644"
+    assert len(calls) == 5
+    assert opened("exec")["editable"] is True
+    assert opened("link")["editable"] is False
+    assert opened("gitlink")["editable"] is False
+    assert opened("lfs")["editable"] is False
+    assert len(calls) == 9
+    assert opened("file", branch_commit)["editable"] is True
+    assert len(calls) == 12
+    denied = True
+    with pytest.raises(GiteaApiError):
+        opened("file")
+    assert len(calls) == 13
+    denied = False
+    store.bindings[REPOSITORY_ID]["project_id"] = OTHER_PROJECT_ID
+    with pytest.raises((PermissionError, LookupError, ValueError)):
+        opened("file")
+    assert len(calls) == 13
+    store.bindings[REPOSITORY_ID]["project_id"] = PROJECT_ID
+    fail_tree = True
+    endpoint_scope = ("https://gitea.test", str(uuid4()))
+    with pytest.raises(GiteaApiError):
+        opened("file")
+    fail_tree = False
+    assert opened("file")["editable"] is True
+    assert len(calls) == 20

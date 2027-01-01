@@ -26,6 +26,27 @@ _META = ("job_id","request_id","seq","stream","stream_offset")
 _FIELDS = frozenset((*_META,"version","key_id","ephemeral_public","nonce","ciphertext_b64"))
 _RAW_FIELDS = frozenset((*_META,"phase","bytes_b64","overlap_b64","raw_digest","overlap_digest"))
 _DELTA_FIELDS = (_RAW_FIELDS - {"overlap_b64"}) | {"tail_digest"}
+_PREFIX_FIELDS = _DELTA_FIELDS | {"prefix_length"}
+_GAP_FIELDS = frozenset((*_META,"phase","record_type","gap_size","observed_from_ms","observed_to_ms"))
+
+def _valid_payload(payload, *, allow_gap=False):
+    if type(payload) is not dict or payload.get("phase") != "launch":
+        return False
+    fields = set(payload)
+    if fields in (_RAW_FIELDS, _DELTA_FIELDS):
+        return True
+    if not allow_gap:
+        return False
+    if fields == _PREFIX_FIELDS:
+        prefix,offset = payload.get("prefix_length"),payload.get("stream_offset")
+        return type(prefix) is int and type(offset) is int and 0 <= prefix <= min(65536,offset)
+    if fields == _GAP_FIELDS:
+        size,offset,first,last = (payload.get(k) for k in
+                                 ("gap_size","stream_offset","observed_from_ms","observed_to_ms"))
+        return (payload.get("record_type") == "gap" and all(type(x) is int for x in (size,offset,first,last))
+                and 0 < size <= _POS and 0 <= offset <= _POS-size and 0 < first <= last <= _POS)
+    return False
+
 
 class OutputEnvelopeError(ValueError):
     """输出信封校验、加密或解密失败时抛出的错误。"""
@@ -93,7 +114,7 @@ def _derive(shared,aad):
     return HKDF(algorithm=hashes.SHA256(),length=32,salt=hashlib.sha256(_DOMAIN+b"/agreement").digest(),
                 info=_DOMAIN+b"/aead/"+hashlib.sha256(aad).digest()).derive(shared)
 
-def seal_output(node_uuid,action,payload,public_key):
+def seal_output(node_uuid,action,payload,public_key,*,allow_gap=False):
     """用接收方公钥加密属主输出帧，返回可经网关传输的信封字典。
 
     Args:
@@ -108,7 +129,7 @@ def seal_output(node_uuid,action,payload,public_key):
     Raises:
         OutputEnvelopeError: 源帧非法、超过大小上限或加密失败时抛出。
     """
-    if type(payload) is not dict or set(payload) not in (_RAW_FIELDS, _DELTA_FIELDS) or payload.get("phase")!="launch":
+    if not _valid_payload(payload,allow_gap=allow_gap):
         raise OutputEnvelopeError("invalid source output frame")
     recipient=_public(public_key)
     metadata=_meta(node_uuid,action,payload)
@@ -145,7 +166,7 @@ def host_public_key(node_uuid,action,job,handle,*,secret):
     """按宿主秘密与输出作用域派生宿主 X25519 公钥并返回十六进制。"""
     return _pub_bytes(_private(secret,node_uuid,action,job,handle).public_key()).hex()
 
-def open_output(node_uuid,action,envelope,*,secrets):
+def open_output(node_uuid,action,envelope,*,secrets,allow_gap=False):
     """校验并解密输出信封，返回源输出帧字典。
 
     在密钥轮换列表（1-5 个秘密）中按 key_id 找到匹配私钥后做 X25519 协议
@@ -190,7 +211,7 @@ def open_output(node_uuid,action,envelope,*,secrets):
             key=_derive(recipient.exchange(ephemeral),aad)
             raw=AESGCM(key).decrypt(bytes.fromhex(nonce),ciphertext,aad)
             payload=json.loads(raw)
-            if (type(payload) is not dict or set(payload) not in (_RAW_FIELDS, _DELTA_FIELDS) or payload.get("phase")!="launch"
+            if (not _valid_payload(payload,allow_gap=allow_gap)
                     or any(payload[k]!=envelope[k] for k in _META) or _canonical(payload)!=raw):
                 raise ValueError()
             return payload
@@ -203,8 +224,20 @@ def settings_public_key(node_uuid,action,job,handle):
     from django.conf import settings
     return host_public_key(node_uuid,action,job,handle,secret=settings.SECRET_KEY)
 
-def settings_open_output(node_uuid,action,envelope):
+def registered_output_gap_capable(owner):
+    from src.apps.core.business_logs.execution_binding import BINDING, is_gap_runner
+    if not is_gap_runner(owner):
+        return False
+    from src.apps.plugin.core.registry import PluginRegistry
+    registry = PluginRegistry()
+    spec = registry.get_node_action(f"plugin:{owner}:output_batch")
+    return bool(spec and spec.get("needs_signature") is True
+                and spec.get("direction") == "node_to_panel" and spec.get("protocol_version") == 8
+                and registry.get_plugin_api(BINDING.owner, BINDING.commit_gap))
+
+
+def settings_open_output(node_uuid,action,envelope,*,allow_gap=False):
     """用 settings 主密钥与后备密钥轮换列表解密输出信封。"""
     from django.conf import settings
     keys=(settings.SECRET_KEY,*tuple(getattr(settings,"SECRET_KEY_FALLBACKS",())))
-    return open_output(node_uuid,action,envelope,secrets=keys)
+    return open_output(node_uuid,action,envelope,secrets=keys,allow_gap=allow_gap)

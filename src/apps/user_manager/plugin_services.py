@@ -26,7 +26,7 @@ from src.plugin_sdk.system.users import (
 )
 
 
-def _active_user(user_id: int, *, permission_versions=False, primary_role=False, include_profile=True):
+def _active_user(user_id: int, *, permission_versions=False, primary_role=False, include_profile=True, include_email=True):
     """单次主库读取活跃账户、最小资料与可选权威权限版本，不跨操作缓存账户。"""
     from django.db.models import OuterRef, Q, Subquery
     from django.utils import timezone
@@ -34,7 +34,9 @@ def _active_user(user_id: int, *, permission_versions=False, primary_role=False,
 
     fields = ("id", "disable", "userName")
     if include_profile:
-        fields += ("realName", "avatar", "email")
+        fields += ("realName", "avatar")
+        if include_email:
+            fields += ("email",)
     queryset = User.objects.filter(id=user_id, disable=False).only(*fields)
     if permission_versions:
         from src.apps.auth.service import CACHE_STATE_KEY
@@ -58,11 +60,11 @@ def _active_user(user_id: int, *, permission_versions=False, primary_role=False,
     return queryset.first()
 
 
-def _actor(identity: PluginInvocationIdentity, *, permission_versions=False, primary_role=False):
+def _actor(identity: PluginInvocationIdentity, *, permission_versions=False, primary_role=False, include_email=True):
     """解析宿主提供的最终用户。即使是同一 HTTP/SSE 调用也重新查账户状态。"""
     if identity.final_user_id is None:
         raise PluginPermissionError("系统服务调用缺少最终用户身份")
-    user = _active_user(identity.final_user_id, permission_versions=permission_versions, primary_role=primary_role)
+    user = _active_user(identity.final_user_id, permission_versions=permission_versions, primary_role=primary_role, include_email=include_email)
     if user is None:
         raise PluginPermissionError("最终用户不可用")
     return user
@@ -103,7 +105,7 @@ def _can_manage_users(user) -> bool:
     return principal.is_superuser or default_authorization_service.check_principal(principal, "user.manage").allowed
 
 
-def _summary(user) -> UserSummary:
+def _summary(user, *, include_email: bool = True) -> UserSummary:
     """将 User 模型实例转换为面向插件的最小身份摘要 DTO。
 
     Args:
@@ -117,7 +119,7 @@ def _summary(user) -> UserSummary:
         username=str(user.userName or ""),
         real_name=str(user.realName or ""),
         avatar=str(user.avatar or ""),
-        email=str(user.email or ""),
+        email=str(user.email or "") if include_email else "",
     )
 
 
@@ -188,19 +190,23 @@ def read_user_summaries(
     Raises:
         PluginPermissionError: 最终用户身份缺失或不可用时抛出。
     """
-    actor = _actor(identity, permission_versions=True)
+    if type(request) is not UserSummariesRequest or type(request.presentation_only) is not bool:
+        raise ValueError("用户摘要请求无效")
+    include_email = not request.presentation_only
+    actor = _actor(identity, permission_versions=True, include_email=include_email)
     requested_ids = tuple(dict.fromkeys(int(user_id) for user_id in request.user_ids))
     if not requested_ids:
         return UserSummariesResponse(users=())
-    by_id = {actor.id: _summary(actor)} if actor.id in requested_ids else {}
+    by_id = {actor.id: _summary(actor, include_email=include_email)} if actor.id in requested_ids else {}
     other_ids = tuple(uid for uid in requested_ids if uid != actor.id)
     if other_ids and _can_manage_users(actor):
         from src.apps.user_manager.models import User
 
         queryset = User.objects.filter(id__in=other_ids, disable=False)
+        fields = ("id", "userName", "realName", "avatar") + (("email",) if include_email else ())
         by_id.update({
-            int(user.id): _summary(user)
-            for user in queryset.only("id", "userName", "realName", "avatar", "email")
+            int(user.id): _summary(user, include_email=include_email)
+            for user in queryset.only(*fields)
         })
     return UserSummariesResponse(users=tuple(by_id[user_id] for user_id in requested_ids if user_id in by_id))
 
@@ -255,7 +261,7 @@ def read_user_display_names(
         ValueError: 请求格式错误、数量超过 500 或包含非法 ID 时抛出。
         PluginPermissionError: 最终用户身份缺失或不可用时抛出。
     """
-    _actor(identity)
+    _actor(identity, include_email=False)
     if (
         not isinstance(request, UserDisplayNamesRequest)
         or type(request.user_ids) is not tuple
@@ -369,6 +375,25 @@ def _is_self_permission_granted(identity, request, response):
     )
 
 
+def _is_presentation_summary(identity, request, response):
+    """仅将不含联系方式的授权展示摘要视为例行读取。"""
+    return (
+        identity.final_user_id is not None
+        and type(request) is UserSummariesRequest and request.presentation_only is True
+        and type(response) is UserSummariesResponse
+        and all(row.email == "" and row.user_id in request.user_ids for row in response.users)
+    )
+
+
+def _is_display_names(identity, request, response):
+    """已授权的最小显示名查询不是业务操作事件。"""
+    return (
+        identity.final_user_id is not None and type(request) is UserDisplayNamesRequest
+        and type(response) is UserDisplayNamesResponse
+        and all(row.user_id in request.user_ids for row in response.users)
+    )
+
+
 USERS_PLUGIN_SERVICE = SystemServiceSpec(
     name="users",
     operations=(
@@ -386,6 +411,7 @@ USERS_PLUGIN_SERVICE = SystemServiceSpec(
             request_type=UserSummariesRequest,
             response_type=UserSummariesResponse,
             handler=read_user_summaries,
+            is_routine_read=_is_presentation_summary,
             effect="read",
             audit="sensitive_read",
         ),
@@ -394,6 +420,7 @@ USERS_PLUGIN_SERVICE = SystemServiceSpec(
             request_type=UserDisplayNamesRequest,
             response_type=UserDisplayNamesResponse,
             handler=read_user_display_names,
+            is_routine_read=_is_display_names,
             effect="read",
             audit="sensitive_read",
         ),

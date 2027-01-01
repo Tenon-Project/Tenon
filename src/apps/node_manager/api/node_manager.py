@@ -534,6 +534,9 @@ def get_node_list(req):
     result = result.order_by(*ordering)
     summary = _node_list_summary(result)
     total_count = result.count()
+    max_page = get_max_page(total_count, pageSize)
+    # 已保存的页码可能在数据恢复、删除或筛选后越界；回到最后一个有效页。
+    page = min(page, max(1, max_page))
     pageQuery = list(result.select_related("node_baseinfo", "creator", "group").prefetch_related("tags")[
         max(page - 1, 0) * pageSize: max(page - 1, 0) * pageSize + pageSize
     ])
@@ -635,8 +638,6 @@ def get_node_list(req):
                     "last_telemetry_at": node_usage.get("timestamp") if isinstance(node_usage.get("timestamp"), str) else "",
                 }
             })
-    default_audit_publisher.write_access_log(get_user_id_from_request(req), req, "节点管理",
-                     f"获取节点列表(搜索条件: {search if search else '无'} 页码: {page} 页大小: {pageSize})")
     from src.apps.core.authz.resource import default_resource_authz_service
     actor = get_user_by_id(get_user_id_from_request(req))
     summary_codes = (
@@ -656,7 +657,7 @@ def get_node_list(req):
     for it in items:
         it["effectivePermissions"] = eff_map.get(it["uuid"], [])
     return api_success(data={
-        "maxPage": get_max_page(total_count, pageSize),
+        "maxPage": max_page,
         "currentPage": page,
         "list": items,
         "summary": summary,
@@ -682,8 +683,6 @@ def get_base_node_list(req):
                 "name": item.get("name"),
                 "group": True if item.get("group_id") else False,
             })
-    default_audit_publisher.write_access_log(get_user_id_from_request(req), req, "节点管理",
-                     f"获取节点列表-基础(搜索条件: {search if search else '无'} 页码: {page} 页大小: {pageSize})")
     return api_success(data={
         "maxPage": get_max_page(result.all().count(), pageSize),
         "currentPage": page,

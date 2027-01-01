@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import selectors
+import secrets
 import signal
 import subprocess
 import time
@@ -74,7 +75,11 @@ def sandbox_image() -> str:
     image = str(os.environ.get(IMAGE_ENV) or "").strip()
     if not image:
         raise SandboxUnavailableError("部署环境未配置 MCP stdio 沙箱镜像")
-    if any(character.isspace() for character in image) or len(image) > 300:
+    return _validated_image(image)
+
+
+def _validated_image(image: str) -> str:
+    if not image or image.startswith("-") or any(c.isspace() or c == "\x00" for c in image) or len(image) > 300:
         raise SandboxUnavailableError("MCP stdio 沙箱镜像配置无效")
     return image
 
@@ -94,7 +99,7 @@ def build_container_argv(command: list[str], *, image: str) -> list[str]:
     """
     if not isinstance(command, list) or not command or len(command) > 32:
         raise ValueError("stdio 启动命令必须是非空且不超过 32 段的数组")
-    if any(not isinstance(part, str) or not part or len(part) > 4096 for part in command):
+    if any(not isinstance(part, str) or not part or "\x00" in part or len(part) > 4096 for part in command):
         raise ValueError("stdio 启动命令包含非法参数")
     return [
         "run", "--rm", "-i",
@@ -108,9 +113,127 @@ def build_container_argv(command: list[str], *, image: str) -> list[str]:
         "--memory", MEMORY_LIMIT,
         "--cpus", CPU_LIMIT,
         "--stop-timeout", "5",
-        image,
+        _validated_image(image),
         *command,
     ]
+
+
+def _exchange(process, requests: list[Mapping[str, object]], deadline: float, *, batch: bytes | None = None) -> dict[str, bytes]:
+    from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS, LATEST_HANDSHAKE_VERSION
+    from src.apps.agent.services.mcp_transport import MAX_RESPONSE_BYTES
+
+    def frame(payload: Mapping[str, object]) -> bytes:
+        return (json.dumps(dict(payload), ensure_ascii=False, allow_nan=False) + "\n").encode()
+
+    output = {"stdout": b"", "stderr": b""}
+    pending = list(requests)
+    cursors: set[str] = set()
+    buffer = bytearray()
+    outgoing = bytearray()
+    initialized = False
+    received = 0
+    with selectors.DefaultSelector() as selector:
+        for label, stream in (("stdout", process.stdout), ("stderr", process.stderr)):
+            os.set_blocking(stream.fileno(), False)
+            selector.register(stream, selectors.EVENT_READ, label)
+
+        def send(payload: Mapping[str, object]) -> None:
+            if not outgoing:
+                selector.register(process.stdin, selectors.EVENT_WRITE, "stdin")
+            outgoing.extend(frame(payload))
+
+        if batch is not None:
+            os.set_blocking(process.stdin.fileno(), False)
+            selector.register(process.stdin, selectors.EVENT_WRITE, "stdin")
+            outgoing.extend(batch)
+        elif requests:
+            os.set_blocking(process.stdin.fileno(), False)
+            send({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": LATEST_HANDSHAKE_VERSION, "capabilities": {},
+                "clientInfo": {"name": "Tenon", "version": "1.0"},
+            }})
+        else:
+            process.stdin.close()
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            for key, _ in selector.select(timeout=remaining):
+                if key.data == "stdin":
+                    del outgoing[:os.write(key.fd, outgoing)]
+                    if not outgoing:
+                        selector.unregister(key.fileobj)
+                        if batch is not None:
+                            process.stdin.close()
+                    continue
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    if key.data == "stdout" and pending:
+                        raise ValueError("MCP 服务在返回结果前退出")
+                    continue
+                received += len(chunk)
+                if batch is not None:
+                    if received > 16 * 1024 * 1024:
+                        raise ValueError("沙箱返回数据超过上限")
+                    if key.data == "stdout":
+                        buffer.extend(chunk)
+                    else:
+                        output["stderr"] = (output["stderr"] + chunk)[-16384:]
+                    continue
+                if received > MAX_RESPONSE_BYTES:
+                    raise ValueError("MCP 响应过大")
+                if key.data == "stderr" or not requests:
+                    output[key.data] = (output[key.data] + chunk)[-16384:]
+                    continue
+                buffer.extend(chunk)
+                frames = buffer.split(b"\n")
+                buffer = frames.pop()
+                for line in frames:
+                    if not line.strip():
+                        continue
+                    message = json.loads(line)
+                    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+                        raise ValueError("MCP 响应格式无效")
+                    if "method" in message:
+                        if "id" in message:
+                            reply = {"jsonrpc": "2.0", "id": message["id"]}
+                            if message["method"] == "ping":
+                                reply["result"] = {}
+                            else:
+                                reply["error"] = {"code": -32601, "message": "Method not found"}
+                            send(reply)
+                        continue
+                    expected = pending[0]["id"] if initialized else 0
+                    if outgoing or type(message.get("id")) is not type(expected) or message["id"] != expected:
+                        raise ValueError("MCP 响应编号不匹配")
+                    if not initialized:
+                        result = message.get("result")
+                        if ("error" in message or not isinstance(result, dict)
+                                or result.get("protocolVersion") not in HANDSHAKE_PROTOCOL_VERSIONS
+                                or not isinstance(result.get("capabilities"), dict)
+                                or "tools" not in result["capabilities"]):
+                            raise ValueError("MCP 服务初始化失败或未声明工具能力")
+                        initialized = True
+                        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                    else:
+                        output["stdout"] += bytes(line) + b"\n"
+                        request = pending.pop(0)
+                        if request["method"] == "tools/list" and isinstance(message.get("result"), dict):
+                            cursor = message["result"].get("nextCursor")
+                            if cursor is not None:
+                                if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                                    raise ValueError("MCP 工具分页游标无效")
+                                cursors.add(cursor)
+                                pending.append({"jsonrpc": "2.0", "method": "tools/list",
+                                                "id": expected + 1, "params": {"cursor": cursor}})
+                        if not pending:
+                            process.stdin.close()
+                            return output
+                    send(pending[0])
+    if batch is not None:
+        output["stdout"] = bytes(buffer)
+    return output
 
 
 def run_stdio_session(
@@ -129,14 +252,35 @@ def run_stdio_session(
     Returns:
         dict：退出码、stdout/stderr 尾部与超时标记；不把输出当完成确认。
     """
+    return _run_container(command, requests, timeout_seconds=timeout_seconds)
+
+
+def run_python_batch(batch: bytes) -> dict[str, object]:
+    from importlib.resources import files
+
+    program = files("src.apps.agent.services").joinpath("sandbox_program.py").read_text(encoding="utf-8")
+    return _run_container(["python3", "-I", "-c", program], [], timeout_seconds=MAX_SESSION_SECONDS, batch=batch)
+
+
+def run_render_batch(batch: bytes) -> dict[str, object]:
+    image = os.environ.get("TENON_AGENT_RENDER_IMAGE", "tenon-agent-renderer:local").strip()
+    return _run_container(
+        ["python3", "-I", "/opt/render_program.py"], [], timeout_seconds=MAX_SESSION_SECONDS,
+        batch=batch, image=_validated_image(image),
+    )
+
+
+def _run_container(command, requests, *, timeout_seconds, batch=None, image=None):
     if not _SESSION_SLOTS.acquire(blocking=False):
         raise SandboxUnavailableError("沙箱并发已达上限，请稍后重试")
     # 准备阶段（镜像校验、argv 构造、Popen）全部纳入 try：这几步失败
     # 时 finally 必须释放槽位，否则 docker 不可用会被误判成并发上限，
     # 且槽位永久泄漏把后续会话假性熔断。
     try:
-        argv = ["docker", *build_container_argv(command, image=sandbox_image())]
-        container_name = f"sm-mcp-{os.getpid()}-{int(time.time() * 1000)}"
+        argv = ["docker", *build_container_argv(command, image=image or sandbox_image())]
+        if batch is not None:
+            argv[2:2] = ["--pull=never", "--workdir=/tmp", "--log-driver=none"]
+        container_name = f"sm-mcp-{os.getpid()}-{secrets.randbits(64)}"
         argv[argv.index("run") + 1:argv.index("run") + 1] = ["--name", container_name]
         started = time.monotonic()
         deadline = started + max(1, int(timeout_seconds))
@@ -148,32 +292,17 @@ def run_stdio_session(
         _SESSION_SLOTS.release()
         raise
     output: dict[str, bytes] = {"stdout": b"", "stderr": b""}
-    received = 0
     timed_out = False
+    answered = False
     try:
-        if process.stdin is not None:
-            for request in requests:
-                process.stdin.write((json.dumps(dict(request), ensure_ascii=False) + "\n").encode())
-            process.stdin.flush()
-            process.stdin.close()
-        with selectors.DefaultSelector() as selector:
-            for label, pipe in (("stdout", process.stdout), ("stderr", process.stderr)):
-                if pipe is None:
-                    continue
-                os.set_blocking(pipe.fileno(), False)
-                selector.register(pipe, selectors.EVENT_READ, label)
-            while selector.get_map():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    timed_out = True
-                    break
-                for key, _ in selector.select(timeout=min(remaining, 0.1)):
-                    chunk = os.read(key.fileobj.fileno(), 8192)
-                    if not chunk:
-                        selector.unregister(key.fileobj)
-                        continue
-                    received += len(chunk)
-                    output[key.data] = (output[key.data] + chunk)[-16384:]
+        output = _exchange(process, requests, deadline, batch=batch)
+        answered = bool(requests)
+        try:
+            process.wait(timeout=min(1.0, max(0.0, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            timed_out = not answered
+    except TimeoutError:
+        timed_out = True
     finally:
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -192,11 +321,11 @@ def run_stdio_session(
             )
         except (OSError, subprocess.TimeoutExpired):
             pass
-        for pipe in (process.stdout, process.stderr):
+        for pipe in (process.stdin, process.stdout, process.stderr):
             if pipe is not None:
                 pipe.close()
         _SESSION_SLOTS.release()
-    failed = timed_out or process.returncode != 0
+    failed = timed_out or (not answered and process.returncode != 0)
     return {
         "outcome": "failed" if failed else "success",
         "exit_code": None if timed_out else process.returncode,

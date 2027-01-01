@@ -228,11 +228,14 @@ def create_login_device(
         return session
 
 
-def validate_token_session(payload: TokenPayload) -> None:
-    """校验令牌关联的登录设备会话是否活跃且 JTI 匹配。
+def validate_token_session(payload: TokenPayload) -> bool:
+    """校验会话并在同一主库查询返回账号禁用状态。
 
     Args:
         payload: 已验证的 JWT 令牌载荷。
+
+    Returns:
+        所属账号是否禁用（同一查询快照）。
 
     Raises:
         TokenBlacklisted: 会话不存在、已撤销或 JTI 不匹配时抛出。
@@ -242,7 +245,7 @@ def validate_token_session(payload: TokenPayload) -> None:
             session_id=payload.session_id,
             user_id=payload.user_id,
         )
-        .only("session_id", "access_jti", "refresh_jti", "revoked_at", "last_seen_at")
+        .select_related("user").only("session_id", "access_jti", "refresh_jti", "revoked_at", "user__disable")
         .first()
     )
     if session is None or session.revoked_at is not None:
@@ -252,8 +255,9 @@ def validate_token_session(payload: TokenPayload) -> None:
     if expected_jti and expected_jti != payload.jti:
         raise TokenBlacklisted()
 
-    if payload.token_type == "access":
+    if payload.token_type == "access" and not session.user.disable:
         touch_login_device(str(session.session_id))
+    return session.user.disable
 
 
 def touch_login_device(session_id: str) -> None:

@@ -16,6 +16,8 @@ from typing import Any
 
 from django.db import transaction
 
+from src.apps.tdengine import degradation
+from src.apps.tdengine.fallback import iter_batched
 from src.apps.tdengine.models import (
     TelemetryAcceleratorProcess,
     TelemetryAcceleratorUsage,
@@ -33,6 +35,14 @@ FallbackHandlerFn = Callable[[list[tuple[str, dict[str, Any]]]], int]
 _TABLE_REGISTRY: dict[str, FallbackHandlerFn] = {}
 
 FALLBACK_CONSUMER_GROUP = "django-telemetry-fallback"
+_HISTORY_TABLE_FAMILIES = {
+    "st_node_usage": "node_usage",
+    "st_node_cpu_core": "cpu_core",
+    "st_node_network": "network",
+    "st_node_accelerator": "accelerator",
+    "st_node_accelerator_process": "accelerator_process",
+    "st_node_disk_health": "disk_health",
+}
 
 
 def fallback_table_handler(table_name: str):
@@ -337,6 +347,8 @@ class TelemetryFallbackConsumer:
         self.consumer_name = consumer_name or f"{socket.gethostname()}-{os.getpid()}"
         self._redis_factory = redis_factory or (lambda: get_redis_client(write=True))
         self._group_ready = False
+        self._claim_cursor = "0-0"
+        self._claim_pending = True
         self._stop_event = threading.Event()
 
     def stop(self) -> None:
@@ -362,16 +374,37 @@ class TelemetryFallbackConsumer:
         """
         client = self._redis_factory()
         self._ensure_group(client)
-        batches = client.xreadgroup(
-            self.group_name,
-            self.consumer_name,
-            {self.stream_key: ">"},
-            count=int(count),
-            block=int(block_ms),
-        )
+        count = max(1, min(200, int(count)))
+        batches = []
+        if self._claim_pending:
+            # Rotate between reclaiming idle pending entries and new messages.
+            # Repeated inserts are idempotent; no second consumer may claim active work.
+            try:
+                result = client.xautoclaim(
+                    self.stream_key, self.group_name, self.consumer_name,
+                    min_idle_time=60_000, start_id=self._claim_cursor, count=count,
+                )
+            except AttributeError:
+                result = None
+            if isinstance(result, (tuple, list)) and len(result) >= 2:
+                self._claim_cursor = result[0]
+                entries = result[1]
+                if isinstance(entries, (tuple, list)) and entries:
+                    batches = [(self.stream_key, entries)]
+        self._claim_pending = not self._claim_pending
+        if not batches:
+            batches = client.xreadgroup(
+                self.group_name,
+                self.consumer_name,
+                {self.stream_key: ">"},
+                count=count,
+                block=int(block_ms),
+            )
         if not batches:
             return 0
 
+        configured = degradation.is_tdengine_enabled()
+        discarded: dict[str, int] = {}
         grouped: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         ack_ids: list[Any] = []
         dropped: dict[str, int] = {}
@@ -384,6 +417,11 @@ class TelemetryFallbackConsumer:
                     payload = json.loads(fields.get("payload") or "{}")
                 except (TypeError, ValueError):
                     dropped[table or "unknown"] = dropped.get(table or "unknown", 0) + 1
+                    ack_ids.append(entry_id)
+                    continue
+                if configured and table in _HISTORY_TABLE_FAMILIES:
+                    family = _HISTORY_TABLE_FAMILIES[table]
+                    discarded[family] = discarded.get(family, 0) + len(_payload_rows(payload))
                     ack_ids.append(entry_id)
                     continue
                 if table in FALLBACK_TABLE_HANDLERS:
@@ -399,14 +437,17 @@ class TelemetryFallbackConsumer:
 
         inserted = 0
         if grouped:
-            with transaction.atomic():
-                for table, items in grouped.items():
-                    inserted += FALLBACK_TABLE_HANDLERS[table](items)
+            for table, items in grouped.items():
+                for chunk in iter_batched(items, 500):
+                    with transaction.atomic():
+                        inserted += FALLBACK_TABLE_HANDLERS[table](list(chunk))
         if dropped:
             summary = ", ".join(f"{table}={count}" for table, count in sorted(dropped.items()))
             Log.warning(f"[TelemetryFallback] 丢弃不可回迁的降级遥测批次: {summary}")
         if ack_ids:
             client.xack(self.stream_key, self.group_name, *ack_ids)
+        if discarded:
+            degradation.record_history_drop(**discarded)
         return inserted
 
     def run(self, stop_event: threading.Event | None = None) -> None:
@@ -416,7 +457,7 @@ class TelemetryFallbackConsumer:
         Log.info(f"[TelemetryFallback] Stream 消费者启动 stream={self.stream_key} consumer={self.consumer_name}")
         while not stop_flag.is_set():
             try:
-                self.run_once(count=200, block_ms=1000)
+                self.run_once(count=32, block_ms=1000)
                 backoff = 1.0
             except Exception as exc:
                 Log.warning(f"[TelemetryFallback] 读取 Redis Stream 异常，{backoff:.1f}s 后重试: {exc}")

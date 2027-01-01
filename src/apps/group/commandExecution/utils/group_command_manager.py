@@ -24,6 +24,58 @@ async def _cache_set(key, value, timeout=0):
     await asyncio.to_thread(cache.set, key, value, timeout)
 
 
+def _persist_command_chunk(
+    *,
+    task_uuid: str,
+    node_uuid: str,
+    stream: str,
+    line: str,
+    seq: int | None,
+    raw_timestamp: object,
+) -> None:
+    """将集群命令输出分块持久化至统一业务日志后端（500 条实时缓存裁剪前执行）。"""
+    import uuid as _uuid
+    from datetime import datetime, timezone as _tz
+    from src.apps.core.business_logs.contracts import LogEventV1, LogScope
+    from src.apps.core.business_logs.service import BusinessLogService
+
+    try:
+        now = datetime.now(_tz.utc)
+        if isinstance(raw_timestamp, (int, float)):
+            occurred = datetime.fromtimestamp(float(raw_timestamp), tz=_tz.utc)
+        else:
+            occurred = now
+        event_id = str(
+            _uuid.uuid5(
+                _uuid.NAMESPACE_URL,
+                f"tenon:cmd:{task_uuid}:{node_uuid}:{stream}:{seq if seq is not None else now.timestamp()}",
+            )
+        )
+        ev = LogEventV1(
+            event_id=event_id,
+            owner="command_execution",
+            scope_id=task_uuid,
+            kind="command_output",
+            occurred_at=occurred,
+            accepted_at=now,
+            resource_type="node",
+            resource_id=node_uuid,
+            execution_id=f"{task_uuid}:{node_uuid}",
+            stream=stream,
+            seq=seq,
+            record_type="fragment",
+            body=(line if line.endswith("\n") else f"{line}\n").encode("utf-8"),
+        )
+        BusinessLogService().append_batch(
+            LogScope(owner="command_execution", scope_id=task_uuid, is_system=True),
+            [ev],
+            prefer_queue=False,
+            fallback_to_staging=True,
+        )
+    except Exception as exc:
+        Log.warning(f"[CommandExec] 持久化命令输出分块失败 task={task_uuid}: {type(exc).__name__}")
+
+
 def _publish_cluster_command_event(event_type: str, task_uuid: str, node_uuid: str, payload: dict) -> None:
     """同步发布集群命令领域事件。"""
     import uuid as _uuid
@@ -122,17 +174,30 @@ class GroupCommandManager:
         )
 
     async def stdout_chunk(self, data: dict):
-        """处理集群命令标准输出分块，缓存到流式队列。"""
+        """处理集群命令标准输出分块：裁剪前先写入 business_logs 历史，再更新实时窗口。"""
         if not await self._check(data):
             return
         uuid = data.get('uuid')
+        line = data.get('line', '')
+        seq = data.get('seq')
+        stream = str(data.get('stream') or 'stdout')
+        timestamp = data.get('timestamp')
+        await sync_to_async(_persist_command_chunk, thread_sensitive=False)(
+            task_uuid=str(uuid),
+            node_uuid=str(self.__node_uuid),
+            stream=stream if stream in {'stdout', 'stderr'} else 'stdout',
+            line=str(line),
+            seq=int(seq) if seq is not None else None,
+            raw_timestamp=timestamp,
+        )
         key = f'sm:command_stream:{uuid}'
         chunks = await _cache_get(key) or []
         chunks.append({
             'node_uuid': self.__node_uuid,
-            'line': data.get('line', ''),
-            'seq': data.get('seq'),
-            'timestamp': data.get('timestamp'),
+            'line': line,
+            'seq': seq,
+            'timestamp': timestamp,
+            'stream': stream,
         })
         await _cache_set(key, chunks[-500:], 300)
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import monitor_data
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -64,7 +65,7 @@ def _require_node_uuid(args: Mapping[str, object]) -> str:
 #: 节点 UUID 参数的公用人话描述。
 _NODE_UUID_PROPERTY = {
     "type": "string",
-    "description": "节点 UUID（来自 node_list 工具）",
+    "description": PARAMETERS["node_uuid"],
     "minLength": 1,
     "maxLength": 64,
 }
@@ -104,13 +105,13 @@ MONITOR_TOOLS: tuple[ToolSpec, ...] = (
                 "node_uuid": _NODE_UUID_PROPERTY,
                 "metric": {
                     "type": "string",
-                    "description": "指标名",
+                    "description": PARAMETERS["metric"],
                     "enum": sorted(set(monitor_data.METRIC_FIELDS) | set(monitor_data.DISK_IO_FIELDS)),
                     "default": "cpu",
                 },
                 "time_range": {
                     "type": "string",
-                    "description": "时间范围",
+                    "description": PARAMETERS["time_range"],
                     "enum": list(monitor_data.TIME_RANGES),
                     "default": "1h",
                 },

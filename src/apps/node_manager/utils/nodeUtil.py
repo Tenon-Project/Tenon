@@ -515,3 +515,50 @@ def filter_node(
         q &= Q(auth_restrictions_enable=auth_restriction)
 
     return result.filter(q).distinct()
+
+
+def _reported_cpu_model(value: str, architecture: str) -> str:
+    """历史客户端曾把 platform.processor() 的架构结果当作型号；未知应为空。"""
+    model = str(value or "").strip()
+    architectures = {"x86_64", "x86-64", "amd64", "x64", "i386", "i686", "aarch64", "arm64",
+                     "arm", "armv7l", "loong64", "loongarch64", "riscv64", "ppc64le", "s390x"}
+    return "" if model.casefold() in architectures | {str(architecture or "").casefold()} else model
+
+
+def parse_non_negative_uint64(value, default=0):
+    if isinstance(value, str) and len(value) <= 19 and value.isascii() and value.isdecimal():
+        value = int(value)
+    return value if type(value) is int and 0 <= value < 2**63 else default
+
+
+_VIRTUAL_FS_TYPES = frozenset("tmpfs devtmpfs overlay squashfs proc sysfs cgroup cgroup2 ramfs autofs mqueue tracefs debugfs securityfs pstore hugetlbfs fuse.lxcfs nsfs efivarfs nfs nfs4 cifs".split())
+
+
+def aggregate_disk_storage_bytes(disks):
+    total = free = 0
+    seen = set()
+    for disk in disks or ():
+        if not isinstance(disk, dict):
+            if not isinstance(disk, Node_DiskPartition):
+                continue
+            disk = dict(device=disk.device, fs_type=disk.fs_type, total=disk.total, used=disk.used)
+        device = str(disk.get("device") or "")
+        if not device or device in seen or device.startswith("/dev/loop") or str(disk.get("fs_type")).lower() in _VIRTUAL_FS_TYPES:
+            continue
+        size = parse_non_negative_uint64(disk.get("total"))
+        used = parse_non_negative_uint64(disk.get("used", 0), size)
+        seen.add(device)
+        total += size
+        free += min(size, parse_non_negative_uint64(disk.get("free"), max(0, size - used)))
+    return (total, free) if total < 2**63 else (0, 0)
+
+
+def update_hardware(base, model, total, free, disks):
+    if isinstance(model, str):
+        base.cpu_model = _reported_cpu_model(model, base.architecture)[:160] or base.cpu_model
+    total = parse_non_negative_uint64(total)
+    free = parse_non_negative_uint64(free)
+    if not total and disks:
+        total, free = aggregate_disk_storage_bytes(disks)
+    base.storage_total_bytes = total
+    base.storage_free_bytes = min(total, free)

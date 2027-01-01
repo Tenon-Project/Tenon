@@ -3,6 +3,7 @@ from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditCategorySpec,
     AuditModuleSpec,
+    BusinessLogKindSpec,
     ModuleManifest,
     PermissionRequirement,
     RouteSpec,
@@ -44,5 +45,13 @@ MODULE_MANIFEST = ModuleManifest(
             message_key="audit.content.audit.exportUnredacted",
             message_params_schema=("row_count",),
         ),
+    ),
+    business_log_kinds=(
+        BusinessLogKindSpec("audit", "operation", "audit.category.operation", critical_audit=True, permission_codes=("audit.read",)),
+        BusinessLogKindSpec("audit", "access", "audit.category.access", permission_codes=("audit.read",)),
+        BusinessLogKindSpec("audit", "system", "audit.category.system", permission_codes=("audit.read",)),
+        BusinessLogKindSpec("audit", "file_change", "audit.category.file", permission_codes=("audit.read",)),
+        BusinessLogKindSpec("audit", "user_session", "audit.category.session", permission_codes=("audit.read",)),
+        BusinessLogKindSpec("audit", "node_session", "audit.category.session", permission_codes=("audit.read",)),
     ),
 )

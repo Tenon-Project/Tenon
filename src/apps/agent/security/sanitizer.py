@@ -53,7 +53,7 @@ SENSITIVE_VALUE_PATTERNS = (
     (re.compile(r"(?i)(secret|secret_key)\s*[=:]\s*\S+"), r"\1=***"),
     (re.compile(r"(?i)(token|access_token|refresh_token)\s*[=:]\s*\S+"), r"\1=***"),
     (re.compile(r"(?i)(private_key)\s*[=:]\s*\S+"), r"\1=***"),
-    (re.compile(r"(?i)(authorization)\s*[=:]\s*\S+"), r"\1=***"),
+    (re.compile(r"(?i)(authorization)[ \t]*[=:][ \t]*(?:(?:bearer|basic)[ \t]+)?[^\s,\"'}]+"), r"\1=***"),
     (re.compile(r"(?i)(bearer)\s+\S+"), r"\1 ***"),
     (re.compile(r"(?i)(basic)\s+\S+"), r"\1 ***"),
     (re.compile(r"sk-[a-zA-Z0-9]{20,}"), "sk-***"),
@@ -125,7 +125,8 @@ def sanitize_payload(payload: object, *, depth: int = 0) -> object:
         for key, value in payload.items():
             name = str(key)
             counter = name.lower() in TOKEN_COUNTER_KEYS and isinstance(value, int) and not isinstance(value, bool) and value >= 0
-            if (is_sensitive_key(name) and not counter) or sensitive_target and name == "value":
+            binary_data = name == "data" and payload.get("kind") == "binary" and "media_type" in payload
+            if binary_data or (is_sensitive_key(name) and not counter) or sensitive_target and name == "value":
                 result[name] = REDACTED
             else:
                 result[name] = sanitize_payload(value, depth=depth + 1)

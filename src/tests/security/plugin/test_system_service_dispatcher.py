@@ -63,6 +63,9 @@ def test_user_display_names_require_grant_and_exclude_private_fields(db):
     result = dispatcher.dispatch(identity, (grant,), "users", "display_names.read", request)
     assert result.users == (UserDisplayName(author.id, "Project author"),)
     assert not hasattr(result.users[0], "email")
+    assert not audits
+    identity.delegation_id = "approved"
+    dispatcher.dispatch(identity, (grant,), "users", "display_names.read", request)
     assert [audit.operation for audit in audits] == ["display_names.read"]
 
 

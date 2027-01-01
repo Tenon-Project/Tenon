@@ -662,7 +662,7 @@ def list_stale_runs(*, before, limit: int = 100) -> list[AgentRun]:
     """取出超时未完成的运行，供回收任务收敛。
 
     Args:
-        before: 创建时间早于此值视为超时。
+        before: 最后一次活动早于此值视为超时。
         limit: 单批上限。
 
     Returns:
@@ -670,8 +670,8 @@ def list_stale_runs(*, before, limit: int = 100) -> list[AgentRun]:
     """
     return list(
         AgentRun.objects.filter(
-            status__in=(RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.WAITING_APPROVAL),
-            created_at__lt=before,
+            Q(status=RunStatus.RUNNING) | Q(status=RunStatus.QUEUED, metadata__mcp_key_id__isnull=False),
+            updated_at__lt=before,
         ).order_by("id")[:max(1, limit)]
     )
 

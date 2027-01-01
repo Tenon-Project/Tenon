@@ -14,6 +14,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections import Counter
+from threading import Lock
+from time import monotonic
 from typing import Final
 
 from django.core.cache import cache
@@ -85,6 +88,39 @@ def is_tdengine_enabled() -> bool:
     return bool(str(get_tdengine_config().get('url') or '').strip())
 
 
+_HISTORY_DROP_COUNTS: Counter[str] = Counter()
+_HISTORY_DROP_LOCK = Lock()
+_HISTORY_DROP_LAST_LOG = 0.0
+_HISTORY_FAMILIES = frozenset(("node_usage", "cpu_core", "network", "accelerator", "accelerator_process", "disk_health"))
+
+
+def record_history_drop(**counts: int) -> None:
+    """Count discarded historical rows without allocating per-node state."""
+    global _HISTORY_DROP_LAST_LOG
+    summary = None
+    with _HISTORY_DROP_LOCK:
+        for family, count in counts.items():
+            if family in _HISTORY_FAMILIES and count > 0:
+                _HISTORY_DROP_COUNTS[family] += int(count)
+        now = monotonic()
+        if _HISTORY_DROP_COUNTS and now - _HISTORY_DROP_LAST_LOG >= 60:
+            _HISTORY_DROP_LAST_LOG = now
+            summary = dict(_HISTORY_DROP_COUNTS)
+    if summary is not None:
+        Log.warning(f"TDengine 节点历史采样已丢弃（进程累计）: {summary}")
+
+
+def history_drop_counts() -> dict[str, int]:
+    """Return process-lifetime discard counters by historical data family."""
+    with _HISTORY_DROP_LOCK:
+        return dict(_HISTORY_DROP_COUNTS)
+
+
+def _raw_redis():
+    from src.util.redis_client import get_redis_client
+    return get_redis_client(CACHE_KEY_TDENGINE_DEGRADED, write=True)
+
+
 def _cache_get_degraded() -> bool:
     """读取降级状态键；缓存不可用（如 SimpleTestCase 隔离）时视为未降级。
 
@@ -92,13 +128,23 @@ def _cache_get_degraded() -> bool:
     错误状态，因此这里对缓存异常静默放行。
     """
     try:
-        return bool(cache.get(CACHE_KEY_TDENGINE_DEGRADED))
+        raw, legacy = _raw_redis().mget(CACHE_KEY_TDENGINE_DEGRADED, cache.make_key(CACHE_KEY_TDENGINE_DEGRADED))
+        if raw not in (None, b"", b"0", b"false", "", "0", "false"):
+            return True
+        return legacy is not None and bool(cache.get(CACHE_KEY_TDENGINE_DEGRADED))
     except Exception:
-        return False
+        try:
+            return bool(cache.get(CACHE_KEY_TDENGINE_DEGRADED))
+        except Exception:
+            return False
 
 
 def _cache_set_degraded() -> None:
     """写入降级状态键；缓存不可用时静默（状态仅作优化，非正确性依赖）。"""
+    try:
+        _raw_redis().set(CACHE_KEY_TDENGINE_DEGRADED, "1", ex=TDENGINE_DEGRADED_TTL)
+    except Exception:
+        pass
     try:
         cache.set(CACHE_KEY_TDENGINE_DEGRADED, True, timeout=TDENGINE_DEGRADED_TTL)
     except Exception:
@@ -107,6 +153,11 @@ def _cache_set_degraded() -> None:
 
 def _cache_clear_degraded() -> None:
     """清除降级状态键；缓存不可用时静默。"""
+    try:
+        _raw_redis().delete(CACHE_KEY_TDENGINE_DEGRADED, cache.make_key(CACHE_KEY_TDENGINE_DEGRADED))
+        return
+    except Exception:
+        pass
     try:
         cache.delete(CACHE_KEY_TDENGINE_DEGRADED)
     except Exception:
@@ -129,7 +180,7 @@ def mark_degraded(reason: str = "") -> None:
     """
     already = _cache_get_degraded()
     if not already:
-        Log.warning(f"TDengine 不可用，遥测降级写入主库：{reason or '未知原因'}")
+        Log.warning(f"TDengine 不可用，节点历史遥测暂停，可靠插件指标仍使用降级存储：{reason or '未知原因'}")
         _publish_state_event(TDENGINE_EVENT_DEGRADED, {"reason": reason, "at": _now_ms()})
     _cache_set_degraded()
 

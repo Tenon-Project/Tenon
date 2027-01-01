@@ -16,6 +16,20 @@ class SystemOperationRpcClient(DomainRpcBase):
 
     SVC = SVC
 
+    def managed_repo(self,node_uuid:str,operation:str, *, actor_user_id, request_id="",revision=0,bundle=None,snapshot_id=""):
+        """向受控 RPC 发送结构化源配置；不会把配置或凭证写入操作日志。"""
+        if operation=="apply":
+            message=system_operation_pb2.ApplyManagedRepoRequest(request_id=request_id,revision=revision,sources=bundle)
+            method="ApplyManagedRepo"
+        elif operation=="restore":
+            message=system_operation_pb2.RestoreManagedRepoRequest(request_id=request_id,snapshot_id=snapshot_id)
+            method="RestoreManagedRepo"
+        elif operation=="status":
+            message=system_operation_pb2.GetManagedRepoStateRequest()
+            method="GetManagedRepoState"
+        else:raise ValueError("未知的受管源操作")
+        return self._unary_sync(node_uuid,f"{SVC}/{method}",message,system_operation_pb2.ManagedRepoState,actor_user_id=actor_user_id)
+
     def execute_power_operation(
         self,
         node_uuid: str,
@@ -57,6 +71,7 @@ class SystemOperationRpcClient(DomainRpcBase):
         package_kind: str = "",
         timeout_seconds: int = 14400,
         actor_user_id: int | str | None = None,
+        ephemeral_repo=None,
     ) -> common_pb2.Ack:
         """向节点下发系统维护操作（如软件包更新）。
 
@@ -82,6 +97,7 @@ class SystemOperationRpcClient(DomainRpcBase):
             query=str(query or ""),
             package_kind=str(package_kind or ""),
             timeout_seconds=int(timeout_seconds or 14400),
+            **({"ephemeral_repo":ephemeral_repo} if ephemeral_repo is not None else {}),
         )
         return self._unary_sync(
             node_uuid, f"{SVC}/ExecuteMaintenance", req, common_pb2.Ack,

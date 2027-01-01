@@ -315,10 +315,21 @@ def authorize_preflight(
     if not kind.interactive_capable:
         raise GuardDenied("该操作类型不支持交互式预检")
 
+    is_superuser = default_authorization_service.is_superuser(user)
+    # Reject an unauthorized gateway preflight before resolving the supplied
+    # policy/route identifiers; it must not act as an object-existence probe.
+    gateway_permission = {
+        "plugin.gateway.policy_write": "plugin.gateway.manage",
+        "plugin.gateway.route_revoke": "plugin.gateway.revoke",
+    }.get(kind.id)
+    if gateway_permission and not is_superuser:
+        if not default_authorization_service.check_user_permission(user, gateway_permission):
+            raise GuardDenied(f"缺少 {gateway_permission} 权限")
+
     active_registry = registry or default_guard_registry()
     scope = _resolve_preflight_scope(kind, payload, explicit_scope, active_registry)
 
-    if default_authorization_service.is_superuser(user):
+    if is_superuser:
         return
 
     if kind.scope_kind in {"group", "node"}:

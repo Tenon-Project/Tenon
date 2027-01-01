@@ -80,6 +80,7 @@ urlpatterns = [
         name="agent-extension-install-detail",
     ),
     # MCP 连接
+    path("mcp/servers/<str:server_id>/discovery", views.AgentMcpDiscoveryAPIView.as_view(), name="agent-mcp-discovery"),
     path("mcp/servers", views.AgentMcpServersAPIView.as_view(), name="agent-mcp-servers"),
     path(
         "mcp/servers/<str:server_id>",

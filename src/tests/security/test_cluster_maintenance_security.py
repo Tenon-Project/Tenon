@@ -92,3 +92,42 @@ class ClusterMaintenanceSecurityTests(BaseTestCase):
         self.assertEqual(stream.status_code, 403)
         run.refresh_from_db()
         self.assertEqual(run.status, ClusterMaintenanceRun.Status.DRAFT)
+
+
+    def test_agent_maintenance_access_and_approval(self):
+        from src.apps.agent.tools.base import ToolContext, RiskLevel
+        from src.apps.agent.tools.maintenance import TOOLS
+        from src.apps.mcp.services.catalog import list_tools
+
+        tools = {tool.name: tool for tool in TOOLS}
+        node = self.create_node(name="maintenance-agent")
+        Node_BaseInfo.objects.create(node=node, online=True)
+        self._grant("useAgent", "viewClusterMaintenance", "executeClusterMaintenance", "releaseClusterMaintenance")
+        member = ToolContext(user=self.regular_user, user_id=self.regular_user.pk)
+        admin = ToolContext(user=self.admin_user, user_id=self.admin_user.pk, is_superuser=True)
+        request = self._request(str(node.uuid))
+        submit = tools["maintenance_submit"]
+        self.assertEqual(submit.risk_level, RiskLevel.SYSTEM)
+        self.assertTrue(submit.requires_two_factor and submit.requires_approval)
+        with self.assertRaises(PermissionError):
+            submit.handler(request, member)
+        self.assertFalse(ClusterMaintenanceRun.objects.exists())
+        first = submit.handler(request, admin)
+        self.assertEqual(submit.handler(request, admin)["run_id"], first["run_id"])
+        self.assertEqual(ClusterMaintenanceRun.objects.count(), 1)
+        run = {"run_id": first["run_id"]}
+        self.assertEqual(tools["maintenance_list"].handler({}, member)["items"], [])
+        self.assertEqual(tools["maintenance_detail"].handler(run, admin)["batches"], first["batches"])
+        self.assertEqual(tools["maintenance_timeline"].handler(run, admin)["items"], [])
+        for name in ("maintenance_detail", "maintenance_timeline", "maintenance_cancel", "maintenance_release"):
+            args = dict(run)
+            if name == "maintenance_release":
+                args.update(batch_id=first["batches"][0]["batch_id"], reason="检查")
+            with self.assertRaises(PermissionError):
+                tools[name].handler(args, member)
+        self.assertTrue(tools["maintenance_cancel"].requires_approval)
+        self.assertTrue(tools["maintenance_release"].requires_two_factor)
+        rows = list_tools(subject_user_id=admin.user_id, token_level=0, risk_max_level=3)
+        self.assertEqual(set(tools).intersection(row.name for row in rows),
+                         {"maintenance_detail", "maintenance_list", "maintenance_timeline"})
+        self.assertEqual(tools["maintenance_cancel"].handler(run, admin)["status"], "cancelled")

@@ -1,5 +1,7 @@
 """插件热重载监控：轮询插件文件变更并按需触发单插件热重载。"""
+import hashlib
 import os
+import stat
 import sys
 import threading
 import time
@@ -93,11 +95,12 @@ class PluginHotReloadMonitor:
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
-        self._signatures: dict[str, tuple[float, int, int]] = {}
+        self._signatures: dict[str, str] = {}
         self._last_reload_at: dict[str, float] = {}
         self._approvals: dict[str, frozenset[str]] = {}
-        self._pending: dict[str, tuple[tuple[float, int, int], frozenset[str]]] = {}
-        self._backoff: dict[str, tuple[tuple[float, int, int], int, float]] = {}
+        self._pending: dict[str, tuple[str, frozenset[str]]] = {}
+        self._backoff: dict[str, tuple[str, int, float]] = {}
+        self._file_digests: dict[str, dict[str, tuple[tuple[int, ...], bytes]]] = {}
 
     def start(self) -> bool:
         """启动后台监控线程；Django autoreload 开启时直接禁用。"""
@@ -160,6 +163,15 @@ class PluginHotReloadMonitor:
                 f"loaded={loaded_plugin_ids}, unloaded={unloaded_plugin_ids}"
             )
         plugin_rows = self._enabled_plugin_rows()
+        if plugin_rows is None:
+            return []
+        active_ids = {plugin_id for plugin_id, _ in plugin_rows}
+        active_dirs = {str(Path(plugin_dir).resolve()) for _, plugin_dir in plugin_rows}
+        for table in (self._signatures, self._last_reload_at, self._approvals, self._pending, self._backoff):
+            for inactive in table.keys() - active_ids:
+                table.pop(inactive, None)
+        for inactive in self._file_digests.keys() - active_dirs:
+            self._file_digests.pop(inactive, None)
         reloaded: list[str] = []
         for plugin_id, plugin_dir in plugin_rows:
             signature = self._plugin_signature(plugin_dir)
@@ -195,7 +207,7 @@ class PluginHotReloadMonitor:
                 self._pending[plugin_id] = (signature, self._approvals.get(plugin_id, frozenset()))
         return reloaded
 
-    def _enabled_plugin_rows(self) -> list[tuple[str, str]]:
+    def _enabled_plugin_rows(self) -> list[tuple[str, str]] | None:
         """读取已启用插件及其目录（经插件管理器双根解析）。
 
         内置插件位于内置根（可能处于分组嵌套布局），外置插件位于外置根；
@@ -214,30 +226,59 @@ class PluginHotReloadMonitor:
             return rows
         except Exception as exc:
             Log.debug(f"[PluginHotReload] 读取已启用插件列表失败: {exc}")
-            return []
+            return None
 
-    def _plugin_signature(self, plugin_dir: str) -> tuple[float, int, int] | None:
-        """计算插件目录的轻量文件签名。"""
-        root = Path(plugin_dir)
+    @staticmethod
+    def _file_metadata(file_stat: os.stat_result) -> tuple[int, ...]:
+        return (
+            file_stat.st_dev, file_stat.st_ino, file_stat.st_size,
+            file_stat.st_mtime_ns, file_stat.st_ctime_ns,
+        )
+
+    def _plugin_signature(self, plugin_dir: str) -> str | None:
+        """增量内容签名：仅重新读取元数据变化的文件，touch 不产生热重载。"""
+        root = Path(plugin_dir).resolve()
         if not root.is_dir():
             return None
-        latest_mtime = 0.0
-        total_size = 0
-        file_count = 0
-        for directory, subdirs, files in os.walk(root):
-            subdirs[:] = [name for name in subdirs if name not in IGNORED_DIR_NAMES]
-            for name in files:
-                path = Path(directory) / name
-                if path.suffix.lower() not in WATCHED_SUFFIXES or self._is_ignored(path, root):
-                    continue
-                try:
-                    stat = path.stat()
-                except OSError:
-                    continue
-                latest_mtime = max(latest_mtime, stat.st_mtime)
-                total_size += int(stat.st_size)
-                file_count += 1
-        return latest_mtime, total_size, file_count
+        previous = self._file_digests.get(str(root), {})
+        current: dict[str, tuple[tuple[int, ...], bytes]] = {}
+        fingerprint = hashlib.sha256()
+        def on_walk_error(error):
+            raise error
+
+        try:
+            for directory, subdirs, files in os.walk(root, onerror=on_walk_error):
+                subdirs[:] = sorted(name for name in subdirs if name not in IGNORED_DIR_NAMES)
+                for name in sorted(files):
+                    path = Path(directory) / name
+                    if path.suffix.lower() not in WATCHED_SUFFIXES or self._is_ignored(path, root):
+                        continue
+                    file_stat = path.stat()
+                    if not stat.S_ISREG(file_stat.st_mode):
+                        continue
+                    relative = path.relative_to(root).as_posix()
+                    metadata = self._file_metadata(file_stat)
+                    entry = previous.get(relative)
+                    if entry is None or entry[0] != metadata:
+                        with path.open("rb") as source:
+                            if self._file_metadata(os.fstat(source.fileno())) != metadata:
+                                return None
+                            digest = hashlib.file_digest(source, "sha256").digest()
+                            if self._file_metadata(os.fstat(source.fileno())) != metadata:
+                                return None
+                        if self._file_metadata(path.stat()) != metadata:
+                            return None
+                        entry = (metadata, digest)
+                    current[relative] = entry
+                    encoded = os.fsencode(relative)
+                    fingerprint.update(len(encoded).to_bytes(8, "big"))
+                    fingerprint.update(encoded)
+                    fingerprint.update(entry[1])
+        except OSError:
+            # 文件在保存/替换过程中，保留旧签名，下次再扫。
+            return None
+        self._file_digests[str(root)] = current
+        return fingerprint.hexdigest()
 
     def _is_ignored(self, path: Path, root: Path) -> bool:
         """判断文件是否位于无需触发热重载的目录。"""

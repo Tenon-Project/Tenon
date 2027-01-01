@@ -30,7 +30,8 @@ from src.apps.plugin.services.gateway.changes import (
     serialize_grant_epoch_for_sync,
 )
 from src.apps.plugin.services.gateway.repository import (
-    panel_public_scheme_and_host,
+    _raw_redis_client,
+    gateway_public_origin,
     write_gateway_audit,
 )
 from src.apps.user_manager.models import User
@@ -59,16 +60,6 @@ AUTHORIZER_EXECUTION_TIMEOUT_SECONDS = 5
 
 class GatewayIntentExpiredError(Exception):
     """浏览器跳转意图不存在、已过期或已使用（HTTP 410）。"""
-
-
-def _raw_redis_client():
-    """获取底层 Redis 连接以与 Go 网关读写纯 JSON 键值；非 Redis 测试回退 Django cache。"""
-    try:
-        from django_redis import get_redis_connection
-
-        return get_redis_connection("default")
-    except Exception:
-        return None
 
 
 def store_navigation_intent(
@@ -104,7 +95,7 @@ def store_navigation_intent(
     encoded = json.dumps(record, separators=(",", ":"))
     if raw_redis is not None:
         try:
-            raw_redis.setex(key, int(ttl_seconds), encoded)
+            raw_redis.set(key, encoded, ex=int(ttl_seconds))
             return record
         except Exception:
             pass
@@ -159,10 +150,10 @@ def _store_one_time_ticket(ticket_token: str, record: Mapping[str, object], ttl_
     raw_redis = _raw_redis_client()
     if raw_redis is not None:
         try:
-            raw_redis.setex(key, int(ttl_seconds), encoded)
+            raw_redis.set(key, encoded, ex=int(ttl_seconds))
             return
-        except Exception:
-            pass
+        except Exception as exc:
+            raise PluginUnavailableError("网关票据存储不可用") from exc
     cache.set(key, dict(record), timeout=int(ttl_seconds))
 
 
@@ -280,9 +271,8 @@ def getattr_safe_sandbox_get_timeout(sandbox: PluginSandbox):
 
 def _build_exchange_url(host_ascii: str, path_prefix: str) -> str:
     """构造目标主机上的保留一次性票据兑换端点地址。"""
-    scheme, _ = panel_public_scheme_and_host()
     exchange_path = "/_gateway/exchange" if path_prefix == "/" else f"{path_prefix}/_gateway/exchange"
-    return f"{scheme}://{host_ascii}{exchange_path}"
+    return f"{gateway_public_origin(host_ascii)}{exchange_path}"
 
 
 def issue_ticket(
@@ -335,6 +325,9 @@ def issue_ticket(
     if (
         str(intent.get("route_id") or "") != str(route.id)
         or str(intent.get("host_ascii") or "").lower() != route.namespace.host_ascii
+        or intent.get("path_prefix") != route.path_prefix
+        or type(intent.get("route_version")) is not int
+        or intent["route_version"] != route.version
     ):
         # 意图与请求路由不匹配时按不可见资源拒绝，阻止跨实例替换 intent_id 或主机名
         raise PluginNotFoundError("入口与访问意图不匹配", details={"error_code": "intent_route_mismatch"})

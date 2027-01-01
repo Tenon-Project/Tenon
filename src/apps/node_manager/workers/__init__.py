@@ -16,6 +16,8 @@ from src.apps.node_manager.workers.telemetry_fallback import (
     FALLBACK_TABLE_HANDLERS,
     TelemetryFallbackConsumer,
 )
+from src.apps.core.business_logs.migration_service import MigrationConsumer
+from src.apps.core.business_logs.stream_consumer import BusinessLogStreamConsumer
 
 
 def start_gateway_stream_consumers() -> tuple[list[object], list[threading.Thread]]:
@@ -25,10 +27,18 @@ def start_gateway_stream_consumers() -> tuple[list[object], list[threading.Threa
     consumers: list[object] = [
         GatewayEventsConsumer(),
         TelemetryFallbackConsumer(),
+        BusinessLogStreamConsumer(),
+        MigrationConsumer(),
     ]
     threads: list[threading.Thread] = []
+    names = (
+        "gateway-events-consumer",
+        "telemetry-fallback-consumer",
+        "business-logs-consumer",
+        "business-log-migrations",
+    )
     for idx, consumer in enumerate(consumers):
-        name = "gateway-events-consumer" if idx == 0 else "telemetry-fallback-consumer"
+        name = names[idx] if idx < len(names) else f"gateway-consumer-{idx}"
         t = threading.Thread(target=consumer.run, name=name, daemon=True)
         t.start()
         threads.append(t)
@@ -66,6 +76,7 @@ __all__ = [
     "GATEWAY_EVENT_HANDLERS",
     "GatewayEventsConsumer",
     "TelemetryFallbackConsumer",
+    "BusinessLogStreamConsumer",
     "dispatch_async_node_event",
     "start_gateway_stream_consumers",
     "stop_gateway_stream_consumers",

@@ -114,6 +114,19 @@ class AuthMiddleware(MiddlewareMixin):
     # 它们依赖 JWT 解析填充的登录态主体身份（视图读取 request.user_id）。
 
     def process_request(self, request):
+        """通过下载票据、特殊路由豁免或 JWT 认证传入请求，并记录鉴权耗时。"""
+        import time as _time
+        from src.apps.performance.diagnostics import get_current_trace
+
+        started = _time.monotonic()
+        try:
+            return self._process_request_impl(request)
+        finally:
+            trace = get_current_trace()
+            if trace is not None:
+                trace.django_auth_ms += (_time.monotonic() - started) * 1000.0
+
+    def _process_request_impl(self, request):
         """通过下载票据、特殊路由豁免或 JWT 认证传入请求。
 
         Args:
@@ -192,6 +205,52 @@ class AuthMiddleware(MiddlewareMixin):
                 http_status=503,
             )
 
+        if not payload.is_node and self._is_plugin_static_route(request.path_info):
+            from src.apps.plugin.core.static_access_cache import verify_static_user_and_session
+
+            # verify_token has already checked JTI, revocation and the account
+            # in one authoritative session join. Legacy JWTs still require a
+            # fresh account lookup; never trust cross-request cached identity.
+            state = getattr(payload, "session_user_disabled", None)
+            if getattr(payload, "session_id", None) and type(state) is bool:
+                allowed, err_code = not state, "ACCOUNT_DISABLED" if state else ""
+            else:
+                allowed, err_code = verify_static_user_and_session(payload.user_id, payload.session_id)
+            if not allowed:
+                if err_code == "ACCOUNT_DISABLED":
+                    return api_fail(
+                        message=i18n_text(MSG_ACCOUNT_DISABLED, fallback="账户已被禁用，请联系管理员"),
+                        code="ACCOUNT_DISABLED",
+                        http_status=403,
+                    )
+                if err_code == "TOKEN_REVOKED":
+                    return api_fail(
+                        message=i18n_text(MSG_TOKEN_REVOKED, fallback="令牌已被撤销"),
+                        code="TOKEN_REVOKED",
+                        http_status=401,
+                    )
+                return api_fail(
+                    message=i18n_text(MSG_NOT_LOGGED_IN, fallback="登录状态已失效，请重新登录"),
+                    code="NOT_AUTHENTICATED",
+                    http_status=401,
+                )
+            lightweight_principal = AuthPrincipal.from_user(
+                user_id=payload.user_id,
+                username=payload.username or "",
+            )
+            self._attach_user_payload(request, payload, principal=lightweight_principal)
+            from src.util.log_context import set_request_context
+            token_set = set_request_context(
+                request.request_id,
+                request.path,
+                payload.username or str(payload.user_id or "-"),
+            )
+            request._log_context_tokens.append(token_set)
+            request._verified_bearer = VerifiedBearer(
+                id(request), sha256(token.encode()).digest(), payload, request.principal,
+            )
+            return
+
         self._attach_user_payload(request, payload)
         from src.util.log_context import set_request_context
         token_set = set_request_context(
@@ -209,7 +268,9 @@ class AuthMiddleware(MiddlewareMixin):
                 )
             return
 
-        user_state = self._resolve_user_state(payload.user_id)
+        user_state = getattr(payload, "session_user_disabled", None)
+        if not getattr(payload, "session_id", None) or type(user_state) is not bool:
+            user_state = self._resolve_user_state(payload.user_id)
         if user_state is None:
             return api_fail(
                 message=i18n_text(MSG_NOT_LOGGED_IN, fallback="登录状态已失效，请重新登录"),
@@ -372,7 +433,20 @@ class AuthMiddleware(MiddlewareMixin):
         re.compile(r"^/api/nodes/system-maintenance/operations/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}/stream$"),
         re.compile(r"^/api/nodes/system-logs/follows/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}/sse$"),
         re.compile(r"^/api/cluster-maintenance-runs/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}/stream/sse$"),
+        re.compile(r"^/api/plugins/runtime-events/stream$"),
+        re.compile(r"^/api/audit/terminal-records/live/sse$"),
     )
+
+    @staticmethod
+    def _is_plugin_static_route(path: str) -> bool:
+        parts = str(path or "").split("/", 5)
+        return (
+            len(parts) >= 5
+            and parts[1] == "api"
+            and parts[2] == "plugins"
+            and bool(parts[3])
+            and parts[4] == "static"
+        )
 
     @classmethod
     def _is_builtin_stream_ticket_route(cls, path: str, method: str, ticket: str) -> bool:
@@ -408,6 +482,8 @@ class AuthMiddleware(MiddlewareMixin):
         """
         return str(path or "") in {
             "/api/package-proxy/internal/authorize",
+            "/api/os-package-proxy/internal/authorize",
+            "/api/os-package-proxy/internal/resolve-path",
             "/api/package-proxy/internal/project-files",
             "/api/package-proxy/internal/resolve-file",
         }

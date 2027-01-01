@@ -61,9 +61,10 @@ def _reserve(attempt, total):
     with transaction.atomic():
         policy = CachePolicy.objects.select_for_update().get(pk=1)
         active = DownloadAttempt.objects.filter(result=DownloadAttempt.RESULT_PENDING)
-        reserved = active.exclude(pk=attempt.pk).aggregate(n=Sum("reserved_bytes"))["n"] or 0
-        if policy.max_cache_bytes and maintenance.current_usage_bytes() + reserved + total > policy.max_cache_bytes:
-            raise maintenance.CapacityError("缓存空间不足")
+        if policy.max_cache_bytes:
+            reserved = active.exclude(pk=attempt.pk).aggregate(n=Sum("reserved_bytes"))["n"] or 0
+            if maintenance.current_usage_bytes() + reserved + total > policy.max_cache_bytes:
+                raise maintenance.CapacityError("缓存空间不足")
         if not active.filter(pk=attempt.pk).update(reserved_bytes=total, heartbeat=timezone.now()):
             raise catalog.CatalogError("下载已被接管")
 
@@ -135,7 +136,7 @@ class RangeUnavailable(upstream.UpstreamError):
     """上游未按要求返回精确的单个字节范围分片。"""
 
 
-def _range_part(target, url, auth, total, start, end, etag, deadline, stopped, *, progress=None):
+def _range_part(target, url, auth, total, start, end, etag, deadline, stopped, *, progress=None, mirror=None):
     """抓取单个精确字节范围分片（校验 206、Content-Range 与 ETag）。
 
     Returns:
@@ -152,7 +153,7 @@ def _range_part(target, url, auth, total, start, end, etag, deadline, stopped, *
     if stopped() or time.monotonic() >= deadline:
         raise catalog.CatalogError("下载取消或超时")
     # 每个连接仍固定到同一已校验的最终 URL/IP。
-    with outbound.client_for(target, timeout=httpx.Timeout(15, connect=10),
+    with outbound.mirror_client(target, mirror, timeout=httpx.Timeout(15, connect=10),
                              headers=headers) as client, client.stream(
                                  "GET", url, auth=auth, follow_redirects=False,
                              ) as response:
@@ -178,7 +179,7 @@ def _range_part(target, url, auth, total, start, end, etag, deadline, stopped, *
         return bytes(buf)
 
 
-def _range_chunks(target, url, auth, total, etag, deadline, *, cancelled=None, progress=None):
+def _range_chunks(target, url, auth, total, etag, deadline, *, cancelled=None, progress=None, mirror=None):
     """并发预取至多 RANGE_WORKERS 个分片，按文件偏移顺序释放。"""
     abort = threading.Event()
 
@@ -191,7 +192,7 @@ def _range_chunks(target, url, auth, total, etag, deadline, *, cancelled=None, p
         start = number * PART_SIZE
         return _range_part(target, url, auth, total, start,
                            min(total, start + PART_SIZE) - 1, etag, deadline,
-                           stopped, progress=progress)
+                           stopped, progress=progress, mirror=mirror)
 
     count = (total + PART_SIZE - 1) // PART_SIZE
     with ThreadPoolExecutor(max_workers=RANGE_WORKERS, thread_name_prefix="pip-range") as executor:
@@ -245,12 +246,16 @@ def _read_file(artifact, *, cancelled=None, progress=None):
             # 文件可跟随公共 CDN 地址。
             if origin or not mirror:
                 upstream._assert_host_allowed(url, hosts, kind="文件")
-            target = outbound.resolve_target(url, private_origins=private_origins)
+            if origin or not mirror:
+                target = outbound.resolve_target(url, private_origins=private_origins)
+            else:
+                target = outbound.resolve_pypi_hop(url,mirror.index_url,hosts,private_origins=private_origins)
             auth = None
             if not origin and mirror and mirror.has_credentials and outbound.origin(url) == mirror_origin:
                 from ..utils.crypto import decrypt_mirror_credentials
                 auth = decrypt_mirror_credentials(mirror.encrypted_credentials)
-            with outbound.client_for(target, timeout=httpx.Timeout(15, connect=10),
+            selected_mirror = None if origin else mirror
+            with outbound.mirror_client(target, selected_mirror, timeout=httpx.Timeout(15, connect=10),
                                      headers={"Accept-Encoding": "identity"}) as client, client.stream(
                                          "GET", url, auth=auth, follow_redirects=False,
                                      ) as response:
@@ -282,7 +287,7 @@ def _read_file(artifact, *, cancelled=None, progress=None):
                         response.headers.get("content-encoding", "identity").lower() == "identity"):
                     try:
                         _range_part(target, url, auth, total, 0, 0, etag, deadline,
-                                    lambda: bool(cancelled and cancelled()))
+                                    lambda: bool(cancelled and cancelled()), mirror=selected_mirror)
                     except (RangeUnavailable, httpx.HTTPError):
                         # 原始完整响应仍打开；能力探测失败
                         # 尚未释放任何文件字节。
@@ -291,7 +296,7 @@ def _read_file(artifact, *, cancelled=None, progress=None):
                         if progress:
                             progress.set_workers(min(RANGE_WORKERS, (total + PART_SIZE - 1) // PART_SIZE))
                         ranged = _range_chunks(target, url, auth, total, etag, deadline,
-                                               cancelled=cancelled, progress=progress)
+                                               cancelled=cancelled, progress=progress, mirror=selected_mirror)
                         try:
                             try:
                                 first = next(ranged)

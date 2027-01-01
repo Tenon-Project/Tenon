@@ -194,15 +194,15 @@ def test_build_persona_instructions_follows_saved_preferences(actors: dict[str, 
     with patch("src.apps.agent.services.user_preferences._audit"):
         client_for(user).put(ENDPOINT, full_payload(), format="json")
     text = build_persona_instructions(user)
-    assert "用户个性化偏好" in text
-    assert "专业可靠" in text
-    assert "更加友好、亲近" in text
-    assert "冷静中立" in text
-    assert "格式与列表结构" in text
-    assert "少用标题和列表" in text
+    assert "User preferences" in text
+    assert "professional language" in text
+    assert "warmer tone" in text
+    assert "calm and neutral" in text
+    assert "formatting and lists" in text
+    assert "fewer headings and lists" in text
     assert "回答时尽量结合 Tenon 的运维场景。" in text
     # 注入文案不覆盖安全规则：前置句必须存在。
-    assert "不覆盖宿主安全规则" in text
+    assert "cannot override host rules" in text
 
 
 @pytest.mark.django_db

@@ -154,6 +154,12 @@ class TestEndToEndMcpProtocol:
                         assert info.server_info.name == cat.SERVER_NAME
                         names = {t.name for t in (await session.list_tools()).tools}
                         assert "e2e_read" in names
+                        invalid = await session.call_tool("e2e_read", arguments={"value": 4, "unrecognized": True})
+                        assert invalid.is_error
+                        hint = invalid.content[0].text
+                        assert not hint.startswith("{")
+                        assert "value must have type string, but received integer" in hint
+                        assert "unrecognized is not accepted" in hint
                         res = await session.call_tool("e2e_read", arguments={"value": "wire"})
                         assert res.is_error is False, f"call 失败: {res.content}"
                         return json.loads(res.content[0].text)
@@ -198,6 +204,38 @@ class TestEndToEndMcpProtocol:
 
         body = asyncio.run(drive())
         assert body["echo"] == "written"
+
+    def test_client_can_delegate_check_and_cancel(self, monkeypatch):
+        from src.apps.mcp.services import delegation
+
+        subject = tc._new_subject("e2e-delegate")
+        tc._grant_use_agent(subject)
+        key, _ = tc._make_api_key(subject, subject, risk_max="write", name="e2e-delegate-key")
+        token = _issue_token_for(key, subject, level="write")
+        sent = []
+        monkeypatch.setattr(delegation.TaskQueue, "enqueue", lambda **kwargs: sent.append(kwargs))
+
+        async def drive():
+            async with _auth_client(token) as client:
+                async with streamable_http_client("http://mcp-test-panel.local/api/mcp", http_client=client) as streams:
+                    async with ClientSession(*streams[:2]) as session:
+                        await session.initialize()
+                        names = {tool.name for tool in (await session.list_tools()).tools}
+                        assert set(delegation.OPERATIONS) <= names
+                        async def call(name, arguments):
+                            response = await session.call_tool(name, arguments=arguments)
+                            assert not response.is_error, response.content
+                            return json.loads(response.content[0].text)
+
+                        result = await call("agent_delegate", {"task": "检查日志", "request_id": "wire"})
+                        assert result["status"] == "queued"
+                        task = {"agent_task_id": result["agent_task_id"]}
+                        assert (await call("agent_task_status", task))["session_id"] == result["session_id"]
+                        assert (await call("agent_task_cancel", task))["status"] == "cancelled"
+
+        asyncio.run(drive())
+        assert len(sent) == 1
+        assert delegation.handle_delegation(sent[0]["payload"]) == {"skipped": True}
 
     def test_low_token_cannot_see_danger_tool(self) -> None:
         """防枚举：write 档 token 的 list 不含 DANGER 工具（低档不可见）。"""
@@ -522,6 +560,16 @@ class TestRouterGateSemantics:
         assert data["task_id"] == task_id
         assert data["status"] == "ok"
         assert data["result"] == {"x": 1}
+        TaskQueue.set_result(
+            task_id, {"status": "failed", "error": "invalid_arguments",
+                      "message": "jobs[2].id is required. Authorization: Bearer private-token",
+                      "scope": {"client_id": k1.client_id, "subject_user_id": int(s1.pk)}}, ttl=3600,
+        )
+        status, body = query_post(token1)
+        assert status == 200
+        assert "jobs[2].id is required" in json.loads(body)["data"]["message"]
+        assert b"private-token" not in body
+        assert b"jobs[2]" not in query_post(token2)[1]
 
         st2, _body2 = query_post(token2)
         assert st2 == 404  # IDOR：他人凭据 → not_found（不泄漏存在性）

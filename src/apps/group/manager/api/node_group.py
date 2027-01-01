@@ -45,12 +45,6 @@ def get_workspace_overview(req: HttpRequest):
 
     actor = get_user_by_id(get_user_id_from_request(req))
     data = ClusterWorkspaceOverviewService.read(actor)
-    default_audit_publisher.write_access_log(
-        get_user_id_from_request(req),
-        req,
-        "集群工作区",
-        "获取集群资源与健康总览",
-    )
     return api_success(data=data)
 
 
@@ -164,8 +158,6 @@ def get_group_list(req: HttpRequest):
                 "group_leader": leader.userName if leader else "",
                 "group_desc": item.get("description"),
             })
-    default_audit_publisher.write_access_log(get_user_id_from_request(req), req, "集群管理",
-                     f"获取集群列表(搜索条件: {search if search else '无'} 页码: {page} 页大小: {pageSize})")
     return api_success(data={
         "maxPage": get_max_page(qs.all().count(), pageSize),
         "currentPage": page,

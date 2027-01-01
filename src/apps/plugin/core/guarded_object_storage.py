@@ -31,6 +31,10 @@ class GuardedStorageUnavailable(RuntimeError):
     pass
 
 
+class GuardedStorageMissing(GuardedStorageUnavailable):
+    """The exact guarded key returned authoritative storage 404, not a timeout."""
+
+
 class GuardedStorageConflict(RuntimeError):
     """受保护存储发生冲突：内容、大小、身份或策略不匹配。"""
 
@@ -458,8 +462,10 @@ class GuardedObjectStorage:
         state, _, data = self._read_state(key, digest, size)
         if state == "tombstoned":
             raise GuardedStorageTombstoned("immutable data destroyed")
+        if state == "missing":
+            raise GuardedStorageMissing("immutable object absent")
         if state != "exists_same":
-            raise GuardedStorageUnavailable("immutable object absent")
+            raise GuardedStorageUnavailable("immutable object state unavailable")
         self.audit(self.owner, key, digest, size, "read", "verified")
         return data
 

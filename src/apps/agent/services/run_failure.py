@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from django.db import transaction
 from django.utils import timezone
@@ -22,6 +23,7 @@ def record_run_failure(
     run_id: int,
     *,
     error: str,
+    stale_before: datetime | None = None,
     response: str = "",
     tool_calls: list[dict[str, object]] | None = None,
     text_segments: list[str] | None = None,
@@ -54,6 +56,9 @@ def record_run_failure(
         run = AgentRun.objects.select_for_update().filter(pk=run_id, session_id=session_id).first()
         if run is None or run.status not in (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.WAITING_APPROVAL):
             return None
+        delegated_queue = run.status == RunStatus.QUEUED and bool(run.metadata.get("mcp_key_id"))
+        if stale_before is not None and (run.updated_at >= stale_before or (run.status != RunStatus.RUNNING and not delegated_queue)):
+            return None
         completed_at = timezone.now()
         message = str(error or "")
         metadata: dict[str, object] = {
@@ -78,9 +83,11 @@ def record_run_failure(
             existing.tool_calls = tool_calls or None
             existing.save(update_fields=["metadata", "content_redacted", "tool_calls"])
             sequence = int(existing.seq or 0)
+        if stale_before is not None:
+            run.metadata = {**run.metadata, "interrupted": True}
         run.status = RunStatus.FAILED
         run.error_message = message
         run.completed_at = completed_at
         run.version += 1
-        run.save(update_fields=["status", "error_message", "completed_at", "version", "updated_at"])
+        run.save(update_fields=["status", "error_message", "completed_at", "version", "updated_at", "metadata"])
         return FailureReceipt(sequence=sequence, message=message)

@@ -82,6 +82,26 @@ class NativeSSEHttpRouter:
             SCREEN_STREAM_PATH,
             SCREEN_STREAM_PURPOSE,
         )
+        from src.apps.plugin.services.runtime_events import (
+            PLUGIN_RUNTIME_BROADCAST_CHANNEL,
+            PLUGIN_RUNTIME_STREAM_PATH,
+            PLUGIN_RUNTIME_STREAM_PURPOSE,
+            plugin_runtime_user_channel,
+        )
+
+        if path == PLUGIN_RUNTIME_STREAM_PATH:
+            payload = await self._consume_ticket(
+                ticket,
+                expected_path=PLUGIN_RUNTIME_STREAM_PATH,
+                expected_purpose=PLUGIN_RUNTIME_STREAM_PURPOSE,
+            )
+            try:
+                user_id = int((payload or {}).get("user_id") or 0)
+            except (TypeError, ValueError):
+                user_id = 0
+            if user_id <= 0:
+                return ""
+            return (PLUGIN_RUNTIME_BROADCAST_CHANNEL, plugin_runtime_user_channel(user_id))
 
         if path == MESSAGE_STREAM_PATH:
             payload = await self._consume_ticket(

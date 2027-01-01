@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import bz2
+import gzip
 import hashlib
 import io
+import lzma
 import os
 import shutil
 import subprocess
@@ -9,6 +12,8 @@ import tarfile
 import tempfile
 import uuid
 from pathlib import Path
+from typing import BinaryIO
+from contextlib import ExitStack
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -34,6 +39,11 @@ MAX_TEXT_CACHE_FILE_BYTES = 256 * 1024
 MAX_TEXT_CACHE_TOTAL_BYTES = 1024 * 1024
 MAX_REPO_FILES = 5000
 MAX_REPO_BYTES = 1024 * 1024 * 1024
+ARCHIVE_CHUNK_BYTES = 64 * 1024
+MAX_ARCHIVE_MEMBERS = MAX_REPO_FILES * 10
+MAX_ARCHIVE_METADATA_BYTES = 1024 * 1024
+MAX_ARCHIVE_SOURCE_BYTES = MAX_REPO_BYTES + 32 * 1024 * 1024
+MAX_ARCHIVE_LZMA_MEMORY_BYTES = 128 * 1024 * 1024
 
 
 class BuildContextError(Exception):
@@ -259,11 +269,12 @@ def delete_context(context: ContainerImageBuildContext) -> None:
             transaction.on_commit(lambda repo_path=repo_path: shutil.rmtree(repo_path, ignore_errors=True))
 
 
-def _context_to_dict(context: ContainerImageBuildContext) -> dict:
+def _context_to_dict(context: ContainerImageBuildContext, *, summary: bool = False) -> dict:
     """将 Build Context 模型序列化为响应字典。
 
     Args:
         context: 目标 Context 模型实例。
+        summary: 是否排除最新版本正文及完整文件清单。
 
     Returns:
         包含基础信息与最新版本的字典。
@@ -279,7 +290,7 @@ def _context_to_dict(context: ContainerImageBuildContext) -> dict:
         "repo_path": context.repo_path,
         "head_commit": context.head_commit,
         "latest_version_id": str(latest.id) if latest else None,
-        "latest_version": _version_to_dict(latest) if latest else None,
+        "latest_version": _version_to_dict(latest, summary=summary) if latest else None,
         "creator": {
             "id": context.creator.id,
             "user_name": context.creator.userName,
@@ -289,12 +300,13 @@ def _context_to_dict(context: ContainerImageBuildContext) -> dict:
     }
 
 
-def _version_to_dict(version: ContainerImageBuildContextVersion | None, *, include_url: bool = False) -> dict | None:
+def _version_to_dict(version: ContainerImageBuildContextVersion | None, *, include_url: bool = False, summary: bool = False) -> dict | None:
     """将 Build Context 版本模型序列化为响应字典。
 
     Args:
         version: 目标版本模型实例，可为 ``None``。
         include_url: 是否为就绪版本附加预签名下载地址。
+        summary: 是否排除正文及完整文件清单。
 
     Returns:
         版本信息字典，输入为空时返回 ``None``。
@@ -315,8 +327,6 @@ def _version_to_dict(version: ContainerImageBuildContextVersion | None, *, inclu
         "commit_sha": version.commit_sha,
         "commit_message": version.commit_message,
         "dockerfile": version.dockerfile,
-        "dockerfile_content": version.dockerfile_content,
-        "manifest": version.manifest or {},
         "error_message": version.error_message,
         "creator": {
             "id": version.creator.id,
@@ -325,34 +335,39 @@ def _version_to_dict(version: ContainerImageBuildContextVersion | None, *, inclu
         "created_at": version.created_at,
         "updated_at": version.updated_at,
     }
+    if not summary:
+        data["dockerfile_content"] = version.dockerfile_content
+        data["manifest"] = version.manifest or {}
     if include_url and version.object_name and version.status == "ready":
         data["context_url"] = get_presigned_url(version.object_name, expires=BUILD_CONTEXT_ARCHIVE_EXPIRES)
     return data
 
 
-def context_to_dict(context: ContainerImageBuildContext) -> dict:
+def context_to_dict(context: ContainerImageBuildContext, *, summary: bool = False) -> dict:
     """对外暴露的 Build Context 字典序列化函数。
 
     Args:
         context: 目标 Context 模型实例。
+        summary: 是否排除最新版本正文及完整文件清单。
 
     Returns:
         序列化后的 Context 字典。
     """
-    return _context_to_dict(context)
+    return _context_to_dict(context, summary=summary)
 
 
-def version_to_dict(version: ContainerImageBuildContextVersion, *, include_url: bool = False) -> dict:
+def version_to_dict(version: ContainerImageBuildContextVersion, *, include_url: bool = False, summary: bool = False) -> dict:
     """对外暴露的 Build Context 版本字典序列化函数。
 
     Args:
         version: 目标版本模型实例。
         include_url: 是否附加归档下载地址。
+        summary: 是否排除正文及完整文件清单。
 
     Returns:
         序列化后的版本字典。
     """
-    return _version_to_dict(version, include_url=include_url) or {}
+    return _version_to_dict(version, include_url=include_url, summary=summary) or {}
 
 
 def prepare_directory_upload(
@@ -579,6 +594,118 @@ def enqueue_context_version_task(version_obj: ContainerImageBuildContextVersion,
         return False
 
 
+class _ArchiveReader(io.RawIOBase):
+    """限制归档原始及解压后输入字节与单次读取大小。"""
+
+    def __init__(self, source: BinaryIO, prefix: bytes = b"") -> None:
+        super().__init__()
+        self.source = source
+        self.prefix = prefix
+        self.read_bytes = 0
+
+    def readable(self) -> bool:
+        """允许缓冲读取。"""
+        return True
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:
+        """读取不超过固定大小的数据块并检查累计字节。"""
+        size = min(len(buffer), ARCHIVE_CHUNK_BYTES)
+        if self.prefix:
+            data, self.prefix = self.prefix[:size], self.prefix[size:]
+        else:
+            data = self.source.read(size)
+        self.read_bytes += len(data)
+        if self.read_bytes > MAX_ARCHIVE_SOURCE_BYTES:
+            raise BuildContextError("Build Context 归档大小超出限制")
+        buffer[:len(data)] = data
+        return len(data)
+
+
+class _LzmaArchiveReader(io.RawIOBase):
+    """以固定大小输出块解码 XZ/LZMA，并限制解码器字典内存。"""
+
+    def __init__(self, source: BinaryIO) -> None:
+        super().__init__()
+        self.source = source
+        self.decoder = self._new_decoder()
+
+    @staticmethod
+    def _new_decoder() -> lzma.LZMADecompressor:
+        return lzma.LZMADecompressor(format=lzma.FORMAT_AUTO, memlimit=MAX_ARCHIVE_LZMA_MEMORY_BYTES)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:
+        size = min(len(buffer), ARCHIVE_CHUNK_BYTES)
+        if not size:
+            return 0
+        while True:
+            if self.decoder.eof:
+                data = self.decoder.unused_data or self.source.read(ARCHIVE_CHUNK_BYTES)
+                if not data:
+                    return 0
+                self.decoder = self._new_decoder()
+            elif self.decoder.needs_input:
+                data = self.source.read(ARCHIVE_CHUNK_BYTES)
+                if not data:
+                    raise BuildContextError("Build Context 压缩归档不完整")
+            else:
+                data = b""
+            try:
+                decoded = self.decoder.decompress(data, max_length=size)
+            except lzma.LZMAError as exc:
+                raise BuildContextError("Build Context LZMA/XZ 归档无效或解码内存超出限制") from exc
+            if decoded:
+                buffer[:len(decoded)] = decoded
+                return len(decoded)
+
+
+def _is_raw_tar_prefix(prefix: bytes) -> bool:
+    """由首个 tar 头校验和识别裸归档，避免把文件名识别成压缩魔数。"""
+    if len(prefix) < tarfile.BLOCKSIZE:
+        return False
+    try:
+        tarfile.TarInfo.frombuf(prefix[:tarfile.BLOCKSIZE], tarfile.ENCODING, "surrogateescape")
+    except tarfile.EOFHeaderError:
+        return True
+    except tarfile.HeaderError:
+        return False
+    return True
+
+
+class _ArchiveTarInfo(tarfile.TarInfo):
+    """限制 tar 元数据扩展内容，避免解析超大 PAX 或 GNU 扩展头。"""
+
+    def _proc_pax(self, tar: tarfile.TarFile) -> tarfile.TarInfo:
+        """检查 PAX 扩展头声明大小后按 tarfile 契约解析。"""
+        if not 0 <= self.size <= MAX_ARCHIVE_METADATA_BYTES:
+            raise BuildContextError("Build Context 归档元数据大小超出限制")
+        return super()._proc_pax(tar)
+
+    def _proc_gnulong(self, tar: tarfile.TarFile) -> tarfile.TarInfo:
+        """检查 GNU 长文件名扩展头声明大小后解析。"""
+        if not 0 <= self.size <= MAX_ARCHIVE_METADATA_BYTES:
+            raise BuildContextError("Build Context 归档元数据大小超出限制")
+        return super()._proc_gnulong(tar)
+
+
+class _HashingArchiveWriter:
+    """在写临时归档时同步累加摘要，不重新读取归档。"""
+
+    def __init__(self, target: BinaryIO) -> None:
+        self.target = target
+        self.digest = hashlib.sha256()
+
+    def write(self, data: bytes) -> int:
+        """写入归档块并更新其实际字节摘要。"""
+        written = self.target.write(data)
+        if written != len(data):
+            raise OSError("Build Context 归档写入不完整")
+        self.digest.update(data)
+        return written
+
+
 def _safe_extract_tar(archive: tarfile.TarFile, dest: Path) -> list[dict]:
     """安全解压 tar 归档并校验路径、文件数与总大小上限。
 
@@ -594,7 +721,16 @@ def _safe_extract_tar(archive: tarfile.TarFile, dest: Path) -> list[dict]:
     """
     manifest: list[dict] = []
     total = 0
-    for member in archive.getmembers():
+    raw_payload_bytes = 0
+    member_count = 0
+    while (member := archive.next()) is not None:
+        member_count += 1
+        if member_count > MAX_ARCHIVE_MEMBERS or member.size < 0:
+            raise BuildContextError("Build Context 文件数量或大小超出限制")
+        raw_payload_bytes += member.size
+        if raw_payload_bytes > MAX_ARCHIVE_SOURCE_BYTES:
+            raise BuildContextError("Build Context 归档大小超出限制")
+        archive.members.clear()
         if not member.isfile():
             continue
         path = normalize_repo_path(member.name)
@@ -608,12 +744,45 @@ def _safe_extract_tar(archive: tarfile.TarFile, dest: Path) -> list[dict]:
         source = archive.extractfile(member)
         if source is None:
             continue
-        with target.open("wb") as out:
-            shutil.copyfileobj(source, out)
+        with source, target.open("wb") as out:
+            shutil.copyfileobj(source, out, length=ARCHIVE_CHUNK_BYTES)
         manifest.append({"path": path, "size": int(member.size or 0)})
     if not manifest:
         raise BuildContextError("Build Context 归档为空")
     return manifest
+
+
+def _extract_directory_source(object_name: str, worktree: Path) -> list[dict]:
+    """从对象存储顺序解包源目录并在任意结果下释放连接。"""
+    from src.util.s3Utils import get_s3_client, get_s3_bucket
+
+    response = get_s3_client().get_object(get_s3_bucket(), object_name)
+    try:
+        _clear_worktree_content(worktree)
+        with ExitStack() as stack:
+            encoded = stack.enter_context(io.BufferedReader(_ArchiveReader(response), buffer_size=ARCHIVE_CHUNK_BYTES))
+            prefix = encoded.read(tarfile.BLOCKSIZE)
+            source = stack.enter_context(io.BufferedReader(_ArchiveReader(encoded, prefix), buffer_size=ARCHIVE_CHUNK_BYTES))
+            decoded = source
+            if not _is_raw_tar_prefix(prefix):
+                if prefix.startswith(b"\x1f\x8b\x08"):
+                    decoded = stack.enter_context(gzip.GzipFile(fileobj=source, mode="rb"))
+                elif prefix.startswith(b"BZh"):
+                    decoded = stack.enter_context(bz2.BZ2File(source, mode="rb"))
+                else:
+                    decoded = stack.enter_context(_LzmaArchiveReader(source))
+            archive = stack.enter_context(tarfile.open(
+                fileobj=_ArchiveReader(decoded),
+                mode="r|",
+                bufsize=ARCHIVE_CHUNK_BYTES,
+                tarinfo=_ArchiveTarInfo,
+            ))
+            return _safe_extract_tar(archive, worktree)
+    finally:
+        try:
+            response.close()
+        finally:
+            response.release_conn()
 
 
 def _clear_worktree_content(worktree: Path) -> None:
@@ -716,15 +885,17 @@ def _archive_worktree(worktree: Path, object_name: str) -> tuple[int, str]:
     with tempfile.NamedTemporaryFile(suffix=".tar", delete=False) as tmp:
         tmp_path = Path(tmp.name)
     try:
-        with tarfile.open(tmp_path, "w") as archive:
-            for root, dirs, files in os.walk(worktree):
-                dirs[:] = [item for item in dirs if item != ".git"]
-                for name in files:
-                    path = Path(root) / name
-                    rel = path.relative_to(worktree)
-                    archive.add(path, arcname=str(rel))
+        with tmp_path.open("wb") as target:
+            writer = _HashingArchiveWriter(target)
+            with tarfile.open(fileobj=writer, mode="w|", bufsize=ARCHIVE_CHUNK_BYTES) as archive:
+                for root, dirs, files in os.walk(worktree):
+                    dirs[:] = [item for item in dirs if item != ".git"]
+                    for name in files:
+                        path = Path(root) / name
+                        rel = path.relative_to(worktree)
+                        archive.add(path, arcname=str(rel))
         size = tmp_path.stat().st_size
-        digest = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
+        digest = writer.digest.hexdigest()
         if not upload_file_to_s3(str(tmp_path), object_name, content_type="application/x-tar"):
             raise BuildContextError("上传 Build Context 归档失败")
         return size, digest
@@ -746,7 +917,8 @@ def _read_dockerfile(worktree: Path, dockerfile: str) -> str:
         Dockerfile 文本；不存在、过大或非 UTF-8 时返回空字符串。
     """
     try:
-        data = (worktree / dockerfile).read_bytes()
+        with (worktree / dockerfile).open("rb") as source:
+            data = source.read(MAX_DOCKERFILE_BYTES + 1)
     except FileNotFoundError:
         return ""
     if len(data) > MAX_DOCKERFILE_BYTES:
@@ -812,18 +984,7 @@ def materialize_context_version(version_id: str) -> dict:
     try:
         _copy_repo_to_worktree(repo, version_obj.branch, worktree)
         if version_obj.source_type == "directory":
-            response = None
-            try:
-                from src.util.s3Utils import get_s3_client, get_s3_bucket
-                response = get_s3_client().get_object(get_s3_bucket(), version_obj.source_object_name)
-                payload = response.read()
-                _clear_worktree_content(worktree)
-                with tarfile.open(fileobj=io.BytesIO(payload), mode="r:*") as archive:
-                    manifest = _safe_extract_tar(archive, worktree)
-            finally:
-                if response:
-                    response.close()
-                    response.release_conn()
+            manifest = _extract_directory_source(version_obj.source_object_name, worktree)
         elif version_obj.source_type == "editor":
             editor_files = (version_obj.manifest or {}).get("_editor_files") or []
             pending_deletions = (version_obj.manifest or {}).get("pending_deletions") or []

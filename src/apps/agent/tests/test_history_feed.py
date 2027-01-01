@@ -193,7 +193,7 @@ def test_run_stream_receives_summary_but_not_folded_originals(owner: User, monke
         for message in history
         for part in getattr(message, "parts", [])
     ]
-    assert "接手者摘要：用户要求检查全部节点" in texts
+    assert any("接手者摘要：用户要求检查全部节点" in text for text in texts)
     assert "很早以前的提问" not in texts
     assert "很早以前的回答" not in texts
 

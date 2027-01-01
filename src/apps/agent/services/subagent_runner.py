@@ -11,7 +11,7 @@ session，父会话的时间线不被污染。父代理只看到最终摘要—�
 
 并发约束（来自调研中四个实现的共同参数）：
 - 单次最多并行 8 个（pi 的 MAX_PARALLEL_TASKS）
-- 进程内同时在跑的子代理上限 4（pi 的 MAX_CONCURRENCY）
+- 同一会话的子代理按可用执行位排队
 - `wait` 的超时下限 5 秒（Codex：`MIN_WAIT_TIMEOUT_MS`，防止紧轮询烧 CPU）
 
 结果截断 50KB（pi 的 PER_TASK_OUTPUT_CAP）：子代理输出超长会让"省上下文"
@@ -20,17 +20,25 @@ session，父会话的时间线不被污染。父代理只看到最终摘要—�
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from contextvars import Context
+from dataclasses import dataclass, replace
+from hashlib import sha256
+
+from asgiref.sync import sync_to_async
+from django.db import OperationalError, transaction
+from django.db.models import F
+from django.utils import timezone
+from weakref import WeakValueDictionary
 
 from pydantic_ai.usage import UsageLimits
 
 from src.apps.agent import repositories as repo
-from src.apps.agent.models import AgentSubagent, SubagentStatus
+from src.apps.agent.models import AgentMessage, AgentSubagent, RunStatus, SubagentStatus
+from src.apps.agent.security.sanitizer import sanitize_text
 from src.apps.agent.subagents import (
     SubagentSpec,
     allowed_tools_for,
-    role_for,
-    subagent_status_transition,
+    BUILTIN_ROLES,
 )
 from src.util.logger import Log
 
@@ -38,7 +46,7 @@ from src.util.logger import Log
 #: 单次委派的并行上限。
 MAX_PARALLEL_SUBAGENTS = 8
 
-#: 进程内同时在跑的子代理上限。
+#: 单个会话可同时执行的子任务数。
 MAX_RUNNING_SUBAGENTS = 4
 
 #: wait 的超时下限（秒）：低于它说明调用方在做紧轮询。
@@ -70,12 +78,6 @@ class SpawnOutcome:
     result: str = ""
 
 
-def _require_task_text(value: object) -> str:
-    """校验并规范化任务描述。"""
-    spec = SubagentSpec(role_key="general", task=str(value or ""))
-    return spec.task
-
-
 def spawn_sync(
     user,
     parent_session_id: int,
@@ -86,6 +88,7 @@ def spawn_sync(
     parent_profile,
     model,
     budget_tokens: int = 0,
+    workspace: str = "private",
 ) -> int:
     """创建子代理记录（同步，供线程池调用）。
 
@@ -103,8 +106,8 @@ def spawn_sync(
         int：子代理记录主键。
 
     Raises:
-        ValueError: 任务描述过短或角色未知时抛出。
-        PermissionError: 超过并发上限时抛出。
+        ValueError: 任务描述为空或角色未知时抛出。
+        PermissionError: 父会话或运行无权访问。
     """
     spec = SubagentSpec(
         role_key=str(role_key or "general"),
@@ -113,32 +116,38 @@ def spawn_sync(
     )
     from src.apps.agent.services.configuration import execution_profile
     from src.apps.agent.subagents import SubagentRole
+    from src.apps.agent.tools.workspace import WORKSPACE_TOOLS
+
+    if workspace not in ("private", "shared_read", "shared_write"):
+        raise ValueError("工作区共享方式无效")
 
     configured=execution_profile(user,spec.role_key)
-    role=SubagentRole(key=str(configured["role_key"]),display_name=str(configured["name"]),prompt=str(configured["system_prompt"]),max_risk_level="write",description=str(configured["description"]))
+    role = BUILTIN_ROLES.get(str(configured["role_key"])) or SubagentRole(
+        key=str(configured["role_key"]), display_name=str(configured["name"]),
+        prompt=str(configured["system_prompt"]), max_risk_level="write",
+        description=str(configured["description"]),
+    )
     allowed_names = allowed_tools_for(role, parent_mode=parent_profile.mode)
     if configured["tool_mode"]=="custom": allowed_names=tuple(name for name in allowed_names if name in configured["allowed_tools"])
-    if parent_profile.tool_catalog: allowed_names=tuple(name for name in allowed_names if name in parent_profile.tool_catalog)
+    if parent_profile.tool_catalog is not None: allowed_names=tuple(name for name in allowed_names if name in parent_profile.tool_catalog)
     if parent_profile.skill_state.allowed_tool_names is not None:
         allowed_names = tuple(name for name in allowed_names if name in parent_profile.skill_state.allowed_tool_names)
 
-    from django.db import transaction
-
     from src.apps.agent.models import AgentSession
 
-    # 计数与创建放在同一事务、并锁住父会话行：
-    # 不加锁时两个 worker 并发 spawn 会各自看到 3 个运行中、都通过检查，
-    # 实际跑到 5 个——上限形同虚设。锁会话行而不是全局锁，是因为并发上限
-    # 的业务语义本来就是"一个会话最多同时跑几个子代理"。
+    if workspace != "private":
+        excluded = {
+            tool.name for tool in WORKSPACE_TOOLS
+            if tool.name == "workspace_share" or workspace == "shared_read" and tool.risk_level.value != "read"
+        }
+        allowed_names = tuple(name for name in allowed_names if name not in excluded)
+
     with transaction.atomic():
-        parent=AgentSession.objects.select_for_update().filter(pk=parent_session_id,user=user,state="open").first()
-        if parent is None: raise PermissionError("父会话不存在或无权访问")
-        running = AgentSubagent.objects.filter(status=SubagentStatus.RUNNING).count()
-        if running >= MAX_RUNNING_SUBAGENTS:
-            raise PermissionError(
-                f"进程内已有 {running} 个子代理在运行（上限 {MAX_RUNNING_SUBAGENTS}），"
-                "请先等待或回收已有的"
-            )
+        parent = AgentSession.objects.select_for_update().filter(pk=parent_session_id, user=user, state="open").first()
+        if parent is None:
+            raise PermissionError("父会话不存在或无权访问")
+        if parent_run_id is not None and not parent.runs.filter(pk=parent_run_id).exists():
+            raise PermissionError("运行不属于当前会话")
 
         # 子代理有自己的会话：它的全部轨迹落在那里，父会话时间线不被污染。
         child_session = repo.create_session(
@@ -151,7 +160,7 @@ def spawn_sync(
             parent_session_id=parent_session_id,
             child_session=child_session,
             role_key=role.key,
-            role_prompt=role.prompt,
+            role_prompt=str(configured["system_prompt"]),
             task=spec.task,
             status=SubagentStatus.PENDING,
             budget_tokens=spec.budget_tokens,
@@ -159,6 +168,7 @@ def spawn_sync(
                 "profile":{"provider_key":configured["provider_key"],"model_name":configured["model_name"],"thinking_mode":configured["thinking_mode"],"inject_instructions":configured["inject_instructions"],"version":configured["version"]},
                 "allowed_tools": list(allowed_names),
                 "parent_mode": parent_profile.mode,
+                "workspace": workspace,
             },
         )
     Log.info(
@@ -182,7 +192,26 @@ def _builder():
     return build_agent
 
 
+_slots: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, int], asyncio.Semaphore] = WeakValueDictionary()
+
+
 async def run_subagent(subagent_id: int, *, model, parent_profile) -> None:
+    record = await _load_record(subagent_id)
+    if record is None or record.status != SubagentStatus.PENDING:
+        return
+    key = (asyncio.get_running_loop(), record.parent_session_id)
+    slots = _slots.setdefault(key, asyncio.Semaphore(MAX_RUNNING_SUBAGENTS))
+    try:
+        async with slots:
+            await _execute_subagent(subagent_id, model=model, parent_profile=parent_profile)
+    except asyncio.CancelledError:
+        await _finish(subagent_id, SubagentStatus.CANCELLED, "")
+        raise
+    except Exception as error:
+        await _finish(subagent_id, SubagentStatus.FAILED, "", error=str(error))
+
+
+async def _execute_subagent(subagent_id: int, *, model, parent_profile) -> None:
     """执行一个子代理任务并把结果写回记录。
 
     Args:
@@ -201,22 +230,20 @@ async def run_subagent(subagent_id: int, *, model, parent_profile) -> None:
         return
     child_session_id = record.child_session_id
 
-    await _transition(record.pk, SubagentStatus.RUNNING)
-    # 子代理的第一条消息就是委派任务本身：它的会话从这一条开始。
-    await asyncio.to_thread(
-        repo.append_message, child_session_id, role="user", content=record.task,
-    )
+    if not await checkpoint_io(_claim, record):
+        return
 
     allowed_names = tuple(
         str(item) for item in (record.metadata or {}).get("allowed_tools", ())
     )
-    accumulated: list[str] = []
+    cursor = 0
     try:
         # 子代理复用父代理的模型与权限上限，但角色提示词与工具集是自己的。
         # 模型对象必须由调用方传入：子代理与父代理共用同一供应商配置，
         # 自己再解析一次会引入"父用 A、子用 B"的口径漂移。
         if model is None:
             raise ValueError("子代理运行缺少模型对象（调用方必须传入）")
+        window = parent_profile.context_window if isinstance(parent_profile, AgentProfile) else 0
         configured=record.metadata.get("profile",{})
         if configured.get("provider_key"):
             from src.apps.agent.llm import resolve_model
@@ -231,14 +258,27 @@ async def run_subagent(subagent_id: int, *, model, parent_profile) -> None:
                 str(configured.get("model_name") or ""),
             )
             resolved=await asyncio.to_thread(resolve_model,str(configured["provider_key"]),str(configured["model_name"]),purpose="subagent",options={"thinking_mode":str(configured["thinking_mode"])})
-            model=resolved.model
+            window = resolved.context_window
+            model = resolved.model
         instructions=parent_profile.configuration_instructions if configured.get("inject_instructions",True) else ""
+        from src.apps.agent.tools.modes import PermissionMode
+        from src.apps.agent.tools.registry import find_tool
+        from src.apps.agent.tools.base import RiskLevel
+
+        effective_mode = parent_profile.mode
+        if effective_mode in PermissionMode.WRITE_ALLOWED and not any(
+            (registered := find_tool(name)) and registered.spec.risk_level != RiskLevel.READ
+            for name in allowed_names
+        ):
+            effective_mode = PermissionMode.READ_ONLY
         profile = AgentProfile.of(
             tool_catalog=parent_profile.tool_catalog,
             configuration_instructions=instructions,
             username=parent_profile.username,
+            language=parent_profile.language,
+            persona_instructions=parent_profile.persona_instructions,
             is_superuser=parent_profile.is_superuser,
-            mode=parent_profile.mode,
+            mode=effective_mode,
             allowed_nodes=parent_profile.allowed_nodes,
             user=parent_profile.user,
             user_id=parent_profile.user_id,
@@ -246,6 +286,17 @@ async def run_subagent(subagent_id: int, *, model, parent_profile) -> None:
             has_two_factor=False,  # 子代理不持有二次验证状态：系统级操作必拒
             model=model,
         )
+        def authorize(tool):
+            if not _active_child(record.pk, parent_profile.user_id).exists():
+                return False
+            if _corrections(record, cursor).exists():
+                return False
+            parent_check = parent_profile.tool_authorizer if isinstance(parent_profile, AgentProfile) else None
+            return parent_check is None or parent_check(tool)
+
+        shared = record.metadata.get("workspace", "private") != "private"
+        profile = replace(profile, tool_authorizer=authorize, context_window=window,
+                          shared_workspace_id=record.parent_session_id if shared else None)
         # `_builder()` 返回 (agent, profile)：后者带上构建期输入（工具数、
         # 角色提示词）。必须用它作为 deps，否则子代理的提示词缺角色段。
         agent, profile = _builder()(
@@ -264,51 +315,120 @@ async def run_subagent(subagent_id: int, *, model, parent_profile) -> None:
             session_id=int(child_session_id) if child_session_id else None,
             purpose="subagent",
         ):
-            result = await agent.run(
-                record.task, deps=profile,
-                usage_limits=UsageLimits(total_tokens_limit=record.budget_tokens or None),
-            )
-        text = str(result.output or "")
-        accumulated.append(text)
-
-        truncated = text[:MAX_RESULT_CHARS]
-        await _finish(record.pk, SubagentStatus.COMPLETED, truncated)
-        await asyncio.to_thread(
-            repo.append_message, child_session_id, role="assistant", content=text,
-        )
-        Log.info(f"[Agent] 子代理完成 id={subagent_id} chars={len(text)}")
+            usage = None
+            history = []
+            prompt = record.task
+            while True:
+                if not await _active_child(record.pk, parent_profile.user_id).aexists():
+                    await _finish(record.pk, SubagentStatus.CANCELLED, "")
+                    return
+                changes = [item async for item in _corrections(record, cursor)]
+                if changes:
+                    cursor = changes[-1].seq
+                    prompt = "\n\n".join([prompt, *(item.content_redacted for item in changes)]).strip()
+                    profile = replace(profile, steering_seq=cursor)
+                options = {"message_history": history, "usage": usage} if history else {}
+                result = await agent.run(
+                    prompt, deps=profile, **options,
+                    usage_limits=UsageLimits(total_tokens_limit=record.budget_tokens or None),
+                )
+                text = sanitize_text(str(result.output or ""))
+                if await checkpoint_io(_complete_or_continue, record, cursor, text, profile.tool_call_log):
+                    return
+                usage = result.usage
+                history = result.all_messages()
+                prompt = ""
     except asyncio.CancelledError:
-        await _finish(record.pk, SubagentStatus.CANCELLED, "".join(accumulated))
         Log.info(f"[Agent] 子代理被中断 id={subagent_id}")
         raise
     except Exception as error:  # noqa: BLE001 - 失败要落记录而不是炸父代理
-        Log.exception(f"[Agent] 子代理失败 id={subagent_id}: {error}")
+        Log.error(f"[Agent] 子代理失败 id={subagent_id}: {sanitize_text(str(error))}")
         await _finish(
-            record.pk, SubagentStatus.FAILED, "".join(accumulated),
+            record.pk, SubagentStatus.FAILED, "",
             error=str(error),
         )
 
 
 async def _load_record(subagent_id: int) -> AgentSubagent | None:
     """加载子代理记录。"""
-    return await asyncio.to_thread(
+    return await checkpoint_io(
         AgentSubagent.objects.select_related("parent_session").filter(pk=subagent_id).first,
     )
 
 
-async def _transition(subagent_id: int, target: str) -> None:
-    """推进子代理状态（带状态机校验）。"""
-    def _update():
-        """加载记录、校验状态机后推进状态并递增版本号。"""
-        record = AgentSubagent.objects.filter(pk=subagent_id).first()
-        if record is None:
-            raise ValueError(f"子代理不存在: {subagent_id}")
-        subagent_status_transition(record.status, target, depth=1, max_depth=1)
-        record.status = target
-        record.version = record.version + 1
-        record.save(update_fields=["status", "version", "updated_at"])
+async def checkpoint_io(operation, *args):
+    for delay in (0.01, 0.03, 0.1, None):
+        try:
+            return await sync_to_async(operation)(*args)
+        except OperationalError as error:
+            if delay is None or "locked" not in str(error).lower():
+                raise
+            await asyncio.sleep(delay)
 
-    await asyncio.to_thread(_update)
+
+@transaction.atomic
+def _claim(record):
+    if not AgentSubagent.objects.filter(pk=record.pk, status=SubagentStatus.PENDING).update(
+        status=SubagentStatus.RUNNING, version=F("version") + 1, updated_at=timezone.now(),
+    ):
+        return False
+    repo.append_message(record.child_session_id, role="user", content=record.task)
+    return True
+
+
+def _active_child(child_id, user_id):
+    return AgentSubagent.objects.filter(
+        pk=child_id, status=SubagentStatus.RUNNING, parent_session__user_id=user_id,
+        parent_session__state="open", child_session__state="open", child_session__user_id=user_id,
+    ).exclude(parent_run__status__in=(RunStatus.CANCELLED, RunStatus.FAILED))
+
+
+def _corrections(record, cursor):
+    return AgentMessage.objects.filter(
+        session_id=record.child_session_id, role="user", metadata__child_steer=True, seq__gt=cursor,
+    ).order_by("seq")
+
+
+@transaction.atomic
+def steer_child(child_id, user_id, session_id, *, content, request_id):
+    record = AgentSubagent.objects.select_for_update().filter(
+        pk=child_id, parent_session_id=session_id, parent_session__user_id=user_id,
+        parent_session__state="open", child_session__user_id=user_id, child_session__state="open",
+    ).first()
+    if not record:
+        raise PermissionError("子代理不存在或无权访问")
+    text = sanitize_text(content.strip())
+    if not text or not request_id.strip():
+        raise ValueError("指令和请求编号不能为空")
+    key = "child:" + sha256(f"{child_id}:{request_id}".encode()).hexdigest()
+    message = AgentMessage.objects.filter(session_id=record.child_session_id, idempotency_key=key).first()
+    if message:
+        if message.content_redacted != text:
+            raise repo.VersionConflict("请求编号已用于另一条指令")
+    else:
+        if record.status not in (SubagentStatus.PENDING, SubagentStatus.RUNNING):
+            raise repo.VersionConflict("子代理已结束")
+        message = repo.append_message(record.child_session_id, role="user", content=text,
+                                      idempotency_key=key, metadata={"child_steer": True})
+    return {"subagent_id": child_id, "seq": message.seq}
+
+
+@transaction.atomic
+def _complete_or_continue(record, cursor, text, calls):
+    current = AgentSubagent.objects.select_for_update().filter(pk=record.pk).first()
+    if not current or current.status != SubagentStatus.RUNNING:
+        return True
+    if _corrections(current, cursor).exists():
+        return False
+    if not _active_child(current.pk, record.parent_session.user_id).exists():
+        current.status = SubagentStatus.CANCELLED
+    else:
+        current.status = SubagentStatus.COMPLETED
+        current.result_redacted = text[:MAX_RESULT_CHARS]
+        repo.append_message(current.child_session_id, role="assistant", content=text, tool_calls=calls)
+    current.version += 1
+    current.save(update_fields=["status", "result_redacted", "version", "updated_at"])
+    return True
 
 
 async def _finish(
@@ -336,12 +456,14 @@ async def _finish(
     payload = {
         "status": status,
         "result_redacted": str(result or "")[:MAX_RESULT_CHARS],
-        "error_message": str(error or ""),
+        "error_message": sanitize_text(str(error or "")),
     }
 
     def _update():
         """执行更新，返回受影响行数。"""
-        return AgentSubagent.objects.filter(pk=subagent_id).update(**payload)
+        return AgentSubagent.objects.filter(
+            pk=subagent_id, status__in=(SubagentStatus.RUNNING, SubagentStatus.PENDING),
+        ).update(**payload, version=F("version") + 1, updated_at=timezone.now())
 
     for attempt in range(2):
         try:
@@ -372,6 +494,7 @@ async def spawn_and_wait(
     parent_profile,
     model,
     budget_tokens: int = 0,
+    workspace: str = "private",
 ) -> SpawnOutcome:
     """创建并阻塞等待子代理完成。
 
@@ -395,14 +518,18 @@ async def spawn_and_wait(
         task=task,
         parent_profile=parent_profile,
         model=model,
-        budget_tokens=budget_tokens,
+        budget_tokens=budget_tokens, workspace=workspace,
     )
-    task_handle = asyncio.create_task(
-        run_subagent(subagent_id, model=model, parent_profile=parent_profile),
+    task_handle = Context().run(
+        asyncio.create_task, run_subagent(subagent_id, model=model, parent_profile=parent_profile),
     )
     _running[subagent_id] = task_handle
     task_handle.add_done_callback(lambda _t: _running.pop(subagent_id, None))
-    await task_handle
+    try:
+        await task_handle
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            raise
     record = await _load_record(subagent_id)
     status = record.status if record else SubagentStatus.FAILED
     result = record.result_redacted if record else ""
@@ -419,6 +546,7 @@ async def spawn_background(
     parent_profile,
     model,
     budget_tokens: int = 0,
+    workspace: str = "private",
 ) -> SpawnOutcome:
     """创建并后台执行。
 
@@ -434,10 +562,10 @@ async def spawn_background(
         task=task,
         parent_profile=parent_profile,
         model=model,
-        budget_tokens=budget_tokens,
+        budget_tokens=budget_tokens, workspace=workspace,
     )
-    task_handle = asyncio.create_task(
-        run_subagent(subagent_id, model=model, parent_profile=parent_profile),
+    task_handle = Context().run(
+        asyncio.create_task, run_subagent(subagent_id, model=model, parent_profile=parent_profile),
     )
     _running[subagent_id] = task_handle
     task_handle.add_done_callback(lambda _t: _running.pop(subagent_id, None))
@@ -473,7 +601,7 @@ async def wait_subagent(
         )
 
     task_handle = _running.get(subagent_id)
-    if task_handle is None:
+    if task_handle is None or task_handle.get_loop() is not asyncio.get_running_loop():
         # 没有本地任务：记录存在但未在跑（进程重启过）。按记录状态返回。
         return SpawnOutcome(
             subagent_id=subagent_id, status=record.status, result=record.result_redacted,
@@ -481,6 +609,9 @@ async def wait_subagent(
 
     try:
         await asyncio.wait_for(asyncio.shield(task_handle), timeout=effective)
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            raise
     except asyncio.TimeoutError:
         refreshed = await _load_record(subagent_id)
         return SpawnOutcome(
@@ -497,7 +628,7 @@ async def wait_subagent(
     )
 
 
-def list_subagents(parent_session_id) -> list[dict[str, object]]:
+def list_subagents(parent_session_id, *, user_id: int) -> list[dict[str, object]]:
     """列出某会话的全部子代理及状态。
 
     Args:
@@ -507,7 +638,7 @@ def list_subagents(parent_session_id) -> list[dict[str, object]]:
         list[dict[str, object]]：每项含 id / role / status / 任务摘要 / 结果摘要。
     """
     records = AgentSubagent.objects.filter(
-        parent_session_id=parent_session_id,
+        parent_session_id=parent_session_id, parent_session__user_id=user_id,
     ).order_by("-id")[:50]
     return [
         {
@@ -523,16 +654,13 @@ def list_subagents(parent_session_id) -> list[dict[str, object]]:
 
 
 async def interrupt_subagent(subagent_id: int) -> bool:
-    """中断一个在跑的子代理。
-
-    Returns:
-        bool：本进程内有任务被取消返回 True；已结束或不在本进程返回 False。
-    """
+    updated = await AgentSubagent.objects.filter(
+        pk=subagent_id, status__in=(SubagentStatus.PENDING, SubagentStatus.RUNNING),
+    ).aupdate(status=SubagentStatus.CANCELLED, version=F("version") + 1, updated_at=timezone.now())
     task_handle = _running.get(int(subagent_id))
-    if task_handle is None or task_handle.done():
-        return False
-    task_handle.cancel()
-    return True
+    if updated and task_handle and not task_handle.done() and not task_handle.get_loop().is_closed():
+        task_handle.get_loop().call_soon_threadsafe(task_handle.cancel)
+    return bool(updated)
 
 
 __all__ = [

@@ -183,8 +183,10 @@ def _validate_action_payload(action: str, raw: dict) -> tuple[dict | None, str |
     return None, "不支持的文件操作"
 
 
-def _write_file_audit(request: HttpRequest, user_id: int, node: Node, action: str, payload: dict) -> None:
-    """按动作类型写文件操作审计：读操作走访问日志，写操作走审计记录。"""
+def _write_file_audit(request: HttpRequest, user_id: int, node: Node, action: str, payload: dict, *, succeeded: bool = True) -> None:
+    """保留敏感文件读取、失败尝试和实际写操作；成功浏览目录不留操作审计。"""
+    if succeeded and action == "list":
+        return
     target = payload.get("path") or payload.get("target_dir") or "-"
     if action == "rename":
         target = f"{target} -> {payload.get('target_path', '-')}"
@@ -265,7 +267,7 @@ def execute_file_action(request: HttpRequest, *, node_uuid: str, action: str) ->
         Log.error(f"节点文件管理 RPC 异常 node={node.uuid} action={normalized_action}: {exc}")
         return api_fail(message="节点文件操作执行失败", code="FILE_RPC_ERROR", http_status=502)
 
-    _write_file_audit(request, user_id, node, normalized_action, validated_payload)
+    _write_file_audit(request, user_id, node, normalized_action, validated_payload, succeeded=bool(result.get("ok")))
     if not result.get("ok"):
         return api_fail(
             message=str(result.get("error") or "节点文件操作失败"),

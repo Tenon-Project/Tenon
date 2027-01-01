@@ -19,3 +19,4 @@ class PluginConfig(AppConfig):
             from src.apps.plugin.core.guarded_object_factory import validate_guarded_storage_startup
             validate_guarded_storage_startup()
         from src.apps.plugin.services.gateway import jobs as _gateway_jobs  # noqa: F401
+        from src.apps.plugin.services import install_snapshots as _snapshot_jobs  # noqa: F401

@@ -54,54 +54,71 @@ service CommandExecutionService {
   }
 }
 
+// 集群命令执行请求（execute:run_shell）。
 message RunShellRequest {
+  // 命令任务 UUID（用于结果关联与中止）。
   string task_uuid = 1;
+  // 要执行的命令（shell 命令字符串）。
   string shell = 2;
+  // 执行工作目录。
   string base_path = 3;
   string request_id = 4;
 }
 
+// 命令执行流式输出帧。
 message RunShellOutputFrame {
   string event_kind = 1; // "start" | "output" | "stdout_chunk" | "result" | "stop"
   string task_uuid = 2;
   string request_id = 3;
   string stream = 4; // "stdout" | "stderr"
+  // 输出序号（用于排序与去重）。
   uint64 seq = 5;
   bytes chunk = 6;
   string line = 7;
   int32 code = 8;
   bool has_code = 9;
   string error = 10;
+  // Unix 时间戳（秒）。
   double timestamp = 11;
 }
 
+// 中止命令执行请求（execute:run_shell_abort / execute:stop）。
 message AbortShellRequest {
   string task_uuid = 1;
   string request_id = 2;
 }
 
+// 单次命令执行请求（node:exec_shell_single）。
 message ExecShellSingleRequest {
   string request_id = 1;
+  // 要执行的命令（shell 命令字符串）。
   string shell = 2;
+  // 执行工作目录。
   string base_path = 3;
   uint32 timeout_seconds = 4;
+  // 是否捕获标准输出。
   bool capture_stdout = 5;
+  // 最大回传输出行数（超出后截断）。
   uint32 max_output_lines = 6;
 }
 
+// 单次命令流式输出帧。
 message ExecShellSingleFrame {
   string event_kind = 1; // "output" | "completed"
   string request_id = 2;
   string stream = 3; // "stdout" | "stderr"
+  // 输出序号（用于排序与去重）。
   uint64 seq = 4;
   bytes payload = 5;
   int32 exit_code = 6;
   bool has_exit_code = 7;
   int64 finished_at = 8;
+  // 输出是否因超出 max_output_lines 被截断。
   bool truncated = 9;
   string error = 10;
 }
 
+// 定时任务管理动作。
 enum ScheduledTaskAction {
   SCHEDULED_TASK_ACTION_UNSPECIFIED = 0;
   SCHEDULED_TASK_ACTION_ADD = 1;
@@ -109,6 +126,7 @@ enum ScheduledTaskAction {
   SCHEDULED_TASK_ACTION_RELOAD = 3;
 }
 
+// 定时任务管理请求（task:add / task:remove / task:reload）。
 message ManageScheduledTaskRequest {
   ScheduledTaskAction action = 1;
   tenon.common.v1.ScheduledTaskSpec task = 2;

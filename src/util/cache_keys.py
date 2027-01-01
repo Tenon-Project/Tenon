@@ -4,6 +4,8 @@ from hashlib import sha256
 
 # 节点
 CACHE_KEY_NODE_USAGE = "NodeUsageData"
+CACHE_KEY_UNKNOWN_OUTPUT_WARNING = "sm:node:unknown-execution-output-warning"
+CACHE_TTL_UNKNOWN_OUTPUT_WARNING = 60
 CACHE_KEY_NODE_PROCESS_LIST = "node_process_list"
 CACHE_PREFIX_NODE_SAFE_FLAGS = "node_safe_flags:"
 CACHE_PREFIX_NODE_CAPABILITIES = "node_capabilities:"
@@ -113,6 +115,13 @@ CACHE_TTL_RUNTIME_EVENT_NONCE = 90
 CACHE_PREFIX_HOST_PROCESS_STATE = "sm:host_process:state:"
 CACHE_TTL_HOST_PROCESS_STATE = 120
 
+# 插件运行时版本修订号与静态鉴权轻量缓存（owner=apps.plugin）：
+# - CACHE_KEY_PLUGIN_RUNTIME_REV: 跨进程单调递增修订号，插件启用/禁用/重载/升级立即递增；丢失回退 0，自动回源重建。
+# - CACHE_PREFIX_PLUGIN_STATIC_USER: 静态资源请求的用户活跃+会话轻量校验缓存（短 TTL 5s，禁用/撤权/踢下线立即删除）。
+CACHE_KEY_PLUGIN_RUNTIME_REV = "sm:plugin:runtime_rev"
+CACHE_PREFIX_PLUGIN_STATIC_USER = "sm:plugin:static_user:"
+CACHE_TTL_PLUGIN_STATIC_USER = 5
+
 # 插件本地服务跨进程注册（owner=apps.plugin.core.port_adapters）：
 # 子进程由某进程（如独立 worker）成功启动后登记 host/port/pid，供其他
 # 进程（如 django）跨进程代理、查询状态与请求停止。Redis 仅存观测态，
@@ -133,7 +142,6 @@ CACHE_PREFIX_JWT_BLACKLIST = "jwt_blacklist_"
 # 用户
 CACHE_KEY_INIT_EMAIL_VERIFY = "init_user_email_verify"
 CACHE_KEY_USER_TEMP_LIMIT = "user_temp_limit"
-CACHE_KEY_USER_DISABLED = "user_disabled"
 CACHE_KEY_LOGIN_DEVICE_TOUCH = "login_device_touch"
 CACHE_KEY_PASSWORD_RESET_EMAIL = "password_reset:email"
 CACHE_KEY_PASSWORD_RESET_RATE = "password_reset:rate"
@@ -437,3 +445,27 @@ CACHE_CHANNEL_GW_SVC_NOTIFY = "sm:gw:svc:notify"
 CACHE_PREFIX_GW_SVC_AUTH_RATE = "sm:gw:svc:rate:"
 CACHE_TTL_GW_SVC_AUTH_RATE = 60
 
+
+# 训练派发物理 GPU 索引的受控节点采集。
+CACHE_PREFIX_NODE_GPU_INDEX_RESULT = "sm:node:gpu_index:result:"
+CACHE_PREFIX_NODE_GPU_INDEX_PENDING = "sm:node:gpu_index:pending:"
+CACHE_PREFIX_NODE_GPU_INDEX_SLOT = "sm:node:gpu_index:slot:"
+CACHE_TTL_NODE_GPU_INDEX_RESULT = 60
+CACHE_TTL_NODE_GPU_INDEX_PENDING = 60
+CACHE_TTL_NODE_GPU_INDEX_SLOT = 60
+
+# 通用业务日志多后端存储（owner=core.business_logs）
+CACHE_STREAM_BUSINESS_LOGS = "sm:gateway:logs:v1"
+CACHE_STREAM_BUSINESS_LOGS_DLQ = "sm:gateway:logs:v1:dlq"
+CACHE_GROUP_BUSINESS_LOGS = "log-writers-v1"
+CACHE_KEY_BUSINESS_LOGS_ROUTING = "sm:business_logs:routing:v1"
+CACHE_TTL_BUSINESS_LOGS_ROUTING = 30
+CACHE_PREFIX_BUSINESS_LOGS_PROBE = "sm:business_logs:probe:"
+CACHE_TTL_BUSINESS_LOGS_PROBE = 300
+CACHE_PREFIX_BUSINESS_LOGS_SEARCH = "sm:business_logs:search:"
+CACHE_TTL_BUSINESS_LOGS_SEARCH = 600
+CACHE_KEY_BUSINESS_LOGS_DELETION_REV = "sm:business_logs:deletion_rev:v1"
+CACHE_TTL_BUSINESS_LOGS_DELETION_REV = 60
+CACHE_KEY_BUSINESS_LOGS_HEALTH = "sm:business_logs:health:v1"
+CACHE_TTL_BUSINESS_LOGS_HEALTH = 60
+CACHE_CHANNEL_BUSINESS_LOGS_ROUTING_NOTIFY = "sm:business_logs:routing:notify"

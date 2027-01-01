@@ -14,7 +14,7 @@ from src.apps.node_manager.workers import (
     start_gateway_stream_consumers,
     stop_gateway_stream_consumers,
 )
-from src.apps.workers.runtime import DEFAULT_STANDALONE_QUEUES
+from src.apps.workers.runtime import DEFAULT_STANDALONE_QUEUES, worker_queue_lanes
 from src.apps.workers.runner import WorkerRunner
 from src.apps.workers.task_queue import get_all_handlers
 
@@ -109,10 +109,11 @@ class Command(BaseCommand):
 
         runners = []
         threads = []
-        for queue in queues:
+        for queue, lane in worker_queue_lanes(queues):
             runner = WorkerRunner(queue, handlers, poll_timeout=poll_timeout)
             runners.append(runner)
-            t = threading.Thread(target=runner.run, name=f"worker-{queue}", daemon=True)
+            name = f"worker-{queue}" if lane == 1 else f"worker-{queue}-{lane}"
+            t = threading.Thread(target=runner.run, name=name, daemon=True)
             threads.append(t)
             t.start()
 

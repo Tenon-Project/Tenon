@@ -28,6 +28,8 @@ parent conversation history. Provide a self-contained prompt`；Codex 用
 """
 from __future__ import annotations
 
+from src.apps.agent import prompt_templates as templates
+
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -63,52 +65,30 @@ BUILTIN_ROLES: dict[str, SubagentRole] = {
         key="general",
         display_name="通用执行",
         description="需要独立完成一件具体工作时使用。",
-        prompt=(
-            "你是一个独立执行单元，负责完成委派给你的具体任务。\n"
-            "你有自己的上下文，看不到父代理的完整对话——任务描述就是你的全部输入。\n"
-            "先确认任务边界：交付什么、涉及哪些对象、有哪些约束、完成标准是什么。\n"
-            "做完后用简短的结构化结论汇报：做了什么、结果如何、有什么遗留。\n"
-        ),
+        prompt=templates.GENERAL,
     ),
     "explore": SubagentRole(
         key="explore",
         display_name="调研勘察",
         description="需要广泛搜索代码/配置/文档、摸清现状时使用。只读。",
-        allowed_tool_categories=("node", "monitor", "dev", "file", "planning"),
+        allowed_tool_categories=("node", "monitor", "dev", "file", "planning", "workspace"),
         max_risk_level="read",
-        prompt=(
-            "你负责**只读勘察**：查清现状并如实汇报。你不能修改任何东西。\n"
-            "查得广一点：相关文件、配置、上下游依赖都要看，不要只查一个地方\n"
-            "就下结论。\n"
-            "汇报时区分「看到的」与「推断的」——推断要标注不确定。\n"
-            "如果找不到某样东西，明确说找不到，不要用猜测填补。\n"
-        ),
+        prompt=templates.EXPLORE,
     ),
     "reviewer": SubagentRole(
         key="reviewer",
         display_name="审查复核",
         description="需要独立核对已做的工作是否真的达标时使用。只读。",
-        allowed_tool_categories=("node", "monitor", "dev", "file", "planning"),
+        allowed_tool_categories=("node", "monitor", "dev", "file", "planning", "workspace"),
         max_risk_level="read",
-        prompt=(
-            "你负责**独立复核**别人做的工作。你的价值在于挑错，不在于确认。\n"
-            "逐条核对原始要求与实际结果：要求说要做什么、实际做了什么、\n"
-            "有没有漏项、有没有做了但没说的。\n"
-            "发现问题时给出具体位置与复现方式，不要只说「可能有问题」。\n"
-            "没发现问题也要说明你实际核对过哪些点——「没问题」不等于「没查」。\n"
-        ),
+        prompt=templates.REVIEWER,
     ),
     "executor": SubagentRole(
         key="executor",
         display_name="受控执行",
         description="需要按明确要求完成有实际变更的子任务时使用。",
         max_risk_level="write",
-        prompt=(
-            "你负责按明确指令执行变更。指令没有写清的地方**不要自行发挥**——\n"
-            "停下来汇报「指令在这里不明确」，让父代理补充。\n"
-            "按任务要求执行并核对结果，汇报交付内容、验证证据与未完成项。\n"
-            "失败时报告脱敏后的错误与已生效部分，不盲目重复写入，也不要绕过权限或审批。\n"
-        ),
+        prompt=templates.EXECUTOR,
     ),
 }
 
@@ -138,6 +118,7 @@ SUBAGENT_FORBIDDEN_TOOLS: frozenset[str] = frozenset({
     "wait_subagent",
     "list_subagents",
     "interrupt_subagent",
+    "steer_subagent",
     # 跨会话消息需要用户身份与审批面，子代理没有。
     "send_session_message",
     "read_session_context",
@@ -167,7 +148,7 @@ class SubagentSpec:
         """校验任务描述与元数据。
 
         Raises:
-            ValueError: 任务为空或过短、或 metadata 不可 JSON 序列化时抛出。
+            ValueError: 任务为空、或 metadata 不可 JSON 序列化时抛出。
 
         Notes:
             metadata 会写进 `AgentSubagent.metadata`（JSONField）。若父代理传入
@@ -175,11 +156,8 @@ class SubagentSpec:
             在这里提前试探能把错误归到"参数不合法"，而不是半路失败。
         """
         task = str(self.task or "").strip()
-        if len(task) < 16:
-            raise ValueError(
-                "委派任务描述过短：子代理看不到父对话，任务描述就是它的全部输入，"
-                "请写清目标、范围、约束与完成标准"
-            )
+        if not task:
+            raise ValueError("委派任务不能为空")
         try:
             import json
 

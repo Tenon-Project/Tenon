@@ -83,14 +83,15 @@ def test_sftp_capability_requires_declared_permission(host_settings, tmp_path):
             ))
 
 
-def test_sftp_capability_binds_plugin_namespace_and_returns_connection(host_settings, tmp_path):
+@pytest.mark.parametrize("remaining", [10_000_000, None])
+def test_sftp_capability_binds_plugin_namespace_and_returns_connection(host_settings, tmp_path, remaining):
     """有权限时只返回连接信息，前缀绑定调用插件命名空间。"""
     gateway = _make_gateway(
         plugin_id='training-core', plugin_dir=tmp_path / 'plugin',
         data_dir=tmp_path / 'data', permissions=('host.sftp.upload',),
     )
     gateway._object_storage_port = lambda: SimpleNamespace(
-        remaining_bucket_bytes=lambda _plugin_id: 10_000_000,
+        remaining_bucket_bytes=lambda _plugin_id: remaining,
     )
     gateway._audit_sftp_credential = lambda **kwargs: None
     with _invocation():
@@ -103,6 +104,7 @@ def test_sftp_capability_binds_plugin_namespace_and_returns_connection(host_sett
     assert result['password']
     record = credentials.get_credential(result['username'])
     assert record is not None
+    assert record.quota_size == 1000
     assert record.plugin_id == 'training-core'
     assert record.storage_prefix == 'plugin/training-core/datasets/p/d/v1/'
     assert credentials.validate_credential(result['username'], result['password']) is not None

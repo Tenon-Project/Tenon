@@ -33,6 +33,12 @@ class QuotaMountCheckTests(unittest.IsolatedAsyncioTestCase):
 class NodeInstallerApiTests(BaseTestCase):
     """节点安装 API 的配置渲染、任务创建与权限校验测试。"""
 
+
+    def setUp(self):
+        super().setUp()
+        from src.apps.node_manager.tests.registered_agent_release import register_ordinary_release
+        register_ordinary_release(self)
+
     def test_render_config_rejects_display_name_as_uuid(self):
         """节点显示名不是合法 UUID 时配置渲染必须拒绝。"""
         from src.apps.node_manager.services.node_installer.config_writer import render_config_toml

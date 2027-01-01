@@ -10,7 +10,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 
 // NodeLifecycleControlService 承载下行控制类动作（配置推送、自升级、断连、远程桌面）。
 service NodeLifecycleControlService {
-  // node:init_config
+  // node:init_config 下发初始化配置。
   rpc PushInitConfig(PushInitConfigRequest) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -21,7 +21,7 @@ service NodeLifecycleControlService {
     };
   }
 
-  // node:upgrade
+  // node:upgrade 触发节点自升级。
   rpc TriggerAgentUpgrade(TriggerAgentUpgradeRequest) returns (TriggerAgentUpgradeResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -32,7 +32,7 @@ service NodeLifecycleControlService {
     };
   }
 
-  // node:close
+  // node:close 断开节点连接。
   rpc DisconnectNode(DisconnectNodeControlRequest) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -43,7 +43,7 @@ service NodeLifecycleControlService {
     };
   }
 
-  // remote_desktop:prepare -> remote_desktop:ready / remote_desktop:error
+  // remote_desktop:prepare -> remote_desktop:ready / remote_desktop:error 准备远程桌面会话。
   rpc PrepareRemoteDesktop(PrepareRemoteDesktopRequest) returns (PrepareRemoteDesktopResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -54,7 +54,7 @@ service NodeLifecycleControlService {
     };
   }
 
-  // remote_desktop:close
+  // remote_desktop:close 关闭远程桌面会话。
   rpc CloseRemoteDesktop(CloseRemoteDesktopRequest) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -66,15 +66,19 @@ service NodeLifecycleControlService {
   }
 }
 
+// 初始化配置下发请求。
 message PushInitConfigRequest {
   tenon.gateway.v1.NodeInitConfig init_config = 1;
 }
 
+// 节点自升级请求：升级包、依赖清单与 wheelhouse 均配套 SHA-256 校验。
 message TriggerAgentUpgradeRequest {
   string request_id = 1;
   string version = 2;
   string install_dir = 3;
+  // Python 虚拟环境目录。
   string venv_dir = 4;
+  // 升级后重启的系统服务名。
   string service_name = 5;
   string source_url = 6;
   string source_sha256 = 7;
@@ -82,9 +86,11 @@ message TriggerAgentUpgradeRequest {
   string requirements_sha256 = 9;
   string wheelhouse_url = 10;
   string wheelhouse_sha256 = 11;
+  // pip 安装会话令牌（经 Go 网关 pip 入口受控安装依赖）。
   string pip_session_token = 12;
 }
 
+// 自升级触发响应。
 message TriggerAgentUpgradeResponse {
   string request_id = 1;
   string status = 2; // "started" | "failed"
@@ -92,21 +98,27 @@ message TriggerAgentUpgradeResponse {
   string error = 4;
 }
 
+// 断开节点连接请求。
 message DisconnectNodeControlRequest {
+  // 断开原因说明。
   string reason = 1;
 }
 
+// 远程桌面会话准备请求。
 message PrepareRemoteDesktopRequest {
   string session_id = 1;
+  // 会话访问令牌。
   string token = 2;
   string protocol = 3; // "rdp" | "vnc"
   string target_host = 4;
   uint32 target_port = 5;
   string node_relay_url = 6;
   string verify_url = 7;
+  // 会话有效期（秒）。
   uint32 ttl = 8;
 }
 
+// 远程桌面准备响应。
 message PrepareRemoteDesktopResponse {
   string session_id = 1;
   bool ready = 2;
@@ -116,6 +128,7 @@ message PrepareRemoteDesktopResponse {
   string msg = 6;
 }
 
+// 远程桌面会话关闭请求。
 message CloseRemoteDesktopRequest {
   string session_id = 1;
 }

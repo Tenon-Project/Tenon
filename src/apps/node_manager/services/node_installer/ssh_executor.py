@@ -359,6 +359,31 @@ class SshSession:
             duration_ms=int((time.monotonic() - start) * 1000),
         )
 
+    async def put_apk_transport(self, root: str, arch: str) -> None:
+        """Write only the immutable release's architecture-specific apk fetcher to a private scope."""
+        from .apk_ssh import dir_ok
+        from .apk_fetch_artifact import descriptor
+        if not dir_ok(root) or self._needs_sudo_stdin():
+            raise ValueError("APK 传输器需要已登记的私有目录与免交互 SSH")
+        binary,digest=await asyncio.to_thread(descriptor,arch)
+        path=root+"/bin/wget"
+        cmd=self._wrap_command(f"umask 077; set -C; cat >{path} && printf '%s  %s\\n' {digest} {path} | sha256sum -c - >/dev/null && chmod 0500 {path}")
+        if isinstance(self.conn,_ParamikoConn):
+            def put():
+                stdin,stdout,stderr=self.conn.client.exec_command(cmd,timeout=30)
+                try:
+                    stdin.channel.sendall(binary);stdin.channel.shutdown_write()
+                    return stdout.channel.recv_exit_status()
+                finally:
+                    stdin.close();stdout.close();stderr.close()
+            status=await asyncio.wait_for(asyncio.to_thread(put),35)
+        else:
+            async def put():
+                result=await self.conn.run(cmd,input=binary,encoding=None,check=False,timeout=30)
+                return result.exit_status
+            status=await asyncio.wait_for(put(),35)
+        if status!=0:raise ValueError("目标未确认受信 APK 传输器")
+
     async def _stream_script(self, command: str, emit: Callable[[InstallStepResult], Awaitable[None]], *, stdin_text: str | None = None) -> InstallStepResult:
         """流式执行安装脚本，按批回传脱敏进度输出并隐藏私钥块。
 

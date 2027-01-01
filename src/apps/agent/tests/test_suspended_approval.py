@@ -412,7 +412,7 @@ async def test_rejected_approval_is_not_resumed(owner: User) -> None:
 
 
 def test_continuation_prompt_marks_source_as_system() -> None:
-    """续跑提示词必须标注"系统回执"，避免模型把工具输出归因给用户。
+    """续跑提示词必须标注"Host receipt"，避免模型把工具输出归因给用户。
 
     工具返回值若伪装成用户发言，模型会在后续推理里把观测结果说成
     "用户告诉我…"，事实来源就此错位。
@@ -420,17 +420,17 @@ def test_continuation_prompt_marks_source_as_system() -> None:
     from src.apps.agent.services.chat import _continuation_prompt
 
     approved = _continuation_prompt("reboot_node", {"ok": True}, approved=True)
-    assert "系统回执" in approved
-    assert "不是用户发言" in approved
+    assert "Host receipt" in approved
+    assert "not a user message" in approved
     assert "reboot_node" in approved
     # 要求它继续完成任务，而不是只说"已执行"。
-    assert "继续完成" in approved
+    assert "Continue the original task" in approved
 
     denied = _continuation_prompt("reboot_node", {"error": "用户拒绝"}, approved=False)
-    assert "系统回执" in denied
-    assert "拒绝" in denied
+    assert "Host receipt" in denied
+    assert "Denied" in denied
     # 拒绝场景要明确禁止重复申请同一操作。
-    assert "不要重复申请" in denied
+    assert "Do not request the same action again" in denied
 
 
 def test_continuation_prompt_clips_oversized_payload() -> None:
@@ -440,7 +440,7 @@ def test_continuation_prompt_clips_oversized_payload() -> None:
     huge = {"data": "x" * 20000}
     prompt = _continuation_prompt("probe_tool", huge, approved=True)
 
-    assert "已截断" in prompt
+    assert "truncated" in prompt
     assert len(prompt) < 9000
 
 

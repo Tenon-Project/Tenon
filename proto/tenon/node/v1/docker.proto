@@ -9,7 +9,8 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
 
 // DockerService 完整覆盖 61 个 docker:* 动作及 node:docker_builder_prune（共 62 个 RPC）。
 service DockerService {
-  // ---- System ----
+  // ---- 系统 ----
+  // docker system df：查询磁盘空间占用。
   rpc SystemDf(DockerSystemDfRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -19,6 +20,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker system info：查询守护进程系统信息。
   rpc SystemInfo(DockerSystemInfoRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -28,6 +30,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker system version：查询版本信息。
   rpc SystemVersion(DockerSystemVersionRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -37,6 +40,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 流式订阅 Docker 守护进程事件（docker events）。
   rpc StreamEvents(DockerStreamEventsRequest) returns (stream DockerEventFrame) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -47,7 +51,8 @@ service DockerService {
     };
   }
 
-  // ---- Image ----
+  // ---- 镜像 ----
+  // docker image ls：列出镜像。
   rpc ImageList(DockerImageListRequest) returns (DockerImageListResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -57,6 +62,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker image inspect：检查镜像详情。
   rpc ImageInspect(DockerImageInspectRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -66,6 +72,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker image history：查看镜像构建历史。
   rpc ImageHistory(DockerImageHistoryRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -75,6 +82,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker image pull：拉取镜像（可携带仓库凭据）。
   rpc ImagePull(DockerImagePullRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -84,6 +92,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 构建镜像：节点从 context_url 拉取构建上下文后执行 docker build。
   rpc ImageBuild(DockerImageBuildRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -93,6 +102,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker image rm：删除镜像。
   rpc ImageRemove(DockerImageRemoveRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -102,6 +112,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker image tag：为镜像打标签。
   rpc ImageTag(DockerImageTagRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -111,6 +122,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker image prune：清理未使用镜像。
   rpc ImagePrune(DockerPruneRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -121,7 +133,8 @@ service DockerService {
     };
   }
 
-  // ---- Container ----
+  // ---- 容器 ----
+  // docker container ls：列出容器。
   rpc ContainerList(DockerContainerListRequest) returns (DockerContainerListResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -131,6 +144,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container inspect：检查容器详情。
   rpc ContainerInspect(DockerContainerIdRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -140,6 +154,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container stats：查询容器资源占用。
   rpc ContainerStats(DockerContainerStatsRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -149,6 +164,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 流式读取容器日志（支持偏移续读）。
   rpc ContainerLogs(DockerContainerLogsRequest) returns (stream DockerContainerLogChunk) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -158,6 +174,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 创建容器（支持托管工作区、代码仓库与数据集挂载）。
   rpc ContainerCreate(DockerContainerCreateRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -167,6 +184,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container start：启动容器。
   rpc ContainerStart(DockerContainerIdRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -176,6 +194,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container stop：停止容器（timeout 为优雅停止等待秒数）。
   rpc ContainerStop(DockerContainerTimeoutRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -185,6 +204,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container restart：重启容器。
   rpc ContainerRestart(DockerContainerTimeoutRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -194,6 +214,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container kill：发送信号终止容器。
   rpc ContainerKill(DockerContainerKillRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -203,6 +224,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container pause：暂停容器。
   rpc ContainerPause(DockerContainerIdRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -212,6 +234,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container unpause：恢复容器。
   rpc ContainerUnpause(DockerContainerIdRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -221,6 +244,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container rm：删除容器。
   rpc ContainerRemove(DockerContainerRemoveRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -230,6 +254,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container rename：重命名容器。
   rpc ContainerRename(DockerContainerRenameRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -239,6 +264,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker container update：更新容器运行时配置。
   rpc ContainerUpdate(DockerContainerUpdateRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -248,6 +274,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker exec：在容器内执行命令。
   rpc ContainerExec(DockerContainerExecRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -258,7 +285,8 @@ service DockerService {
     };
   }
 
-  // ---- Network ----
+  // ---- 网络 ----
+  // docker network ls：列出网络。
   rpc NetworkList(DockerNetworkListRequest) returns (DockerNetworkListResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -268,6 +296,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker network inspect：检查网络详情。
   rpc NetworkInspect(DockerNetworkIdRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -277,6 +306,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker network create：创建网络。
   rpc NetworkCreate(DockerNetworkCreateRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -286,6 +316,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker network rm：删除网络。
   rpc NetworkRemove(DockerNetworkIdRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -295,6 +326,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker network connect：将容器接入网络。
   rpc NetworkConnect(DockerNetworkConnectRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -304,6 +336,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker network disconnect：将容器移出网络。
   rpc NetworkDisconnect(DockerNetworkDisconnectRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -313,6 +346,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker network prune：清理未使用网络。
   rpc NetworkPrune(DockerPruneRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -323,7 +357,8 @@ service DockerService {
     };
   }
 
-  // ---- Volume ----
+  // ---- 卷 ----
+  // docker volume ls：列出卷。
   rpc VolumeList(DockerVolumeListRequest) returns (DockerVolumeListResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -333,6 +368,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker volume inspect：检查卷详情。
   rpc VolumeInspect(DockerVolumeIdRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -342,6 +378,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker volume create：创建卷。
   rpc VolumeCreate(DockerVolumeCreateRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -351,6 +388,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker volume rm：删除卷。
   rpc VolumeRemove(DockerVolumeRemoveRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -360,6 +398,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker volume prune：清理未使用卷。
   rpc VolumePrune(DockerPruneRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -371,6 +410,7 @@ service DockerService {
   }
 
   // ---- Compose ----
+  // 列出 Compose 项目。
   rpc ComposeList(DockerComposeListRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -380,6 +420,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose ps：查看项目容器状态。
   rpc ComposePs(DockerComposeProjectRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -389,6 +430,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose logs：查看项目日志。
   rpc ComposeLogs(DockerComposeLogsRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -398,6 +440,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose config：渲染合并后的 Compose 配置。
   rpc ComposeConfig(DockerComposeProjectRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -407,6 +450,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 保存 Compose 配置文件内容。
   rpc ComposeSave(DockerComposeSaveRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -416,6 +460,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose up：启动项目。
   rpc ComposeUp(DockerComposeUpRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -425,6 +470,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose down：停止并移除项目。
   rpc ComposeDown(DockerComposeDownRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -434,6 +480,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose start：启动项目内服务。
   rpc ComposeStart(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -443,6 +490,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose stop：停止项目内服务。
   rpc ComposeStop(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -452,6 +500,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose restart：重启项目内服务。
   rpc ComposeRestart(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -461,6 +510,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose pull：拉取项目镜像。
   rpc ComposePull(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -470,6 +520,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose build：构建项目镜像。
   rpc ComposeBuild(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -479,6 +530,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // docker compose rm：移除项目内服务容器。
   rpc ComposeRm(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -488,6 +540,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 删除 Compose 项目。
   rpc ComposeDelete(DockerComposeDeleteRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -498,7 +551,8 @@ service DockerService {
     };
   }
 
-  // ---- Config / Daemon ----
+  // ---- 配置 / 守护进程 ----
+  // 读取守护进程配置（daemon.json）。
   rpc ConfigGet(DockerConfigGetRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -508,6 +562,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 更新守护进程配置（daemon.json）。
   rpc ConfigUpdate(DockerDaemonConfigRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -517,6 +572,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 校验守护进程配置。
   rpc ConfigValidate(DockerDaemonConfigRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -526,6 +582,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 重载守护进程配置。
   rpc ConfigReload(DockerConfigActionRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -535,6 +592,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 重启 Docker 守护进程服务。
   rpc ConfigRestartService(DockerConfigActionRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -545,7 +603,8 @@ service DockerService {
     };
   }
 
-  // ---- Registry / Workspace / Builder ----
+  // ---- 仓库 / 工作区 / 构建器 ----
+  // 将面板仓库账户凭据同步到节点 Docker 认证配置。
   rpc RegistrySync(DockerRegistrySyncRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -555,6 +614,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 按预签名 URL 将文件拉取到托管工作区目录。
   rpc WorkspaceCollect(DockerWorkspaceCollectRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -564,6 +624,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 删除托管工作区。
   rpc WorkspaceRemove(DockerWorkspaceRemoveRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -573,6 +634,7 @@ service DockerService {
       audit_category: "node.docker"
     };
   }
+  // 清理 BuildKit 构建缓存（对应 node:docker_builder_prune）。
   rpc BuilderPrune(DockerBuilderPruneRequest) returns (DockerResultResponse) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -596,52 +658,67 @@ message DockerResultResponse {
   string message = 8;
 }
 
+// 系统磁盘占用查询请求。
 message DockerSystemDfRequest {
   string request_id = 1;
 }
 
+// 系统信息查询请求。
 message DockerSystemInfoRequest {
   string request_id = 1;
 }
 
+// 版本信息查询请求。
 message DockerSystemVersionRequest {
   string request_id = 1;
 }
 
+// 事件流订阅请求。
 message DockerStreamEventsRequest {
   string request_id = 1;
+  // 起始时间（Unix 秒）。
   int64 since = 2;
+  // 截止时间（Unix 秒）。
   int64 until = 3;
   uint32 window = 4;
   uint32 limit = 5;
   tenon.common.v1.JsonFallback filters = 6;
 }
 
+// Docker 事件帧。
 message DockerEventFrame {
   string request_id = 1;
+  // 事件时间（Unix 秒）。
   int64 time = 2;
   string type = 3;
   string action = 4;
+  // 原始事件（JSON）。
   tenon.common.v1.JsonFallback raw_event = 5;
 }
 
+// 镜像列表请求。
 message DockerImageListRequest {
   string request_id = 1;
+  // 是否列出全部镜像（含中间层）。
   bool all = 2;
 }
 
+// 镜像摘要。
 message DockerImageSummary {
   string id = 1;
   string short_id = 2;
   repeated string tags = 3;
   map<string, string> labels = 4;
   string created = 5;
+  // 镜像大小（字节）。
   uint64 size = 6;
+  // 虚拟大小（字节）。
   uint64 virtual_size = 7;
   string architecture = 8;
   string os = 9;
 }
 
+// 镜像列表响应。
 message DockerImageListResponse {
   string request_id = 1;
   bool ok = 2;
@@ -649,50 +726,63 @@ message DockerImageListResponse {
   repeated DockerImageSummary images = 4;
 }
 
+// 镜像检查请求。
 message DockerImageInspectRequest {
   string request_id = 1;
   string image = 2;
 }
 
+// 镜像构建历史请求。
 message DockerImageHistoryRequest {
   string request_id = 1;
   string image = 2;
 }
 
+// 镜像拉取请求。
 message DockerImagePullRequest {
   string request_id = 1;
   string repository = 2;
   string tag = 3;
   tenon.common.v1.RegistryAuth registry_auth = 4;
+  // 关联的面板仓库账户 ID。
   uint64 registry_account_id = 5;
 }
 
+// 仓库登录凭据。
 message DockerRegistryLogin {
   string server = 1;
   string username = 2;
   string password = 3;
 }
 
+// 镜像构建请求。
 message DockerImageBuildRequest {
   string request_id = 1;
+  // 构建上下文下载地址。
   string context_url = 2;
   string dockerfile = 3;
   string image = 4;
   string repository = 5;
   string tag = 6;
+  // 构建超时（秒）。
   uint32 timeout = 7;
+  // 是否使用临时构建上下文。
   bool ephemeral = 8;
+  // 构建后是否推送。
   bool push = 9;
   DockerRegistryLogin registry_login = 10;
 }
 
+// 镜像删除请求。
 message DockerImageRemoveRequest {
   string request_id = 1;
   string image = 2;
   bool force = 3;
+  // 是否保留父层（不自动清理）。
   bool noprune = 4;
 }
 
+// 镜像打标签请求。
 message DockerImageTagRequest {
   string request_id = 1;
   string image = 2;
@@ -701,17 +791,20 @@ message DockerImageTagRequest {
   bool force = 5;
 }
 
+// 清理请求（镜像 / 网络 / 卷共用）。
 message DockerPruneRequest {
   string request_id = 1;
   tenon.common.v1.JsonFallback filters = 2;
 }
 
+// 容器列表请求。
 message DockerContainerListRequest {
   string request_id = 1;
   bool all = 2;
   tenon.common.v1.JsonFallback filters = 3;
 }
 
+// 容器摘要。
 message DockerContainerSummary {
   string id = 1;
   string short_id = 2;
@@ -729,6 +822,7 @@ message DockerContainerSummary {
   tenon.common.v1.JsonFallback networks = 14;
 }
 
+// 容器列表响应。
 message DockerContainerListResponse {
   string request_id = 1;
   bool ok = 2;
@@ -736,29 +830,37 @@ message DockerContainerListResponse {
   repeated DockerContainerSummary containers = 4;
 }
 
+// 按容器 ID 操作的请求。
 message DockerContainerIdRequest {
   string request_id = 1;
   string container = 2;
 }
 
+// 容器资源占用查询请求。
 message DockerContainerStatsRequest {
   string request_id = 1;
   string container = 2;
+  // 是否批量查询多个容器。
   bool batch = 3;
+  // 是否包含已停止容器。
   bool all = 4;
+  // 是否仅统计运行中容器。
   bool running_only = 5;
   uint32 limit = 6;
   tenon.common.v1.JsonFallback filters = 7;
 }
 
+// 容器日志读取请求。
 message DockerContainerLogsRequest {
   string request_id = 1;
   string container = 2;
   bool stdout = 3;
   bool stderr = 4;
+  // 从末尾读取的行数。
   uint32 tail = 5;
   bool timestamps = 6;
   bool follow = 7;
+  // 已读取位置（用于断点续读）。
   uint64 stdout_offset = 8;
   uint64 stderr_offset = 9;
   string stream = 10;
@@ -766,6 +868,7 @@ message DockerContainerLogsRequest {
   string encoding = 12; // "utf-8" | "base64"
 }
 
+// 容器日志块。
 message DockerContainerLogChunk {
   string request_id = 1;
   string stream = 2; // "stdout" | "stderr" | "combined"
@@ -776,6 +879,7 @@ message DockerContainerLogChunk {
   bool eof = 7;
 }
 
+// 容器挂载规格。
 message DockerMountSpec {
   string type = 1; // "bind" | "volume" | "managed_workspace"
   string source = 2;
@@ -783,11 +887,13 @@ message DockerMountSpec {
   string mode = 4;
 }
 
+// 托管工作区规格。
 message ManagedWorkspaceSpec {
   string workspace_id = 1;
   repeated string writable_directories = 2;
 }
 
+// 代码仓库快照引用（容器创建时挂载）。
 message CodeRepoRef {
   string snapshot_id = 1;
   string object_key = 2;
@@ -797,6 +903,7 @@ message CodeRepoRef {
   string presigned_url = 6;
 }
 
+// 数据集文件引用。
 message DatasetFileRef {
   string path = 1;
   string sha256 = 2;
@@ -804,6 +911,7 @@ message DatasetFileRef {
   string presigned_url = 4;
 }
 
+// 数据集卷引用。
 message DatasetVolumeRef {
   uint32 volume_index = 1;
   string object_key_hint = 2;
@@ -812,6 +920,7 @@ message DatasetVolumeRef {
   string presigned_url = 5;
 }
 
+// 数据集版本引用。
 message DatasetVersionRef {
   string version_id = 1;
   string content_hash = 2;
@@ -820,6 +929,7 @@ message DatasetVersionRef {
   repeated DatasetVolumeRef volumes = 5;
 }
 
+// 工作负载输入文件引用。
 message WorkloadInputFileRef {
   string path = 1;
   uint64 size_bytes = 2;
@@ -827,6 +937,7 @@ message WorkloadInputFileRef {
   string presigned_url = 4;
 }
 
+// 容器创建请求。
 message DockerContainerCreateRequest {
   string request_id = 1;
   string image = 2;
@@ -845,6 +956,7 @@ message DockerContainerCreateRequest {
   repeated string entrypoint = 15;
   map<string, string> labels = 16;
   tenon.common.v1.JsonFallback restart_policy = 17;
+  // 内存上限（Docker 风格，如 512m）。
   string mem_limit = 18;
   uint64 cpu_shares = 19;
   double cpu_limit = 20;
@@ -856,8 +968,11 @@ message DockerContainerCreateRequest {
   bool auto_remove = 26;
   repeated string cap_drop = 27;
   repeated string security_opt = 28;
+  // 根文件系统只读。
   bool read_only = 29;
+  // 进程数上限。
   int64 pids_limit = 30;
+  // 镜像缺失时是否自动拉取。
   bool pull_missing = 31;
   tenon.common.v1.RegistryAuth registry_auth = 32;
   uint64 registry_account_id = 33;
@@ -868,37 +983,46 @@ message DockerContainerCreateRequest {
   tenon.common.v1.JsonFallback options = 38;
 }
 
+// 带超时的容器操作请求（stop / restart）。
 message DockerContainerTimeoutRequest {
   string request_id = 1;
   string container = 2;
+  // 超时（秒）。
   uint32 timeout = 3;
 }
 
+// 容器终止请求。
 message DockerContainerKillRequest {
   string request_id = 1;
   string container = 2;
+  // 终止信号（如 SIGTERM）。
   string signal = 3;
 }
 
+// 容器删除请求。
 message DockerContainerRemoveRequest {
   string request_id = 1;
   string container = 2;
   bool force = 3;
+  // 是否同时删除关联卷。
   bool volumes = 4;
 }
 
+// 容器重命名请求。
 message DockerContainerRenameRequest {
   string request_id = 1;
   string container = 2;
   string new_name = 3;
 }
 
+// 容器配置更新请求。
 message DockerContainerUpdateRequest {
   string request_id = 1;
   string container = 2;
   tenon.common.v1.JsonFallback update = 3;
 }
 
+// 容器内命令执行请求。
 message DockerContainerExecRequest {
   string request_id = 1;
   string container = 2;
@@ -911,11 +1035,13 @@ message DockerContainerExecRequest {
   map<string, string> environment = 9;
 }
 
+// 网络列表请求。
 message DockerNetworkListRequest {
   string request_id = 1;
   tenon.common.v1.JsonFallback filters = 2;
 }
 
+// 网络摘要。
 message DockerNetworkSummary {
   string id = 1;
   string short_id = 2;
@@ -926,6 +1052,7 @@ message DockerNetworkSummary {
   map<string, string> labels = 7;
 }
 
+// 网络列表响应。
 message DockerNetworkListResponse {
   string request_id = 1;
   bool ok = 2;
@@ -933,17 +1060,20 @@ message DockerNetworkListResponse {
   repeated DockerNetworkSummary networks = 4;
 }
 
+// 按网络 ID 操作的请求。
 message DockerNetworkIdRequest {
   string request_id = 1;
   string network = 2;
 }
 
+// 网络创建请求。
 message DockerNetworkCreateRequest {
   string request_id = 1;
   string name = 2;
   tenon.common.v1.JsonFallback options = 3;
 }
 
+// 网络接入请求。
 message DockerNetworkConnectRequest {
   string request_id = 1;
   string network = 2;
@@ -951,6 +1081,7 @@ message DockerNetworkConnectRequest {
   tenon.common.v1.JsonFallback options = 4;
 }
 
+// 网络断开请求。
 message DockerNetworkDisconnectRequest {
   string request_id = 1;
   string network = 2;
@@ -958,11 +1089,13 @@ message DockerNetworkDisconnectRequest {
   bool force = 4;
 }
 
+// 卷列表请求。
 message DockerVolumeListRequest {
   string request_id = 1;
   tenon.common.v1.JsonFallback filters = 2;
 }
 
+// 卷摘要。
 message DockerVolumeSummary {
   string name = 1;
   string driver = 2;
@@ -972,6 +1105,7 @@ message DockerVolumeSummary {
   string created_at = 6;
 }
 
+// 卷列表响应。
 message DockerVolumeListResponse {
   string request_id = 1;
   bool ok = 2;
@@ -979,11 +1113,13 @@ message DockerVolumeListResponse {
   repeated DockerVolumeSummary volumes = 4;
 }
 
+// 按卷名操作的请求。
 message DockerVolumeIdRequest {
   string request_id = 1;
   string volume = 2;
 }
 
+// 卷创建请求。
 message DockerVolumeCreateRequest {
   string request_id = 1;
   string name = 2;
@@ -992,21 +1128,25 @@ message DockerVolumeCreateRequest {
   map<string, string> labels = 5;
 }
 
+// 卷删除请求。
 message DockerVolumeRemoveRequest {
   string request_id = 1;
   string volume = 2;
   bool force = 3;
 }
 
+// Compose 项目列表请求。
 message DockerComposeListRequest {
   string request_id = 1;
 }
 
+// Compose 项目操作请求。
 message DockerComposeProjectRequest {
   string request_id = 1;
   string project = 2;
 }
 
+// Compose 日志请求。
 message DockerComposeLogsRequest {
   string request_id = 1;
   string project = 2;
@@ -1014,55 +1154,70 @@ message DockerComposeLogsRequest {
   string service = 4;
 }
 
+// Compose 配置保存请求。
 message DockerComposeSaveRequest {
   string request_id = 1;
   string project = 2;
   string content = 3;
 }
 
+// Compose 项目启动请求。
 message DockerComposeUpRequest {
   string request_id = 1;
   string project = 2;
+  // 启动前是否先构建。
   bool build = 3;
 }
 
+// Compose 项目停止请求。
 message DockerComposeDownRequest {
   string request_id = 1;
   string project = 2;
+  // 是否同时删除卷。
   bool volumes = 3;
 }
 
+// Compose 服务操作请求。
 message DockerComposeServiceOpRequest {
   string request_id = 1;
   string project = 2;
   string service = 3;
 }
 
+// Compose 项目删除请求。
 message DockerComposeDeleteRequest {
   string request_id = 1;
   string project = 2;
+  // 删除前是否先执行 down。
   bool down = 3;
 }
 
+// 守护进程配置读取请求。
 message DockerConfigGetRequest {
   string request_id = 1;
 }
 
+// 守护进程配置请求。
 message DockerDaemonConfigRequest {
   string request_id = 1;
+  // daemon.json 原始内容。
   string daemon_json = 2;
+  // 结构化配置（JSON）。
   tenon.common.v1.JsonFallback config = 3;
 }
 
+// 守护进程配置操作请求。
 message DockerConfigActionRequest {
   string request_id = 1;
 }
 
+// 仓库账户同步请求。
 message DockerRegistrySyncRequest {
   string request_id = 1;
   repeated tenon.common.v1.RegistryAuth accounts = 2;
 }
 
+// 工作区待拉取文件规格。
 message DockerWorkspaceCollectFileSpec {
   string path = 1;
   string presigned_url = 2;
@@ -1071,6 +1226,7 @@ message DockerWorkspaceCollectFileSpec {
   string checksum_algo = 5;
 }
 
+// 工作区文件拉取请求。
 message DockerWorkspaceCollectRequest {
   string request_id = 1;
   string workspace_id = 2;
@@ -1078,12 +1234,15 @@ message DockerWorkspaceCollectRequest {
   repeated DockerWorkspaceCollectFileSpec files = 4;
 }
 
+// 工作区删除请求。
 message DockerWorkspaceRemoveRequest {
   string request_id = 1;
   string workspace_id = 2;
 }
 
+// 构建缓存清理请求。
 message DockerBuilderPruneRequest {
   string request_id = 1;
+  // 保留的构建缓存空间（GB）。
   uint32 keep_storage_gb = 2;
 }

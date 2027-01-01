@@ -151,6 +151,9 @@ def _run_sync_steps() -> SystemSyncResult:
     from src.apps.container_image.api.registry_account_manager import seed_default_docker_hub_account
     seed_default_docker_hub_account()
 
+    from src.apps.core.business_logs.routing import ensure_default_routing
+    ensure_default_routing()
+
     from src.apps.node_manager.pki.ca import ensure_active_ca, ensure_gateway_server_certificate
     from src.apps.node_manager.pki.revocation import sync_crl_to_redis
     ensure_active_ca()

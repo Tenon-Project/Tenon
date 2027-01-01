@@ -209,7 +209,7 @@ async def test_invoke_failure_emits_failed_status(actor: User) -> None:
 
     result = await invoke(_run_context(profile), q="x")
 
-    assert result.get("error")
+    assert "execution_failed" in result
     _, finished = recorded
     assert finished[0] == EventType.TOOL_CALL_FINISHED
     assert finished[1]["status"] == "failed"

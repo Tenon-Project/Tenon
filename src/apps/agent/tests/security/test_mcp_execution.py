@@ -301,10 +301,14 @@ def test_dns_capacity_is_bounded(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("url", ["http://example.com/mcp", "https://user:password@example.com/mcp"])
-def test_public_connection_rejects_plaintext_and_credential_targets(url: str) -> None:
+def test_public_connection_rejects_plaintext_and_credential_targets(url: str, monkeypatch) -> None:
     """公网解析入口拒绝明文 http 与 URL 凭据（IP 归属不做限制）。"""
     from src.apps.agent.services.mcp_transport import public_mcp_transport
 
+    from src.apps.agent.services import mcp_endpoint
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(mcp_endpoint, "resolve_outbound_url", lambda url: SimpleNamespace(scheme="http", address="8.8.8.8"))
     with pytest.raises(SSRFBlockedError):
         asyncio.run(public_mcp_transport(url))
 

@@ -652,11 +652,43 @@ def _get_authorized_plugin(req, plugin_id: str, permission: str | list):
         return None, denied
     return _get_enabled_plugin(plugin_id)
 _STATIC_ALLOWED_EXTENSIONS = frozenset({
-    '.html', '.htm', '.css', '.js', '.mjs', '.ts', '.json', '.map', '.vue',
+    '.html', '.htm', '.css', '.js', '.mjs', '.ts', '.json', '.map', '.vue', '.wasm',
     '.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp',
     '.woff', '.woff2', '.ttf', '.eot', '.otf',
     '.txt', '.md', '.xml', '.csv',
 })
+_RAW_FRONTEND_SOURCE_EXTENSIONS = frozenset({'.vue', '.ts', '.tsx', '.jsx'})
+
+
+def _production_strict_prebuilt_enabled() -> bool:
+    """生产环境强制预编译：DEBUG=False 且未显式开启开发回退时禁止回退源码编译。"""
+    import os
+    from django.conf import settings
+
+    if getattr(settings, 'DEBUG', False):
+        return os.getenv('TENON_FORCE_PREBUILT_PLUGINS', '').strip().lower() in {'1', 'true', 'yes'}
+    return True
+
+
+def _attach_frontend_build_metadata(target: dict, db_plugin, plugin_id: str) -> None:
+    """向插件列表/详情响应补充前端预编译状态、内容指纹与失败原因。"""
+    from src.apps.plugin.core.static_access_cache import get_plugin_static_meta
+
+    recorded = {}
+    if db_plugin is not None and isinstance(db_plugin.install_source, dict):
+        fb = db_plugin.install_source.get('frontend_build')
+        if isinstance(fb, dict):
+            recorded = fb
+    meta = get_plugin_static_meta(plugin_id) if plugin_id else None
+    has_prebuilt = bool(meta and meta.frontend_manifest is not None)
+    build_hash = (meta.build_hash if meta else '') or str(recorded.get('build_hash') or '')
+    status = str(recorded.get('status') or '')
+    if not status:
+        status = 'ready' if has_prebuilt else 'unknown'
+    target['frontend_build_status'] = status
+    target['frontend_build_hash'] = build_hash
+    target['frontend_build_error'] = str(recorded.get('error') or '')
+    target['frontend_has_prebuilt'] = has_prebuilt
 
 
 def _safe_plugin_static_path(base_dir: str, requested_path: str) -> str | None:
@@ -701,6 +733,7 @@ def list_plugins(req):
                 p['sandbox_confirmed'] = db_plugin.sandbox_confirmed
                 p['is_builtin'] = bool(db_plugin.is_builtin or plugin_manager.is_builtin_plugin(db_plugin.directory_name or p.get('id', '')))
                 p['icon'] = db_plugin.icon or p.get('icon', {})
+                _attach_frontend_build_metadata(p, db_plugin, p.get('id', ''))
             else:
                 p['status'] = 'unknown'
                 p['error_message'] = ''
@@ -728,6 +761,7 @@ def get_plugin_detail(req, plugin_id):
             info['accepted_agreements'] = db_plugin.accepted_agreements
             info['usage_guide'] = (db_plugin.manifest.get('usage_guide') or db_plugin.manifest.get('usage')) if db_plugin.manifest else None
             info['install_source'] = db_plugin.install_source
+            _attach_frontend_build_metadata(info, db_plugin, plugin_id)
             info['sandbox_disabled'] = db_plugin.sandbox_disabled
             info['sandbox_confirmed'] = db_plugin.sandbox_confirmed
             info['is_builtin'] = bool(db_plugin.is_builtin or plugin_manager.is_builtin_plugin(db_plugin.directory_name or plugin_id))
@@ -1940,6 +1974,25 @@ def get_login_methods(req):
     return api_success(data=methods, meta={'unavailable': unavailable})
 
 
+def _enrich_component_build_hash(component: dict) -> dict:
+    """为前端组件/配置入口补充权威的预编译内容指纹，确保无版本号变更时也能识别更新。"""
+    from src.apps.plugin.core.static_access_cache import get_plugin_static_meta
+
+    pid = str(component.get('plugin_id') or '').strip()
+    if not pid:
+        return component
+    meta = get_plugin_static_meta(pid)
+    if not meta.build_hash:
+        return component
+    return {
+        **component,
+        'frontend_build_hash': meta.build_hash,
+        'frontend_version': meta.build_hash[:16],
+        'frontend_has_prebuilt': True,
+        'api_compat_version': meta.api_compat_version,
+    }
+
+
 def get_frontend_components(req):
     """按位置或菜单返回插件前端组件，并过滤无权限项。"""
     placement = str(req.GET.get('placement') or '').strip()
@@ -1952,7 +2005,7 @@ def get_frontend_components(req):
         req_perm = component.get('required_permission') if isinstance(component, dict) else None
         if req_perm and _require_user_permission(req, req_perm):
             continue
-        visible.append(component)
+        visible.append(_enrich_component_build_hash(component) if isinstance(component, dict) else component)
     return api_success(data=visible)
 def get_config_entries(req):
     """返回启用插件的配置入口，并过滤无权限项。"""
@@ -1961,7 +2014,7 @@ def get_config_entries(req):
         denied = _require_user_permission(req, entry.get('required_permission') or PERM_CHANGE_SETTINGS)
         if denied:
             continue
-        entries.append(entry)
+        entries.append(_enrich_component_build_hash(entry) if isinstance(entry, dict) else entry)
     return api_success(data=entries)
 def get_plugin_frontend(req, plugin_id):
     """返回指定插件注册的全部前端组件。"""
@@ -1972,14 +2025,100 @@ def get_plugin_frontend(req, plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_NOT_FOUND, fallback="插件未找到"))
     all_components = plugin_manager.registry.get_all_frontend_components()
     plugin_components = [
-        {
+        _enrich_component_build_hash({
             **component,
             'plugin_id': component.get('plugin_id') or plugin_id,
             'plugin_name': component.get('plugin_name') or info.get('name') or plugin_id,
-        }
+        })
         for component in all_components.get(plugin_id, [])
     ]
     return api_success(data=plugin_components)
+
+
+def get_plugin_frontend_manifest(req, plugin_id):
+    """返回插件经过完整性校验的预编译前端产物清单；生产环境禁止缺失产物回退源码。"""
+    from src.apps.plugin.core.static_access_cache import (
+        check_user_plugin_static_permission,
+        get_plugin_static_meta,
+    )
+    from src.apps.plugin.models import Plugin as PluginModel
+
+    if req.context.principal.is_anonymous:
+        return api_fail(message=i18n_text(MSG_PLUGIN_UNAVAILABLE, fallback="未登录"), http_status=401)
+    meta = get_plugin_static_meta(plugin_id)
+    if not meta.enabled:
+        return api_fail(message=i18n_text(MSG_PLUGIN_UNAVAILABLE, fallback="插件不可用"), http_status=404)
+    if not check_user_plugin_static_permission(req.context.principal.user_id, meta):
+        return api_fail(message=i18n_text(MSG_PERMISSION_DENIED, fallback="权限不足"), http_status=403)
+
+    strict = _production_strict_prebuilt_enabled()
+    if meta.frontend_manifest is None:
+        db_plugin = PluginModel.objects.filter(name=plugin_id).only('install_source').first()
+        recorded = (db_plugin.install_source or {}).get('frontend_build', {}) if db_plugin and isinstance(db_plugin.install_source, dict) else {}
+        err = str(recorded.get('error') or '插件前端尚未预编译或构建产物校验失败')
+        if strict:
+            return api_fail(
+                message=err,
+                code='PLUGIN_FRONTEND_NOT_BUILT',
+                http_status=503,
+                data={
+                    'plugin_id': plugin_id,
+                    'production_strict': True,
+                    'build_status': str(recorded.get('status') or 'missing'),
+                    'error': err,
+                },
+            )
+        return api_success(data={
+            'plugin_id': plugin_id,
+            'prebuilt': False,
+            'production_strict': False,
+            'build_status': str(recorded.get('status') or 'missing'),
+            'error': err,
+        })
+
+    return api_success(data={
+        **meta.frontend_manifest,
+        'prebuilt': True,
+        'production_strict': strict,
+        'version': meta.version,
+        'api_compat_version': meta.api_compat_version,
+    })
+
+
+def get_plugin_runtime_state(req):
+    """返回当前所有已启用插件的构建指纹与用户权限版本，供前端复核更新与撤权。"""
+    from src.apps.plugin.services.runtime_events import build_runtime_state_snapshot
+
+    if req.context.principal.is_anonymous:
+        return api_fail(message="未登录", http_status=401)
+    return api_success(data=build_runtime_state_snapshot(req.context.principal.user_id))
+
+
+def issue_plugin_runtime_events_ticket(req):
+    """签发插件运行时更新与撤权 SSE 流的一次性短期票据。"""
+    from src.apps.plugin.services.runtime_events import (
+        PLUGIN_RUNTIME_STREAM_PATH,
+        PLUGIN_RUNTIME_STREAM_PURPOSE,
+    )
+    from src.util.ticketUtils import issue_ws_ticket
+
+    if req.context.principal.is_anonymous or not req.context.principal.user_id:
+        return api_fail(message="未登录", http_status=401)
+    jwt_payload = req.jwt_payload
+    ticket = issue_ws_ticket(
+        payload={
+            "user_id": req.context.principal.user_id,
+            "username": req.context.principal.username,
+            "access_exp": jwt_payload.exp,
+            "auth_session_id": jwt_payload.session_id,
+        },
+        path=PLUGIN_RUNTIME_STREAM_PATH,
+        purpose=PLUGIN_RUNTIME_STREAM_PURPOSE,
+    )
+    return api_success(data={
+        'ticket': ticket,
+        'stream_path': PLUGIN_RUNTIME_STREAM_PATH,
+    })
 
 
 def get_dashboard_modules(req):
@@ -2121,42 +2260,72 @@ def update_plugin_config(req, plugin_id):
     payload['changed'] = changed
     return api_success(data=payload)
 def get_plugin_static(req, plugin_id, file_path):
-    """提供插件前端静态资源文件，支持 ETag 协商缓存与匿名下载票据。"""
+    """提供插件前端静态资源文件（带轻量化受控缓存、权限撤销检查与生产预编译门禁）。"""
     import os
-    from django.http import FileResponse, HttpResponseNotFound
+    from django.http import FileResponse, HttpResponseForbidden, HttpResponseNotFound, HttpResponseNotModified
+    from src.apps.plugin.core.static_access_cache import (
+        check_user_plugin_static_permission,
+        get_plugin_static_meta,
+    )
     from src.util.ticketUtils import consume_download_ticket
+
+    used_ticket = False
     if req.context.principal.is_anonymous:
         ticket = req.GET.get("download_ticket", "")
         if not consume_download_ticket(ticket):
             return HttpResponseNotFound()
-    if not _plugin_is_enabled(plugin_id):
+        used_ticket = True
+
+    meta = get_plugin_static_meta(plugin_id)
+    if not meta.enabled or not meta.plugin_dir:
         return HttpResponseNotFound()
-    # 内置插件位于 src/plugins（含分组嵌套），统一经管理器双根解析定位目录
-    resolved_dir, _is_builtin = plugin_manager.resolve_plugin_dir(plugin_id)
-    if not resolved_dir:
-        return HttpResponseNotFound()
-    frontend_dir = os.path.join(resolved_dir, 'frontend')
-    # component_path 可能包含 frontend/ 前缀，而 frontend_dir 已指向 frontend 子目录，
-    # 去除多余前缀避免路径重复
+
+    if not used_ticket and not check_user_plugin_static_permission(req.context.principal.user_id, meta):
+        return HttpResponseForbidden()
+
+    frontend_dir = os.path.join(meta.plugin_dir, 'frontend')
     if file_path.startswith('frontend/') or file_path.startswith('frontend\\'):
         file_path = file_path[len('frontend/'):]
-    safe_path = _safe_plugin_static_path(frontend_dir, file_path)
-    if not safe_path:
+    normalized_rel = file_path.replace('\\', '/').lstrip('/')
+
+    # 生产环境强制预编译：禁止请求未编译的 .vue / .ts 源码文件，杜绝回退源码编译。
+    is_dist_asset = normalized_rel.startswith('dist/')
+    _, raw_ext = os.path.splitext(normalized_rel)
+    if _production_strict_prebuilt_enabled() and not is_dist_asset and raw_ext.lower() in _RAW_FRONTEND_SOURCE_EXTENSIONS:
         return HttpResponseNotFound()
-    if not os.path.isfile(safe_path):
+
+    safe_path = _safe_plugin_static_path(frontend_dir, normalized_rel)
+    if not safe_path or not os.path.isfile(safe_path):
         return HttpResponseNotFound()
+
+    # 对于位于 dist/ 且在已验证 manifest 文件索引中的内容指纹产物，采用强 sha256 ETag 与受控私有缓存。
+    manifest_files = (meta.frontend_manifest or {}).get('files') if isinstance(meta.frontend_manifest, dict) else None
+    dist_rel = normalized_rel[len('dist/'):] if is_dist_asset else ''
+    hashed_meta = manifest_files.get(dist_rel) if isinstance(manifest_files, dict) and dist_rel else None
+    if is_dist_asset:
+        if not isinstance(hashed_meta, dict) or not hashed_meta.get("sha256"):
+            return HttpResponseNotFound()
+        requested = req.GET.get("h")
+        if requested and requested != meta.build_hash[:12]:
+            return HttpResponseNotFound()
+
     try:
         stat = os.stat(safe_path)
     except OSError:
         return HttpResponseNotFound()
-    etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+
+    if isinstance(hashed_meta, dict) and hashed_meta.get('sha256'):
+        etag = f'"{hashed_meta["sha256"]}"'
+        cache_control = 'private, max-age=300, must-revalidate'
+    else:
+        etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        cache_control = 'no-cache'
+
     last_modified = formatdate(stat.st_mtime, usegmt=True)
     if_none_match = str(req.META.get('HTTP_IF_NONE_MATCH') or '').strip()
     if if_none_match and (if_none_match == etag or if_none_match == f'W/{etag}' or if_none_match == '*'):
-        from django.http import HttpResponseNotModified
-
         not_modified = HttpResponseNotModified()
-        not_modified['Cache-Control'] = 'no-cache'
+        not_modified['Cache-Control'] = cache_control
         not_modified['ETag'] = etag
         not_modified['Last-Modified'] = last_modified
         return not_modified
@@ -2164,12 +2333,11 @@ def get_plugin_static(req, plugin_id, file_path):
     file_handle = open(safe_path, 'rb')
     try:
         response = FileResponse(file_handle)
-        # 插件静态资源（SFC、i18n 等）URL 带稳定版本参数；若允许浏览器启发式缓存，
-        # 插件升级或源码修改后客户端可能长期拿到旧内容。``no-cache`` 强制每次重新
-        # 校验，配合 ETag / Last-Modified 返回 304，而不是直接复用旧响应。
-        response['Cache-Control'] = 'no-cache'
+        response['Cache-Control'] = cache_control
         response['ETag'] = etag
         response['Last-Modified'] = last_modified
+        if raw_ext.lower() == '.wasm':
+            response['Content-Type'] = 'application/wasm'
         return response
     except Exception:
         file_handle.close()

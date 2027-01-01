@@ -28,7 +28,10 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         response = Mock(status_code=200)
         middleware = APICallCounterMiddleware(lambda req: response)
 
-        with patch("src.middleware.APICallCounterMiddleware.cache.add", side_effect=RuntimeError("redis down")):
+        with (
+            patch("src.middleware.APICallCounterMiddleware._api_count_redis_client", return_value=None),
+            patch("src.middleware.APICallCounterMiddleware.cache.add", side_effect=RuntimeError("redis down")),
+        ):
             result = middleware(request)
 
         self.assertIs(result, response)
@@ -128,17 +131,19 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
 
         with (
             patch("src.middleware.APICallCounterMiddleware.time.time", return_value=600.0),
+            patch("src.middleware.APICallCounterMiddleware._api_count_redis_client", return_value=None),
             patch("src.middleware.APICallCounterMiddleware._pending_redis_client", return_value=redis_client),
             patch("src.middleware.APICallCounterMiddleware._persist_to_tdengine") as mock_persist,
         ):
             middleware(request)
             middleware(request)
 
-        minute = 10
-        self.assertEqual(cache.get(module._api_count_key("all", minute)), 2)
-        self.assertEqual(cache.get(module._api_count_key(request.path, minute)), 2)
-        self.assertEqual(redis_client.zadd.call_count, 2)
-        mock_persist.assert_not_called()
+            # LocMemCache 也使用 time.time 计算 TTL；读取应处于同一个逻辑时钟。
+            minute = 10
+            self.assertEqual(cache.get(module._api_count_key("all", minute)), 2)
+            self.assertEqual(cache.get(module._api_count_key(request.path, minute)), 2)
+            self.assertEqual(redis_client.zadd.call_count, 2)
+            mock_persist.assert_not_called()
 
     def test_object_tickets_share_an_anonymous_counter_and_index_entry(self):
         """对象票据路径应归并到同一匿名计数与索引条目。"""

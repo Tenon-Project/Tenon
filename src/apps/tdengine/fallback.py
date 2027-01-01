@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import json
 import math
+from time import monotonic
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from typing import Iterable
 
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import transaction
+from django.db import connections, transaction
 from django.db import models as django_models
 from django.db.models import Q, QuerySet
 from django.forms.models import model_to_dict
@@ -65,6 +66,43 @@ _TELEMETRY_MODELS = {
     'st_node_accelerator_process': TelemetryAcceleratorProcess,
     'st_plugin_metric': TelemetryPluginMetric,
 }
+# Cap materialized rows at the database boundary; never return a truncated
+# history as if it were complete.
+MAX_FALLBACK_QUERY_ROWS = 100_000
+
+
+class TelemetryFallbackLimitExceeded(RuntimeError):
+    """The history window exceeds the bounded fallback query budget."""
+
+
+def _bounded_rows(queryset):
+    """Bound query rows and PostgreSQL execution time without changing session defaults."""
+    alias = queryset.db
+    connection = connections[alias]
+    deadline = monotonic() + 2.0
+
+    def read():
+        for index, row in enumerate(queryset[:MAX_FALLBACK_QUERY_ROWS + 1].iterator(chunk_size=2000)):
+            if index == MAX_FALLBACK_QUERY_ROWS or monotonic() >= deadline:
+                raise TelemetryFallbackLimitExceeded("历史遥测范围过大，请缩小查询时间或节点范围")
+            yield row
+
+    if connection.vendor != "postgresql":
+        yield from read()
+        return
+    with transaction.atomic(using=alias):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT setting::integer FROM pg_settings WHERE name = 'statement_timeout'")
+            previous = cursor.fetchone()[0]
+            budget = min(previous, 2000) if previous else 2000
+            cursor.execute("SELECT set_config('statement_timeout', %s, true)", [str(budget)])
+        # On failure the enclosing atomic block restores the prior setting by
+        # rolling back its own transaction or savepoint.
+        yield from read()
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT set_config('statement_timeout', %s, true)", [str(previous)])
+
+
 TELEMETRY_SERIES_FIELDS = {
     'st_node_usage': ('node_uuid',),
     'st_node_cpu_core': ('node_uuid', 'core_index'),
@@ -114,7 +152,7 @@ def query_telemetry(
     if not any(field in scope_fields and value for field, _, value in filters):
         scope = '/'.join(sorted(scope_fields))
         raise RuntimeError(f'TDengine 降级期间 {super_table} 查询缺少 {scope} 作用域筛选')
-    return [row for row in queryset.order_by('ts', 'id').values(*fields)
+    return [row for row in _bounded_rows(queryset.order_by('ts', 'id').values(*fields))
             if all(row[field] in choices for field, choices in exact_filters)]
 
 
@@ -188,8 +226,15 @@ def write_node_usage_batch(
             一条全零 usage 行，回迁后按同 ts 覆盖 TDengine 的真实 usage 数据。
 
     Returns:
-        bool: 恒为 True（失败会抛异常由调用方处理）。
+        bool: 写入主库返回 True，已配置 TDengine 时丢弃历史采样返回 False。
     """
+    from src.apps.tdengine import degradation
+    if degradation.is_tdengine_enabled():
+        degradation.record_history_drop(
+            node_usage=int(write_usage_row), cpu_core=len(cpu_cores or ()),
+            network=len(network_io or {}), accelerator=len(accelerators or ()),
+        )
+        return False
     ts = _ms_or_now(timestamp)
     if write_usage_row:
         TelemetryNodeUsage.objects.update_or_create(
@@ -273,6 +318,10 @@ def write_accelerator_process_batch(node_uuid: str, samples: list[dict]) -> int:
     Returns:
         成功写入或覆盖的采样条数。
     """
+    from src.apps.tdengine import degradation
+    if degradation.is_tdengine_enabled():
+        degradation.record_history_drop(accelerator_process=len(samples or ()))
+        return 0
     written = 0
     with transaction.atomic():
         for sample in samples or []:
@@ -495,7 +544,7 @@ def query_node_usage(
     )
     if bucket_ms and bucket_ms > 0:
         buckets: dict[int, list[float]] = {}
-        for row in rows.iterator(chunk_size=2000):
+        for row in _bounded_rows(rows):
             bts = _bucket_ts(row["ts"], bucket_ms)
             acc = buckets.get(bts)
             if acc is None:
@@ -538,7 +587,7 @@ def query_node_usage(
             })
         return result
     result = []
-    for row in rows:
+    for row in _bounded_rows(rows):
         row["timestamp"] = _ms_to_iso(row.get("ts", 0))
         result.append(row)
     return result
@@ -573,7 +622,7 @@ def query_cpu_core_usage(
     )
     if bucket_ms and bucket_ms > 0:
         buckets: dict[tuple[int, int], list[float]] = {}
-        for row in rows.iterator(chunk_size=2000):
+        for row in _bounded_rows(rows):
             key = (_bucket_ts(row["ts"], bucket_ms), int(row["core_index"]))
             acc = buckets.get(key)
             if acc is None:
@@ -585,7 +634,7 @@ def query_cpu_core_usage(
             {"ts": bts, "core_index": core_index, "usage": acc[1] / acc[0]}
             for (bts, core_index), acc in sorted(buckets.items())
         ]
-    return list(rows)
+    return list(_bounded_rows(rows))
 
 
 def query_network_usage(
@@ -617,7 +666,7 @@ def query_network_usage(
     )
     if bucket_ms and bucket_ms > 0:
         buckets: dict[tuple[int, str], list[float]] = {}
-        for row in rows.iterator(chunk_size=2000):
+        for row in _bounded_rows(rows):
             key = (_bucket_ts(row["ts"], bucket_ms), str(row["port_name"]))
             acc = buckets.get(key)
             if acc is None:
@@ -635,7 +684,7 @@ def query_network_usage(
             }
             for (bts, port_name), acc in sorted(buckets.items())
         ]
-    return list(rows)
+    return list(_bounded_rows(rows))
 
 
 def query_accelerator_usage(
@@ -671,7 +720,7 @@ def query_accelerator_usage(
     )
     if bucket_ms and bucket_ms > 0:
         buckets: dict[tuple[int, str], dict] = {}
-        for row in rows.iterator(chunk_size=2000):
+        for row in _bounded_rows(rows):
             key = (_bucket_ts(row["ts"], bucket_ms), str(row["accelerator_id"]))
             entry = buckets.get(key)
             if entry is None:
@@ -714,7 +763,7 @@ def query_accelerator_usage(
                 "power": (sums["power"] / counts["power"]) if counts["power"] else None,
             })
         return result
-    return list(rows)
+    return list(_bounded_rows(rows))
 
 
 def _multi_uuid_filter(node_uuids, queryset):
@@ -752,12 +801,10 @@ def query_node_usage_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]
         .order_by("ts", "node_uuid")
     )
     ordered = _multi_uuid_filter(node_uuids, rows)
-    return list(
-        ordered.values(
-            "ts", "node_uuid", "cpu_usage", "memory_used", "swap_used",
-            "disk_io_read", "disk_io_write", "loadavg_1m", "loadavg_5m", "loadavg_15m",
-        )
-    )
+    return list(_bounded_rows(ordered.values(
+        "ts", "node_uuid", "cpu_usage", "memory_used", "swap_used",
+        "disk_io_read", "disk_io_write", "loadavg_1m", "loadavg_5m", "loadavg_15m",
+    )))
 
 
 def query_cpu_core_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
@@ -776,7 +823,7 @@ def query_cpu_core_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
         TelemetryCpuCoreUsage.objects.filter(ts__gte=int(start_ms), ts__lte=int(end_ms)).order_by(
             "ts", "node_uuid", "core_index"),
     )
-    return list(ordered.values("ts", "node_uuid", "core_index", "usage"))
+    return list(_bounded_rows(ordered.values("ts", "node_uuid", "core_index", "usage")))
 
 
 def query_network_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
@@ -795,7 +842,7 @@ def query_network_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
         TelemetryNetworkUsage.objects.filter(ts__gte=int(start_ms), ts__lte=int(end_ms)).order_by(
             "ts", "node_uuid", "port_name"),
     )
-    return list(ordered.values("ts", "node_uuid", "port_name", "bytes_sent", "bytes_recv"))
+    return list(_bounded_rows(ordered.values("ts", "node_uuid", "port_name", "bytes_sent", "bytes_recv")))
 
 
 def query_accelerator_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
@@ -815,13 +862,13 @@ def query_accelerator_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict
             ts__gte=int(start_ms), ts__lte=int(end_ms),
         ).order_by("ts", "node_uuid", "accelerator_id"),
     )
-    return list(
+    return list(_bounded_rows(
         ordered.values(
             "ts", "node_uuid", "accelerator_id", "accelerator_type", "vendor", "name",
             "usage", "memory_total", "memory_used", "memory_usage",
             "temperature", "power", "device_index",
         )
-    )
+    ))
 
 
 def query_accelerator_process(node_uuid: str, start_ms: int, end_ms: int) -> list[dict]:
@@ -835,7 +882,7 @@ def query_accelerator_process(node_uuid: str, start_ms: int, end_ms: int) -> lis
     Returns:
         按 ``ts``、``accelerator_id``、``pid`` 升序排列的行字典列表。
     """
-    return list(
+    return list(_bounded_rows(
         TelemetryAcceleratorProcess.objects.filter(
             node_uuid=str(node_uuid), ts__gte=int(start_ms), ts__lte=int(end_ms),
         )
@@ -845,7 +892,7 @@ def query_accelerator_process(node_uuid: str, start_ms: int, end_ms: int) -> lis
             "container_id", "gpu_mem_used_bytes", "sm_util_pct", "enc_util_pct",
             "dec_util_pct", "job_id_hint",
         )
-    )
+    ))
 
 
 def query_plugin_metrics(
@@ -879,14 +926,14 @@ def query_plugin_metrics(
     )
     if entity_id:
         queryset = queryset.filter(entity_id=entity_id)
-    return list(
+    return list(_bounded_rows(
         queryset
         .order_by("ts", "sequence")
         .values(
             "ts", "plugin_id", "project_id", "stream", "entity_id",
             "metric_name", "sequence", "numeric_value", "source", "partition",
         )
-    )
+    ))
 
 
 def get_last_node_usage(node_uuid: str) -> dict | None:
@@ -1024,8 +1071,12 @@ def write_disk_health_batch(
         timestamp: 采样时间；缺省取当前 UTC 时刻。
 
     Returns:
-        恒为 True。
+        写入主库返回 True，已配置 TDengine 时丢弃历史采样返回 False。
     """
+    from src.apps.tdengine import degradation
+    if degradation.is_tdengine_enabled():
+        degradation.record_history_drop(disk_health=len(samples or ()))
+        return False
     ts = _ms_or_now(timestamp)
     for sample in samples or []:
         if not isinstance(sample, dict):
@@ -1072,7 +1123,7 @@ def query_disk_health(node_uuid: str, start_ms: int, end_ms: int) -> list[dict]:
             "reallocated_sectors": row.reallocated_sectors,
             "status_code": row.status_code,
         }
-        for row in rows
+        for row in _bounded_rows(rows)
     ]
 
 

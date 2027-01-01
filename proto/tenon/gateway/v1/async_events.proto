@@ -9,6 +9,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/gateway/v1;gatewayv1";
 
 // NodeAsyncEventService 承载节点向网关异步上行回传的事件（非 RPC 响应的后台事件、进度、日志、异步任务回执）。
 service NodeAsyncEventService {
+  // 节点异步上行事件统一入口：进度、日志、回执等后台事件经此回传。
   rpc ReportEvent(AsyncNodeEvent) returns (tenon.common.v1.Ack) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -20,27 +21,34 @@ service NodeAsyncEventService {
   }
 }
 
+// 维护预检阻断项：code 为阻断码，message 为说明。
 message MaintenanceBlocker {
   string code = 1;
   string message = 2;
 }
 
+// 维护预检结果：ok 为总判定，blockers 为阻断项列表。
 message MaintenancePreflight {
   bool ok = 1;
   repeated MaintenanceBlocker blockers = 2;
+  // 预检时磁盘剩余空间（字节）。
   uint64 disk_free_bytes = 3;
+  // 执行维护是否需要提权。
   bool requires_privilege = 4;
 }
 
+// 系统更新条目（系统补丁 / 包管理器更新项）。
 message MaintenanceUpdateItem {
   string id = 1;
   string title = 2;
+  // KB 补丁编号列表。
   repeated string kb = 3;
   repeated string categories = 4;
   uint64 size_bytes = 5;
   bool reboot_required = 6;
 }
 
+// 包管理器条目（macOS Homebrew：formula / cask）。
 message MaintenancePackageItem {
   string id = 1;
   string name = 2;
@@ -48,6 +56,7 @@ message MaintenancePackageItem {
   string kind = 4; // "formula" | "cask"
 }
 
+// 维护执行的结构化结果（更新条目与包条目汇总）。
 message MaintenanceStructuredResult {
   string status = 1;
   int32 result_code = 2;
@@ -56,7 +65,7 @@ message MaintenanceStructuredResult {
   repeated MaintenancePackageItem packages = 5;
 }
 
-// panel:system_maintenance_progress
+// panel:system_maintenance_progress 系统维护进度事件（节点维护执行过程中周期上报）。
 message SystemMaintenanceProgressEvent {
   string request_id = 1;
   string phase = 2;
@@ -64,13 +73,14 @@ message SystemMaintenanceProgressEvent {
   uint32 completed = 4;
   uint32 total = 5;
   string output = 6;
+  // 输出流："stdout" | "stderr"。
   string stream = 7;
   bool output_truncated = 8;
   tenon.common.v1.SystemProfile profile = 9;
   MaintenancePreflight preflight = 10;
 }
 
-// panel:system_maintenance_result
+// panel:system_maintenance_result 系统维护最终结果事件。
 message SystemMaintenanceResultEvent {
   string request_id = 1;
   string status = 2; // "succeeded" | "failed" | "partially_succeeded" | "cancelled"
@@ -83,78 +93,91 @@ message SystemMaintenanceResultEvent {
   MaintenanceStructuredResult result = 9;
 }
 
-// panel:upgrade_started / panel:upgrade_progress / panel:upgrade_completed / panel:upgrade_failed
+// panel:upgrade_started / panel:upgrade_progress / panel:upgrade_completed / panel:upgrade_failed 节点自升级状态事件。
 message UpgradeStatusEvent {
   string request_id = 1;
   string phase = 2; // "started" | "progress" | "completed" | "failed"
   string version = 3;
+  // 升级进度百分比（0-100）。
   uint32 percent = 4;
   string message = 5;
   string error = 6;
 }
 
-// file:deploy_bundle_progress
+// file:deploy_bundle_progress Bundle 分发下载进度事件。
 message DeployBundleProgressEvent {
   string task_uuid = 1;
   string event = 2;
+  // 当前正在处理的文件。
   string file = 3;
+  // 已下载文件数。
   uint32 downloaded = 4;
+  // Unix 时间戳（秒）。
   double timestamp = 5;
 }
 
-// file:deploy_bundle_complete
+// file:deploy_bundle_complete Bundle 分发完成事件。
 message DeployBundleCompleteEvent {
   string task_uuid = 1;
   string status = 2; // "success" | "failure"
   string error = 3;
+  // 已下载文件数。
   uint32 downloaded = 4;
+  // 因内容一致而跳过的文件数。
   uint32 skipped = 5;
+  // Unix 时间戳（秒）。
   double timestamp = 6;
 }
 
-// file_download:success / file_download:failure
+// file_download:success / file_download:failure 单文件下载结果事件。
 message FileDownloadResultEvent {
+  // 下载任务 UUID。
   string task = 1;
   string file = 2;
   bool success = 3;
+  // 节点侧保存路径。
   string save_path = 4;
   string error_type = 5;
   string error_content = 6;
   uint64 size_bytes = 7;
 }
 
-// task:process_start / task:process_output / task:process_stop
+// task:process_start / task:process_output / task:process_stop 定时任务进程事件。
 message TaskProcessEvent {
   string event_kind = 1; // "start" | "output" | "stop"
   string uuid = 2;
   string mark = 3;
+  // Unix 时间戳（秒）。
   double timestamp = 4;
   string line = 5;
   int32 code = 6;
   bool has_code = 7;
   string error = 8;
+  // 是否被中断（取消或超时终止）。
   bool interrupted = 9;
 }
 
-// panel:exec_shell_single_output
+// panel:exec_shell_single_output 单次命令输出块事件。
 message ShellSingleOutputEvent {
   string request_id = 1;
   string stream = 2; // "stdout" | "stderr"
+  // 输出块序号（用于排序与去重）。
   uint64 seq = 3;
   bytes payload = 4;
 }
 
-// panel:exec_shell_single_completed
+// panel:exec_shell_single_completed 单次命令完成事件。
 message ShellSingleCompletedEvent {
   string request_id = 1;
   int32 exit_code = 2;
   bool has_exit_code = 3;
   int64 finished_at = 4;
+  // 输出是否被截断。
   bool truncated = 5;
   string error = 6;
 }
 
-// execute:start / execute:output / execute:stdout_chunk / execute:result / execute:stop
+// execute:start / execute:output / execute:stdout_chunk / execute:result / execute:stop 集群命令异步输出事件。
 message CommandAsyncOutputEvent {
   string event_kind = 1; // "start" | "output" | "stdout_chunk" | "result" | "stop"
   string uuid = 2;
@@ -169,17 +192,18 @@ message CommandAsyncOutputEvent {
   double timestamp = 11;
 }
 
-// panel:artifact_upload_result
+// panel:artifact_upload_result 制品上传结果事件。
 message ArtifactUploadResultEvent {
   string request_id = 1;
   string status = 2; // "uploading" | "completed" | "failed"
+  // 校验和（十六进制）。
   string checksum_hex = 3;
   uint64 size_bytes = 4;
   string error = 5;
   int64 completed_at = 6;
 }
 
-// plugin:runtime_log
+// plugin:runtime_log 插件运行日志事件。
 message PluginRuntimeLogEvent {
   string plugin_id = 1;
   string level = 2; // "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL"
@@ -189,14 +213,14 @@ message PluginRuntimeLogEvent {
   double timestamp = 6;
 }
 
-// node:upload_msg
+// node:upload_msg 节点上行消息（提示 / 告警）。
 message NodeMessageEvent {
   string type = 1;
   string desc = 2;
   string level = 3;
 }
 
-// error:action_failed
+// error:action_failed 动作执行失败事件。
 message ActionFailedEvent {
   string request_id = 1;
   string action = 2;
@@ -204,7 +228,7 @@ message ActionFailedEvent {
   string error = 4;
 }
 
-// panel:system_operation_result
+// panel:system_operation_result 系统操作（电源 / 维护）结果事件。
 message SystemOperationResultEvent {
   string request_id = 1;
   string status = 2; // "accepted" | "executing" | "failed"
@@ -212,35 +236,41 @@ message SystemOperationResultEvent {
   string error_message = 4;
 }
 
-// remote_desktop:ready / remote_desktop:error
+// remote_desktop:ready / remote_desktop:error 远程桌面会话状态事件。
 message RemoteDesktopStatusEvent {
   string session_id = 1;
   bool ready = 2;
+  // 远程桌面协议："rdp" | "vnc"。
   string protocol = 3;
+  // 会话转发的目标地址与端口。
   string target_host = 4;
   uint32 target_port = 5;
   string msg = 6;
 }
 
-// plugin:sync:result / plugin:uninstall:result
+// plugin:sync:result / plugin:uninstall:result 插件同步 / 卸载结果事件。
 message PluginLifecycleEvent {
   string event_kind = 1; // "sync_result" | "uninstall_result"
   string plugin_id = 2;
   string version = 3;
   string sha256 = 4;
   bool ok = 5;
+  // 插件内容是否有实际变更（无变更时跳过加载）。
   bool changed = 6;
   string error = 7;
   string request_id = 8;
 }
 
+// 单个漂移探针的比对结果。
 message DriftProbeItemResult {
   string probe_uuid = 1;
+  // 配置的期望值。
   string value = 2;
+  // 节点实测值。
   string actual_value = 3;
 }
 
-// drift:probe_result
+// drift:probe_result 漂移探针比对结果事件。
 message DriftProbeResultEvent {
   string run_uuid = 1;
   string request_id = 2;
@@ -248,12 +278,13 @@ message DriftProbeResultEvent {
   double timestamp = 4;
 }
 
-// plugin:<plugin_id>:<action> node-to-panel callbacks.
+// plugin:<plugin_id>:<action> 插件在节点侧执行后向面板回调的动作事件。
 message PluginNodeActionEvent {
   string action = 1;
   string payload_json = 2;
 }
 
+// 节点异步上行事件信封：node_uuid 标识来源节点，event_id 用于幂等去重。
 message AsyncNodeEvent {
   string node_uuid = 1;
   string event_id = 2;

@@ -51,3 +51,29 @@ def test_after_fork_resets_inherited_runtime_and_lock(monkeypatch):
     assert delivery._runtime is None
     assert delivery._pid == 0
     assert delivery._lock is not old_lock
+
+
+def test_scheduler_runtime_starts_and_stops_even_when_runner_fails(monkeypatch):
+    """常驻调度器启动可靠审计运行时，主循环失败也会释放运行时。"""
+    from src.apps.scheduler.management.commands import run_scheduler
+
+    calls = []
+
+    class BrokenRunner:
+        def run_forever(self):
+            calls.append("run")
+            raise RuntimeError("runner failed")
+
+    monkeypatch.setattr(run_scheduler, "ensure_preflight_passed", lambda: None)
+    monkeypatch.setattr(run_scheduler, "initialize_runtime_state_once", lambda: None)
+    monkeypatch.setattr(run_scheduler, "SchedulerRunner", BrokenRunner)
+    monkeypatch.setattr(run_scheduler, "_load_enabled_plugins", lambda: None)
+    monkeypatch.setattr(run_scheduler, "_start_plugin_scheduler_adapter", lambda command: True)
+    monkeypatch.setattr(run_scheduler, "register_builtin_scheduler_jobs", lambda runner: None)
+    monkeypatch.setattr(run_scheduler, "_stop_plugin_scheduler_adapter", lambda: calls.append("scheduler-stop"))
+    monkeypatch.setattr(delivery, "start_if_enabled", lambda: calls.append("audit-start"))
+    monkeypatch.setattr(delivery, "stop_if_running", lambda: calls.append("audit-stop"))
+
+    with pytest.raises(RuntimeError, match="runner failed"):
+        run_scheduler.Command().handle(once=False)
+    assert calls == ["audit-start", "run", "scheduler-stop", "audit-stop"]

@@ -81,15 +81,15 @@ class _FakeS3Client:
             request_id="", host_id="", response=None,
         )
 
-    def list_objects(self, bucket, *, prefix: str, recursive: bool):
+    def list_objects(self, bucket, *, prefix: str, recursive: bool, start_after: str = ""):
         """按前缀迭代对象记录。"""
-        for name, meta in self.objects.items():
-            if name.startswith(prefix):
+        for name, meta in sorted(self.objects.items()):
+            if name.startswith(prefix) and name > start_after:
                 yield _FakeListObject(object_name=name, size=meta.size)
 
     def compose_object(self, bucket, object_name, sources, metadata=None):
         """按源对象大小之和记录合并结果。"""
-        total = sum(self.objects[source.object_name].size for source in sources)
+        total = sum(self.objects[getattr(source, "object_name", source)].size for source in sources)
         self.objects[object_name] = _FakeStatObject(size=total)
 
     def remove_object(self, bucket, object_name):
@@ -174,6 +174,145 @@ def test_namespace_usage_does_not_stop_at_one_thousand(adapter, fake_client):
     assert adapter.remaining_bucket_bytes("my-plugin") == DEFAULT_QUOTA.bucket_quota_bytes - 12005 * 11
 
 
+def test_no_bucket_limit_skips_namespace_scan_and_reservation(adapter, fake_client, monkeypatch):
+    from src.apps.s3_storage.models import StorageUploadReservation
+    adapter._quota_config = StorageQuotaConfig(None, 4 * 1024**3, ("application/octet-stream",), 365)
+    fake_client.objects["plugin/my-plugin/old.bin"] = _FakeStatObject(size=84 * 1024**3)
+
+    def unexpected_scan(*args, **kwargs):
+        pytest.fail("unlimited quota must not scan namespace")
+
+    monkeypatch.setattr(adapter, "_namespace_usage_bytes", unexpected_scan)
+    assert adapter.remaining_bucket_bytes("my-plugin") is None
+    signed = adapter.presigned_put_url("my-plugin", "new.bin", expires_seconds=300,
+                                      content_type="application/octet-stream", max_size_bytes=5)
+    assert signed.object_key == "plugin/my-plugin/new.bin"
+    batch = adapter.presigned_put_urls("my-plugin", (
+        PresignedPutSpec("batch.bin", "application/octet-stream", 5),
+    ), expires_seconds=300)
+    assert batch[0].max_size_bytes == 5
+    assert StorageUploadReservation.objects.count() == 0
+    for key, mime, size in (
+        ("plugin/other/private", "application/octet-stream", 5),
+        ("new.bin", "text/html", 5),
+        ("new.bin", "application/octet-stream", 4 * 1024**3 + 1),
+    ):
+        with pytest.raises(PermissionError):
+            adapter.presigned_put_url("my-plugin", key, expires_seconds=300,
+                                      content_type=mime, max_size_bytes=size)
+    with pytest.raises(PermissionError):
+        adapter.remaining_bucket_bytes("other")
+
+
+def test_undeclared_storage_uses_host_default_bucket_limit(adapter, fake_client):
+    adapter._quota_config = None
+    fake_client.objects["plugin/my-plugin/old.bin"] = _FakeStatObject(size=10 * 1024**3)
+    assert adapter.remaining_bucket_bytes("my-plugin") == 0
+    with pytest.raises(PermissionError, match="配额"):
+        adapter.presigned_put_url("my-plugin", "new.bin", expires_seconds=300,
+                                  content_type="application/octet-stream", max_size_bytes=1)
+
+
+def test_synchronous_write_checks_bucket_and_uses_overwrite_credit(adapter, fake_client):
+    adapter._quota_config = StorageQuotaConfig(10, 10, ("application/octet-stream",), 30)
+    mime = "application/octet-stream"
+    adapter.write_object("my-plugin", "old", b"a" * 7, content_type=mime)
+    with pytest.raises(PermissionError, match="配额"):
+        adapter.write_object("my-plugin", "new", b"b" * 4, content_type=mime)
+    assert "plugin/my-plugin/new" not in fake_client.objects
+    adapter.write_object("my-plugin", "old", b"c" * 10, content_type=mime)
+    assert adapter.remaining_bucket_bytes("my-plugin") == 0
+    adapter.write_object("my-plugin", "old", b"d" * 3, content_type=mime)
+    adapter.write_object("my-plugin", "new", b"e" * 7, content_type=mime)
+    assert adapter.remaining_bucket_bytes("my-plugin") == 0
+
+
+def test_compose_enforces_actual_final_size_and_bucket(adapter, fake_client):
+    mime = "application/octet-stream"
+    adapter._quota_config = StorageQuotaConfig(10, 6, (mime,), 30)
+    adapter.write_object("my-plugin", "a", b"aaa", content_type=mime)
+    adapter.write_object("my-plugin", "b", b"bbbb", content_type=mime)
+    with pytest.raises(PermissionError, match="单对象"):
+        adapter.compose_object("my-plugin", "whole", (ComposeSourceSpec("a", 3), ComposeSourceSpec("b", 4)), content_type=mime)
+    assert "plugin/my-plugin/whole" not in fake_client.objects
+    with pytest.raises(PermissionError, match="配额"):
+        adapter.compose_object("my-plugin", "whole", (ComposeSourceSpec("b", 4),), content_type=mime)
+    result = adapter.compose_object("my-plugin", "a", (ComposeSourceSpec("b", 4),), content_type=mime)
+    assert result.size_bytes == 4
+    assert adapter.remaining_bucket_bytes("my-plugin") == 2
+
+
+def test_synchronous_write_honors_upload_grants_and_fences_stale_scan(adapter):
+    from django.utils import timezone
+    from src.apps.s3_storage.reservations import AdmissionDenied, reserve_uploads, scope_id
+
+    mime = "application/octet-stream"
+    adapter._quota_config = StorageQuotaConfig(10, 10, (mime,), 30)
+    adapter.presigned_put_url("my-plugin", "reserved", expires_seconds=300, content_type=mime, max_size_bytes=7)
+    with pytest.raises(PermissionError, match="配额"):
+        adapter.write_object("my-plugin", "new", b"x" * 4, content_type=mime)
+    stale = timezone.now()
+    adapter.write_object("my-plugin", "new", b"x" * 3, content_type=mime)
+    with pytest.raises(AdmissionDenied, match="过期"):
+        reserve_uploads(scope=scope_id("b", "plugin/my-plugin/"), entries=(("late", 1),),
+                        observed_at=stale, used=0, limit=10, lifetime=300)
+
+
+def test_synchronous_write_does_not_add_duplicate_target_reservation(adapter):
+    from src.apps.s3_storage.models import StorageUploadReservation
+
+    mime = "application/octet-stream"
+    adapter._quota_config = StorageQuotaConfig(10, 10, (mime,), 30)
+    adapter.presigned_put_url("my-plugin", "same", expires_seconds=300, content_type=mime, max_size_bytes=7)
+    # Same target: the already reserved possible write is not added again.
+    result = adapter.write_object("my-plugin", "same", b"x" * 7, content_type=mime)
+    assert result.size_bytes == 7
+    assert StorageUploadReservation.objects.count() == 1
+    assert StorageUploadReservation.objects.get().size == 7
+
+
+def test_uncertain_write_preserves_reservation_and_stale_scan_fence(adapter, fake_client, monkeypatch):
+    from django.utils import timezone
+    from src.apps.s3_storage.models import StorageUploadReservation
+    from src.apps.s3_storage.reservations import AdmissionDenied, reserve_uploads, scope_id
+
+    mime = "application/octet-stream"
+    adapter._quota_config = StorageQuotaConfig(10, 10, (mime,), 30)
+    stale = timezone.now()
+    def timeout(*args, **kwargs):
+        raise TimeoutError("write uncertain")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake_client, "put_object", timeout)
+        with pytest.raises(TimeoutError):
+            adapter.write_object("my-plugin", "unknown", b"x" * 7, content_type=mime)
+    assert StorageUploadReservation.objects.get().size == 7
+    assert adapter.remaining_bucket_bytes("my-plugin") == 3
+    with pytest.raises(AdmissionDenied, match="过期"):
+        reserve_uploads(scope=scope_id("b", "plugin/my-plugin/"), entries=(("late", 1),),
+                        observed_at=stale, used=0, limit=10, lifetime=300)
+    # After the conservative lease expires, the next admission uses real
+    # storage usage again, and an upload that did not land no longer blocks.
+    StorageUploadReservation.objects.update(expires_at=timezone.now() - datetime.timedelta(seconds=1))
+    assert adapter.remaining_bucket_bytes("my-plugin") == 10
+    adapter.write_object("my-plugin", "unknown", b"x" * 7, content_type=mime)
+    assert adapter.remaining_bucket_bytes("my-plugin") == 3
+
+
+def test_unlimited_quota_direct_write_and_compose_do_not_scan(adapter, monkeypatch):
+    mime = "application/octet-stream"
+    adapter._quota_config = StorageQuotaConfig(None, 4, (mime,), 30)
+    def unexpected(*args, **kwargs):
+        pytest.fail("unlimited quota must not scan namespace")
+    monkeypatch.setattr(adapter, "_namespace_usage_bytes", unexpected)
+    adapter.write_object("my-plugin", "a", b"abc", content_type=mime)
+    adapter.write_object("my-plugin", "b", b"de", content_type=mime)
+    with pytest.raises(PermissionError, match="单对象"):
+        adapter.compose_object("my-plugin", "whole", (ComposeSourceSpec("a", 3), ComposeSourceSpec("b", 2)), content_type=mime)
+    result = adapter.compose_object("my-plugin", "whole", (ComposeSourceSpec("a", 3),), content_type=mime)
+    assert result.size_bytes == 3
+
+
 def test_measurement_is_shared_only_while_running():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -245,6 +384,38 @@ def test_concurrent_upload_reservations_are_atomic():
     with ThreadPoolExecutor(12) as pool:
         assert sum(pool.map(attempt, range(12))) == 4
     assert outstanding("a" * 64, timezone.now()) == 80
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_sync_write_and_presign_share_quota_fence():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from django.db import connections
+    from django.utils import timezone
+    from src.apps.s3_storage.reservations import AdmissionDenied, admit_synchronous_write, reserve_uploads
+
+    if connections["default"].vendor != "postgresql":
+        pytest.skip("需要 PostgreSQL 行锁")
+    barrier = Barrier(6)
+    scope = "d" * 64
+    def attempt(i):
+        observed = timezone.now()
+        barrier.wait(timeout=10)
+        try:
+            if i % 2:
+                reserve_uploads(scope=scope, entries=((str(i), 6),), used=0, limit=10,
+                                observed_at=observed, lifetime=300)
+            else:
+                with admit_synchronous_write(scope=scope, binding=str(i), observed_at=observed,
+                                              used=0, previous_size=0, size=6, limit=10):
+                    pass
+            return True
+        except AdmissionDenied:
+            return False
+        finally:
+            connections.close_all()
+    with ThreadPoolExecutor(6) as pool:
+        assert sum(pool.map(attempt, range(6))) == 1
 
 
 def test_batch_presign_scans_usage_once_and_preserves_owner(adapter, monkeypatch):

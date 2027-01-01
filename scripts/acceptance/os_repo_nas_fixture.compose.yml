@@ -1,0 +1,63 @@
+# Isolated, disposable acceptance only; no external volumes, host networking, port publishing or live credentials.
+services:
+  osrepo-test-pg:
+    image: ${QA_POSTGRES_IMAGE:?use approved local immutable PostgreSQL image}
+    pull_policy: never
+    environment:
+      POSTGRES_DB: tenon_osrepo_fixture
+      POSTGRES_USER: osrepoqa
+      POSTGRES_PASSWORD: ${QA_DB_PASSWORD:?generated test-only password}
+    tmpfs: ["/var/lib/postgresql/data:size=512m,mode=0700"]
+    healthcheck: {test: ["CMD-SHELL","pg_isready -U osrepoqa -d tenon_osrepo_fixture"], interval: 2s, timeout: 3s, retries: 30}
+    networks: [back]
+  osrepo-test-redis:
+    image: ${QA_REDIS_IMAGE:?use approved local immutable Redis image}
+    pull_policy: never
+    command: ["redis-server","--save","","--appendonly","no"]
+    tmpfs: ["/data:size=64m"]
+    networks: [back]
+  osrepo-test-s3:
+    image: ${QA_RUSTFS_IMAGE:?use approved local immutable RustFS image}
+    pull_policy: never
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: test-osrepo-fixture
+      RUSTFS_SECRET_KEY: ${QA_S3_PASSWORD:?generated test-only password}
+    tmpfs: ["/data:size=512m,mode=1777"]
+    networks: [back]
+  osrepo-test-worker:
+    image: ${QA_WORKER_IMAGE:?isolated immutable candidate build}
+    pull_policy: never
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 160
+    mem_limit: 1g
+    tmpfs: ["/app/data:size=96m,mode=1777","/app/logs:size=32m,mode=1777","/tmp:size=192m,mode=1777,nosuid,nodev,noexec"]
+    depends_on:
+      osrepo-test-pg: {condition: service_healthy}
+      osrepo-test-redis: {condition: service_started}
+      osrepo-test-s3: {condition: service_started}
+    environment:
+      DJANGO_SETTINGS_MODULE: Tenon.settings
+      DJANGO_SECRET_KEY: ${QA_DJANGO_SECRET:?generated test-only secret}
+      JWT_SECRET_KEY: ${QA_DJANGO_SECRET}
+      DATABASE_URL: postgresql://osrepoqa:${QA_DB_PASSWORD}@osrepo-test-pg:5432/tenon_osrepo_fixture
+      REDIS_URL: redis://osrepo-test-redis:6379/0
+      S3_ENDPOINT: osrepo-test-s3:9000
+      S3_ACCESS_KEY: test-osrepo-fixture
+      S3_SECRET_KEY: ${QA_S3_PASSWORD}
+      S3_SECURE: "false"
+      S3_BUCKET: osrepo-fixture
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+      OSREPO_FIXTURE_PUBLIC_KEY: /qa/openwrt-25.12.pem
+    entrypoint: ["/bin/sh","-ec"]
+    command: ["cd /app; python -m django migrate --noinput --verbosity 0; exec python /qa/os_repo_openwrt_official_cold.py"]
+    networks: [back,public]
+networks:
+  back: {internal: true}
+  public: {}

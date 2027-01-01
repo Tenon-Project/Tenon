@@ -71,9 +71,9 @@ class NodeMaintenanceModeTests(BaseTestCase):
         node.safe_flags = {"node_upgrade": True}
         node.save(update_fields=["safe_flags"])
         Node_BaseInfo.objects.create(node=node, online=True)
+        from src.apps.node_manager.tests.registered_agent_release import register_ordinary_release
         command = AgentUpgradeRequest(
-            target_version="2.0.0", source_url="https://updates.example.test/agent.tar.gz", source_sha256="a" * 64,
-            requirements_url="https://updates.example.test/requirements.txt", requirements_sha256="b" * 64,
+            **register_ordinary_release(self, "2.0.0"),
             idempotency_key="agent-upgrade-20260716-001",
         )
         with patch("src.apps.node_manager.services.agent_upgrade.default_lifecycle_control_rpc.trigger_agent_upgrade") as send, self.captureOnCommitCallbacks(execute=True):
@@ -626,7 +626,8 @@ class NodeMaintenanceModeTests(BaseTestCase):
         node = self.create_node(name="cluster-agent-upgrade-node")
         node.safe_flags = {"node_upgrade": True}; node.save(update_fields=["safe_flags"])
         Node_BaseInfo.objects.create(node=node, online=True)
-        snapshot = validate_action_snapshot("agent_upgrade", {"target_version": "2.0", "source_url": "https://updates.example.test/a", "source_sha256": "a" * 64, "requirements_url": "https://updates.example.test/r", "requirements_sha256": "b" * 64})
+        from src.apps.node_manager.tests.registered_agent_release import register_ordinary_release
+        snapshot = validate_action_snapshot("agent_upgrade", register_ordinary_release(self, "2.0"))
         target = [{"node_uuid": str(node.uuid), "name": node.name, "group_ids": []}]
         run = ClusterMaintenanceRun.objects.create(requested_by=self.admin_user, idempotency_key="cluster-agent-upgrade-20260716-001", action_type="agent_upgrade", action_snapshot=snapshot, target_snapshot=target, batch_policy={}, status=ClusterMaintenanceRun.Status.EXECUTING, deadline_at=timezone.now() + timedelta(hours=1))
         batch = ClusterMaintenanceBatch.objects.create(run=run, ordinal=1, target_snapshot=target, status=ClusterMaintenanceBatch.Status.EXECUTING)

@@ -410,6 +410,15 @@ def bump_user_permission_revision_in_tx(user_id: int) -> None:
                     revision=F("revision") + 1,
                     updated_at=now,
                 )
+        def _notify_user_perm_revoked() -> None:
+            try:
+                from src.apps.plugin.services.runtime_events import publish_plugin_revoked
+
+                publish_plugin_revoked(reason="permission_revoked", user_id=uid)
+            except Exception:
+                pass
+
+        transaction.on_commit(_notify_user_perm_revoked)
     except Exception as exc:
         Log.warning(f"[权限缓存] 事务内推进用户修订号失败: user_id={uid}, error={exc}")
 

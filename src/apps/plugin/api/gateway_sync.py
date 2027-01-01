@@ -24,6 +24,11 @@ from src.apps.core.http.trusted_ingress import (
     TRUSTED_INGRESS_VERIFIED_META_KEY,
     TRUSTED_INGRESS_VERIFIED_VALUE,
 )
+from src.apps.node_manager.utils.nodeUtil import (
+    get_node_by_uuid,
+    get_node_token_secret,
+)
+from src.apps.plugin.models import GatewayEndpoint
 from src.apps.plugin.ports.gateway import EndpointAttestation
 from src.apps.plugin.services.gateway.changes import (
     ChangeCursorExpiredError,
@@ -155,6 +160,47 @@ def _authenticate_gateway_replica(request: HttpRequest) -> tuple[str, str] | Non
     return claimed_gw, boot_id
 
 
+def _collect_node_sign_keys_for_endpoints(endpoints: object) -> dict[str, str]:
+    """按响应中引用的未撤销节点端点动态提取内存态节点签名密钥（不入库、不入快照缓存）。"""
+    if not isinstance(endpoints, list):
+        return {}
+    node_uuids: set[str] = set()
+    for item in endpoints:
+        if not isinstance(item, Mapping):
+            continue
+        if item.get("transport") != "node" or item.get("revoked_at") is not None:
+            continue
+        raw_uuid = item.get("node_uuid")
+        if type(raw_uuid) is str and raw_uuid.strip():
+            node_uuids.add(raw_uuid.strip().lower())
+
+    out: dict[str, str] = {}
+    for nu in sorted(node_uuids):
+        node = get_node_by_uuid(nu)
+        if node is None:
+            continue
+        secret = get_node_token_secret(node)
+        if secret:
+            out[nu] = str(secret)
+    return out
+
+
+def _collect_node_sign_keys_for_changes(changes: object) -> dict[str, str]:
+    """从增量变更列表中提取涉及到的节点端点并解析对应节点签名密钥。"""
+    if not isinstance(changes, list):
+        return {}
+    endpoints: list[Mapping[str, object]] = []
+    for chg in changes:
+        if not isinstance(chg, Mapping):
+            continue
+        payload = chg.get("payload")
+        if isinstance(payload, Mapping):
+            ep = payload.get("endpoint")
+            if isinstance(ep, Mapping):
+                endpoints.append(ep)
+    return _collect_node_sign_keys_for_endpoints(endpoints)
+
+
 class _GatewayInternalBaseView(APIView):
     """内部网关同步端点基类：禁用用户 JWT，强制内部双向认证或签名身份。"""
 
@@ -216,7 +262,9 @@ class GatewaySnapshotView(_GatewayInternalBaseView):
                 page=page,
                 page_size=page_size,
             )
-            return api_success(data=data)
+            enriched = dict(data)
+            enriched["node_sign_keys"] = _collect_node_sign_keys_for_endpoints(enriched.get("endpoints"))
+            return api_success(data=enriched)
         except SnapshotExpiredError as exc:
             return api_fail(message=str(exc), code="snapshot_expired", http_status=410)
         except StaleBootIdError as exc:
@@ -244,7 +292,9 @@ class GatewayChangesView(_GatewayInternalBaseView):
 
         try:
             data = list_changes_after(after_revision=after_rev, limit=limit)
-            return api_success(data=data)
+            enriched = dict(data)
+            enriched["node_sign_keys"] = _collect_node_sign_keys_for_changes(enriched.get("changes"))
+            return api_success(data=enriched)
         except ChangeCursorExpiredError as exc:
             return api_fail(message=str(exc), code="cursor_expired", http_status=410)
         except ValueError as exc:
@@ -295,13 +345,109 @@ class GatewayAckView(_GatewayInternalBaseView):
             return api_error(message=str(exc), code="invalid_ack", http_status=400)
 
 
-class GatewayEndpointReportView(_GatewayInternalBaseView):
-    """可信运行时通道上报节点受管端点绑定与退出失效接口（插件与普通用户不可调用）。"""
+class GatewayEndpointReportView(APIView):
+    """可信运行时通道上报/同步节点受管端点绑定与退出失效接口（插件与普通用户不可调用）。"""
+
+    authentication_classes: tuple = ()
+    permission_classes: tuple = ()
+
+    def _authenticate_runtime_or_node(self, request: HttpRequest) -> tuple[str, str | None] | None:
+        """校验内网网关/运行时身份，或节点凭自身 node_token 对本节点端点的 HMAC 签名。"""
+        if _is_public_nginx_ingress(request):
+            return None
+        remote_addr = str(request.META.get("REMOTE_ADDR") or "")
+        if not _is_internal_source_address(remote_addr):
+            return None
+
+        gw_auth = _authenticate_gateway_replica(request)
+        if gw_auth is not None:
+            return ("gateway", None)
+
+        node_uuid_raw = str(request.META.get("HTTP_X_TENON_NODE_UUID") or "").strip().lower()
+        ts_raw = str(request.META.get("HTTP_X_TENON_NODE_TS") or "").strip()
+        sig_raw = str(request.META.get("HTTP_X_TENON_NODE_SIG") or "").strip()
+        if not node_uuid_raw or not ts_raw or not sig_raw:
+            return None
+        try:
+            uuid.UUID(node_uuid_raw)
+            ts_val = int(ts_raw)
+        except ValueError:
+            return None
+        if abs(int(time.time()) - ts_val) > _MAX_CLOCK_SKEW_SECONDS:
+            return None
+        node = get_node_by_uuid(node_uuid_raw)
+        if node is None:
+            return None
+        node_secret = get_node_token_secret(node)
+        if not node_secret:
+            return None
+        canonical = f"{str(request.method or 'GET').upper()}:{request.path_info}:{node_uuid_raw}:{ts_val}"
+        expected = hmac.new(node_secret.encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig_raw, expected):
+            return None
+        return ("node", node_uuid_raw)
+
+    def get(self, request: Request) -> Response:
+        """供在线节点同步面板已批准归属到该节点的受管/授权端点列表。"""
+        if _is_public_nginx_ingress(request._request):
+            return api_error(message="Not Found", code="NOT_FOUND", http_status=404)
+        auth_ctx = self._authenticate_runtime_or_node(request._request)
+        if auth_ctx is None:
+            return api_fail(
+                message="内部运行时或节点身份校验失败",
+                code="GATEWAY_INTERNAL_AUTH_FAILED",
+                http_status=403,
+            )
+        role, bound_node_uuid = auth_ctx
+        params = request.query_params.dict()
+        if set(params.keys()) - {"node_uuid"}:
+            return api_error(message="包含未知查询参数", code="invalid_query", http_status=400)
+        requested_node = str(params.get("node_uuid") or bound_node_uuid or "").strip().lower()
+        try:
+            node_uuid_obj = uuid.UUID(requested_node)
+        except ValueError:
+            return api_error(message="node_uuid 格式非法", code="invalid_node_uuid", http_status=400)
+        if role == "node" and str(node_uuid_obj) != bound_node_uuid:
+            return api_fail(message="禁止跨节点拉取端点绑定", code="cross_node_forbidden", http_status=403)
+
+        qs = (
+            GatewayEndpoint.objects.select_related("policy")
+            .filter(transport="node", node_uuid=node_uuid_obj)
+            .order_by("generation", "id")
+        )
+        items = [
+            {
+                "id": str(ep.id),
+                "binding_ref": str(ep.binding_ref),
+                "owner_plugin_id": ep.policy.owner_plugin_id,
+                "service": ep.policy.service,
+                "instance_id": ep.instance_id,
+                "generation": int(ep.generation),
+                "proof_kind": ep.proof_kind,
+                "scheme": ep.scheme,
+                "target_host": ep.target_host,
+                "target_port": int(ep.target_port),
+                "expires_at": ep.expires_at.timestamp() if ep.expires_at else None,
+                "revoked": ep.revoked_at is not None,
+            }
+            for ep in qs
+        ]
+        resp = api_success(data={"node_uuid": str(node_uuid_obj), "endpoints": items})
+        resp["Cache-Control"] = "no-store"
+        return resp
 
     def post(self, request: Request) -> Response:
         """按 ``event_key`` 幂等去重后登记或撤销受管端点绑定。"""
-        if self._denied_response is not None:
-            return self._denied_response
+        if _is_public_nginx_ingress(request._request):
+            return api_error(message="Not Found", code="NOT_FOUND", http_status=404)
+        auth_ctx = self._authenticate_runtime_or_node(request._request)
+        if auth_ctx is None:
+            return api_fail(
+                message="内部网关身份校验失败",
+                code="GATEWAY_INTERNAL_AUTH_FAILED",
+                http_status=403,
+            )
+        role, bound_node_uuid = auth_ctx
         body = request.data
         if not isinstance(body, Mapping):
             return api_error(message="请求体必须是 JSON 对象", code="invalid_body", http_status=400)
@@ -327,6 +473,11 @@ class GatewayEndpointReportView(_GatewayInternalBaseView):
         }
         if set(body.keys()) - allowed:
             return api_error(message="包含未知字段", code="unknown_fields", http_status=400)
+
+        if role == "node":
+            body_node = str(body.get("node_uuid") or "").strip().lower()
+            if not body_node or body_node != bound_node_uuid:
+                return api_fail(message="节点仅可上报自身受管端点", code="cross_node_forbidden", http_status=403)
 
         event_key = body.get("event_key")
         action = body.get("action")

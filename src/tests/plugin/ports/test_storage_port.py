@@ -94,10 +94,10 @@ class _FakeS3Client:
             request_id="", host_id="", response=None,
         )
 
-    def list_objects(self, bucket, *, prefix: str, recursive: bool):
+    def list_objects(self, bucket, *, prefix: str, recursive: bool, start_after: str = ""):
         """按前缀逐个产出匹配的假列举条目。"""
-        for name, meta in self.objects.items():
-            if name.startswith(prefix):
+        for name, meta in sorted(self.objects.items()):
+            if name.startswith(prefix) and name > start_after:
                 yield _FakeListObject(
                     object_name=name,
                     size=meta.size,
@@ -187,7 +187,7 @@ def fake_client():
 
 
 @pytest.fixture
-def adapter(tmp_path, fake_client, fixed_clock):
+def adapter(tmp_path, fake_client, fixed_clock, db):
     """构造接入假 S3 客户端与固定配额配置的存储端口适配器。"""
     return StoragePortAdapter(
         "my-plugin",
@@ -783,6 +783,37 @@ class TestManifestStorageConfig:
         ]
         assert normalized["retention_days"] == 365
 
+    def test_manifest_omits_bucket_limit_without_losing_object_constraints(self):
+        from src.apps.plugin.core.loader import PluginLoader
+        from src.apps.plugin.core.capabilities import _build_storage_quota
+
+        storage = {
+            "max_object_bytes": 1024,
+            "allowed_content_types": ["application/json"],
+            "retention_days": 30,
+        }
+        manifest = self._base(storage=storage)
+        PluginLoader()._validate_manifest(manifest)
+        assert manifest["storage"] == storage
+        quota = _build_storage_quota(manifest)
+        assert quota == StorageQuotaConfig(None, 1024, ("application/json",), 30)
+
+    @pytest.mark.parametrize("bad_limit", [None, False, True, 0, -1, 1.5, "1024", []])
+    def test_manifest_rejects_explicit_invalid_bucket_limit(self, bad_limit):
+        from src.apps.plugin.core.loader import PluginLoader
+        from src.apps.plugin.core.capabilities import _build_storage_quota
+
+        manifest = self._base(storage={
+            "bucket_quota_bytes": bad_limit,
+            "max_object_bytes": 512,
+            "allowed_content_types": ["application/json"],
+            "retention_days": 30,
+        })
+        with pytest.raises(ValueError, match="bucket_quota_bytes"):
+            PluginLoader()._validate_manifest(manifest)
+        with pytest.raises(ValueError, match="bucket_quota_bytes"):
+            _build_storage_quota(manifest)
+
     def test_manifest_rejects_max_object_larger_than_quota(self):
         """验证清单中单对象上限大于桶配额时被拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
@@ -885,16 +916,42 @@ class TestStoragePortLocalDegradation:
         assert meta is not None
         assert meta.size_bytes == len(b"ticketed")
 
-    def test_degraded_mode_presign_failure_falls_back_to_ticket(self, tmp_path, fixed_clock, settings):
-        """已配置但 S3 不可达：预签名签发连带失败 → 降级票据（用户截图场景）。"""
+    def test_degraded_mode_presign_failure_falls_back_to_ticket_without_bucket_cap(self, tmp_path, fixed_clock, settings):
+        """未设总容量上限的插件不必统计失联的远端桶，可正常签发降级票据。"""
         settings.S3["ENDPOINT"] = "127.0.0.1:9999"
         settings.S3["ACCESS_KEY"] = "x"
         settings.S3["SECRET_KEY"] = "y"
         adapter = StoragePortAdapter(
-            "demo-plugin", str(tmp_path), quota_config=DEFAULT_QUOTA, bucket="file-distribution", clock=fixed_clock,
+            "demo-plugin", str(tmp_path),
+            quota_config=StorageQuotaConfig(None, DEFAULT_QUOTA.max_object_bytes,
+                                            DEFAULT_QUOTA.allowed_content_types, DEFAULT_QUOTA.retention_days),
+            bucket="file-distribution", clock=fixed_clock,
         )
         result = adapter.presigned_put_url(
             "demo-plugin", "datasets/a.part",
             expires_seconds=3600, content_type="application/octet-stream", max_size_bytes=1024,
         )
         assert result.url.startswith("/api/s3/storage/object/")
+
+
+    def test_finite_quota_fails_closed_if_remote_namespace_cannot_be_measured(self, tmp_path, fixed_clock, settings, monkeypatch):
+        """有限配额失去远端用量证据时不得把失联误认为空桶。"""
+        settings.S3["ENDPOINT"] = "127.0.0.1:9999"
+        settings.S3["ACCESS_KEY"] = "x"
+        settings.S3["SECRET_KEY"] = "y"
+        adapter = StoragePortAdapter(
+            "demo-plugin", str(tmp_path), quota_config=DEFAULT_QUOTA,
+            bucket="file-distribution", clock=fixed_clock,
+        )
+
+        def unavailable(_prefix):
+            raise IOError("remote unavailable")
+
+        monkeypatch.setattr("src.util.s3Utils.namespace_usage_bytes", unavailable)
+        monkeypatch.setattr("src.util.s3Utils.get_presigned_put_url",
+                            lambda *args, **kwargs: pytest.fail("signing after unknown usage"))
+        with pytest.raises(IOError, match="remote unavailable"):
+            adapter.presigned_put_url(
+                "demo-plugin", "datasets/a.part", expires_seconds=3600,
+                content_type="application/octet-stream", max_size_bytes=1024,
+            )

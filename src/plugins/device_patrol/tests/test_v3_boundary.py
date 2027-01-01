@@ -326,7 +326,7 @@ def test_device_patrol_cleanup_only_deletes_expired_temp_objects_in_its_namespac
             """初始化空的删除记录。"""
             self.deleted = []
 
-        def list(self, prefix):
+        def list_page(self, prefix, *, limit):
             """按前缀返回混合了越界、过期与未过期条目的元数据。
 
             Args:
@@ -336,7 +336,8 @@ def test_device_patrol_cleanup_only_deletes_expired_temp_objects_in_its_namespac
                 三条对象元数据组成的元组。
             """
             assert prefix == module.TEMP_UPLOAD_PREFIX
-            return (
+            assert limit == module.MAX_TEMP_UPLOAD_CLEANUP_SCAN
+            return {"next_cursor": None, "items": (
                 {
                     "key": f"plugin/device_patrol/tmp/uploads/{'a' * 64}",
                     "last_modified": now - module.TEMP_UPLOAD_TTL_SECONDS - 1,
@@ -349,7 +350,9 @@ def test_device_patrol_cleanup_only_deletes_expired_temp_objects_in_its_namespac
                     "key": "plugin/device_patrol/images/should-not-delete",
                     "last_modified": now - module.TEMP_UPLOAD_TTL_SECONDS - 1,
                 },
-            )
+                {"key": "tmp/uploads/unknown", "last_modified": 0},
+                {"key": "tmp/uploads/invalid", "last_modified": float("nan")},
+            )}
 
         def delete(self, key):
             """记录被删除的对象键。
@@ -371,10 +374,11 @@ def test_device_patrol_cleanup_only_deletes_expired_temp_objects_in_its_namespac
     )
 
     assert result == {
-        "scanned": 2,
+        "scanned": 4,
         "deleted": 1,
         "recent_skipped": 1,
-        "invalid_timestamp_skipped": 0,
+        "invalid_timestamp_skipped": 2,
+        "scan_limited": 0,
     }
     assert storage.deleted == [f"tmp/uploads/{'a' * 64}"]
 

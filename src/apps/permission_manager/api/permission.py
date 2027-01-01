@@ -209,12 +209,6 @@ def list_groups(req):
         )
         for g in page_groups
     ]
-    default_audit_publisher.write_access_log(
-        get_user_id_from_request(req),
-        req,
-        "用户权限管理",
-        f"获取权限组列表(search={search or '无'}, page={current_page}, pageSize={page_size})",
-    )
     return api_success(data={"maxPage": max_page, "currentPage": current_page, "total": total, "list": items})
 
 

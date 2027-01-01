@@ -132,6 +132,13 @@ def mcp_server_detail(request: Request, server_id: str):
     return _respond(lambda: _mcp_manage_payload(service.update_extension(user, "mcp", server_id, data)))
 
 
+def mcp_discovery(request: Request, server_id: str):
+    from src.apps.agent.services.mcp_discovery import read, submit
+
+    action = submit if request.method == "POST" else read
+    return _respond(lambda: action(current_user(request), server_id, **request.validated_data))
+
+
 def mcp_tools(request: Request):
     """列出已启用 MCP 连接声明的工具。
 

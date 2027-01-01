@@ -10,6 +10,7 @@ option go_package = "tenon/gateway/pkg/tenonproto/tenon/internalapi;internalv1";
 
 // GatewayRelay 供入口网关在目标节点反向连接位于另一台网关副本时执行最多一跳（hop=1）的内部流中继。
 service GatewayRelay {
+  // 网关间双向流中继：入口网关把节点帧转发至其反向连接所在的网关副本。
   rpc Forward(stream RelayFrame) returns (stream RelayFrame) {
     option (tenon.options.v1.security) = {
       critical: true
@@ -21,11 +22,17 @@ service GatewayRelay {
   }
 }
 
+// 中继帧：封装一跳内转发的节点协议帧。
 message RelayFrame {
+  // 目标网关 ID（节点反向连接所在的网关副本）。
   string target_gateway_id = 1;
   string node_uuid = 2;
+  // 连接所有权令牌（防止旧连接或并发副本抢占中继）。
   string owner_token = 3;
+  // 连接纪元（区分同一节点的不同连接会话）。
   string conn_epoch = 4;
+  // 中继跳数计数（上限 1 跳，防止环路）。
   uint32 hop = 5;
+  // 内层节点协议帧（原样转发）。
   tenon.node.v1.Frame frame = 6;
 }

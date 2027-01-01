@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools import node_data
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
@@ -70,12 +71,12 @@ NODE_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "online_only": {
                     "type": "boolean",
-                    "description": "只返回在线节点",
+                    "description": PARAMETERS["online_only"],
                     "default": False,
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "返回节点数上限",
+                    "description": PARAMETERS["node_limit"],
                     "default": 100,
                     "minimum": 1,
                     "maximum": node_data.MAX_NODES_PER_QUERY,
@@ -102,7 +103,7 @@ NODE_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "node_uuid": {
                     "type": "string",
-                    "description": "节点 UUID（来自 node_list）",
+                    "description": PARAMETERS["node_uuid"],
                     "minLength": 1,
                     "maxLength": 64,
                 },

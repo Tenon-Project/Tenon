@@ -457,8 +457,8 @@ def parse_telemetry_payload(data: dict) -> tuple[Optional[TelemetryPayload], Lis
     return payload, errors
 
 
-_REFRESH_FIELDS = frozenset({"system", "system_release", "system_build_version", "hostname", "boot_time", "cpu", "memory_total", "disks", "system_profile"})
-_REFRESH_CPU_FIELDS = frozenset({"architecture", "processor", "core"})
+_REFRESH_FIELDS = frozenset({"system", "system_release", "system_build_version", "hostname", "boot_time", "cpu", "memory_total", "disks", "system_profile", "storage_total_bytes", "storage_free_bytes"})
+_REFRESH_CPU_FIELDS = frozenset({"architecture", "processor", "core", "model"})
 _SYSTEM_PROFILE_FIELDS = frozenset({"os_family", "product_name", "version", "build_version", "architecture", "system_role", "linux_id", "id_like", "version_id", "version_codename", "pretty_name", "init_system", "package_manager", "execution_identity", "elevated", "supports_sudo", "capabilities", "support_state", "reboot_required", "windows_update_api_supported", "windows_update_service_state", "windows_update_policy_state", "windows_update_wsus_managed"})
 
 
@@ -477,6 +477,9 @@ class NodeRefreshInfoPayload:
     memory_total: int
     disks: tuple[dict, ...] | None
     system_profile: dict[str, object] | None
+    cpu_model: str = ""
+    storage_total_bytes: int = 0
+    storage_free_bytes: int = 0
 
 
 def parse_node_refresh_info_payload(data: dict) -> tuple[Optional[NodeRefreshInfoPayload], List[str]]:
@@ -514,6 +517,14 @@ def parse_node_refresh_info_payload(data: dict) -> tuple[Optional[NodeRefreshInf
         architecture = cpu_data["architecture"]
         errors.extend(_validate_string(architecture, "cpu.architecture", 50))
     values["architecture"] = architecture
+    from src.apps.node_manager.utils.nodeUtil import parse_non_negative_uint64
+    values["cpu_model"] = cpu_data.get("model", "")
+    if not isinstance(values["cpu_model"], str) or len(values["cpu_model"]) > 160:
+        errors.append("cpu.model 无效")
+    for key in ("storage_total_bytes", "storage_free_bytes"):
+        values[key] = parse_non_negative_uint64(data.get(key, 0), None)
+        if values[key] is None:
+            errors.append(f"{key} 无效")
     for source, target in (("processor", "processor_count"), ("core", "core_count")):
         if source not in cpu_data:
             errors.append(f"cpu.{source} 缺失")

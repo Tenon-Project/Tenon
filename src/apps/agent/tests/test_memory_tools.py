@@ -174,11 +174,11 @@ def test_recall_type_filter(users):
     assert only_user[0].name == "pref-lang"
 
 
-def test_memory_tools_are_read_level_and_plan_allowed():
-    """记忆读写都是只读级（写的是用户自己的记忆，不是生产系统），计划模式可用。"""
+def test_memory_update_and_deletion_have_distinct_risks():
+    expected = {"memory_recall": "read", "memory_save": "write", "memory_forget": "danger"}
     for spec in MEMORY_TOOLS:
-        assert spec.risk_level.value == "read"
-        assert spec.plan_mode_allowed is True
+        assert spec.risk_level.value == expected[spec.name]
+        assert spec.plan_mode_allowed == (spec.name == "memory_recall")
 
 
 @pytest.mark.django_db(transaction=True)

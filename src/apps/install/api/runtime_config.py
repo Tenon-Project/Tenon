@@ -13,6 +13,7 @@ from src.apps.install.api.config_manager import (
     parse_bool,
 )
 from Tenon.table_prefix import set_table_prefix
+from Tenon.postgres_pool import close_runtime_database_connections
 from src.util.logger import Log
 
 
@@ -444,7 +445,7 @@ def apply_runtime_config(config: dict):
     cache_settings = build_cache_settings(config.get('redis'))
     redis_url = config.get('redis', {}).get('url') or (build_redis_url(config.get('redis') or {}) if config.get('redis') else 'redis://localhost:6379')
 
-    connections.close_all()
+    close_runtime_database_connections(connections)
     settings.DATABASES['default'] = database_settings
     settings.DB_TABLE_PREFIX = config.get('database', {}).get('prefix', '')
     set_table_prefix(settings.DB_TABLE_PREFIX)
@@ -537,7 +538,7 @@ def restore_runtime_config(snapshot: dict):
     Args:
         snapshot: ``capture_runtime_config`` 返回的配置快照字典。
     """
-    connections.close_all()
+    close_runtime_database_connections(connections)
     settings.DATABASES['default'] = snapshot['database']
     settings.DB_TABLE_PREFIX = snapshot.get('db_table_prefix', '')
     set_table_prefix(settings.DB_TABLE_PREFIX)

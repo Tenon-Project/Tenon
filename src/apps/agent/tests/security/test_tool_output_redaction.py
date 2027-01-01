@@ -78,3 +78,11 @@ def test_auth_prefix_fields_are_not_over_redacted() -> None:
     assert result["authorize_url"] == "https://example.invalid/oauth"
     assert result["auth_token"] == REDACTED
     assert result["basic_auth"] == REDACTED
+
+
+@pytest.mark.parametrize("scheme", ["Bearer", "Basic", "bEaReR"])
+def test_authorization_header_redacts_the_whole_credential(scheme):
+    from src.apps.agent.security.sanitizer import sanitize_text
+
+    text = f"Authorization: {scheme} private-value==\nserver: healthy"
+    assert sanitize_text(text) == "Authorization=***\nserver: healthy"

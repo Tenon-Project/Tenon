@@ -6,19 +6,23 @@ import "google/protobuf/struct.proto";
 
 option go_package = "tenon/gateway/pkg/tenonproto/tenon/common/v1;commonv1";
 
+// Empty 为空消息，用于不需要载荷的调用。
 message Empty {}
 
+// Ack 为通用回执：ok 表示成功，code / message 承载失败码与描述。
 message Ack {
   bool ok = 1;
   string code = 2;
   string message = 3;
 }
 
+// KeyValue 为通用字符串键值对（预签名请求头等场景）。
 message KeyValue {
   string key = 1;
   string value = 2;
 }
 
+// KeyValueList 为键值对列表。
 message KeyValueList {
   repeated KeyValue items = 1;
 }
@@ -66,6 +70,9 @@ message SystemProfile {
   string windows_update_policy_state = 22;
   bool windows_update_wsus_managed = 23;
   repeated string id_like_list = 24;
+  string openwrt_target = 25;
+  string openwrt_arch = 26;
+  string kernel_vermagic = 27;
 }
 
 // RegistryAuth 为 Docker 镜像拉取/容器创建时 Panel 签发的临时仓库凭据。

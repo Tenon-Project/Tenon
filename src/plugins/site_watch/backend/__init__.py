@@ -1209,23 +1209,20 @@ def _apply_probe_result(ctx, endpoint, result):
             f"{endpoint.key.id}: cert_expiry_notified={changes['cert_expiry_notified']}",
         )
 
-    _write_probe_metric(ctx, endpoint, result)
     if next_status != previous_status:
         _publish_endpoint_status(ctx, endpoint, next_status, result)
-        if not alerts_enabled:
-            # 告警被禁用只抑制通知，不影响状态机与实时流。
-            return next_status
-        if next_status == STATUS_DOWN:
+        if alerts_enabled and next_status == STATUS_DOWN:
             if latency_exceeded and result.ok:
                 _notify_latency(ctx, endpoint, latency_ms, latency_threshold_ms)
             else:
                 _notify_down(ctx, endpoint, result)
-        elif next_status == STATUS_UP and previous_status == STATUS_DOWN and notify_on_recovery:
+        elif alerts_enabled and next_status == STATUS_UP and previous_status == STATUS_DOWN and notify_on_recovery:
             _notify_recovery(ctx, endpoint)
+    _write_probe_metric(ctx, endpoint, result, now=now)
     return next_status
 
 
-def _write_probe_metric(ctx, endpoint, result):
+def _write_probe_metric(ctx, endpoint, result, *, now):
     """把探测耗时写入本插件声明的指标流。
 
     指标写入只能经宿主 telemetry 端口；宿主自动绑定 plugin_id，
@@ -1239,11 +1236,11 @@ def _write_probe_metric(ctx, endpoint, result):
             numeric_value=float(result.latency_ms or 0.0),
             source=str(_field(endpoint, "probe_kind") or KIND_HTTP),
             partition=0,
-            timestamp_ms=int(_now().timestamp() * 1000),
+            timestamp_ms=int(now.timestamp() * 1000),
         )
-        ctx.telemetry.write_metrics(METRIC_STREAM, (sample,), project_id=METRIC_PROJECT_ID)
+        ctx.telemetry.enqueue_metrics(METRIC_STREAM, (sample,), project_id=METRIC_PROJECT_ID)
     except Exception as exc:  # noqa: BLE001 — 指标写入失败不能回滚状态
-        Log.warning(f"写入探测指标失败: {exc}")
+        Log.warning(f"提交探测历史指标失败: {type(exc).__name__}")
 
 
 @plugin.route(

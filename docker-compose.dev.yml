@@ -129,7 +129,12 @@ services:
     environment: &tenon_dev_environment
       DEBUG: 'True'
       DJANGO_SETTINGS_MODULE: 'Tenon.settings'
-      TENON_AUDIT_DURABLE_DELIVERY: '${TENON_AUDIT_DURABLE_DELIVERY:-false}'
+      TENON_HTTP_ACTIVE_BUDGET: '${TENON_HTTP_ACTIVE_BUDGET:-20}'
+      TENON_HTTP_READ_CONCURRENCY: '${TENON_HTTP_READ_CONCURRENCY:-12}'
+      TENON_HTTP_WRITE_CONCURRENCY: '${TENON_HTTP_WRITE_CONCURRENCY:-8}'
+      TENON_HTTP_PENDING_PER_LANE: '${TENON_HTTP_PENDING_PER_LANE:-64}'
+      TENON_HTTP_QUEUE_TIMEOUT_SECONDS: '${TENON_HTTP_QUEUE_TIMEOUT_SECONDS:-20}'
+      TENON_AUDIT_DURABLE_DELIVERY: '${TENON_AUDIT_DURABLE_DELIVERY:-true}'
       # Operator-reviewed grant receipt; shared by Panel, Worker and Scheduler.
       TENON_HOST_GRANT_POLICY_REQUIRED: '${TENON_HOST_GRANT_POLICY_REQUIRED:-0}'
       TENON_HOST_GRANT_POLICY_INSTALLATION_ID: '${TENON_HOST_GRANT_POLICY_INSTALLATION_ID:-}'
@@ -150,6 +155,7 @@ services:
       REMOTE_DESKTOP_GATEWAY_URL: '/remote-desktop'
       REMOTE_DESKTOP_CLIENT_GATEWAY_URL: '/remote-desktop/ws'
       REMOTE_DESKTOP_CLIENT_CONNECT_URL: 'http://remote_desktop_gateway:8080/connect'
+      GATEWAY_PANEL_PUBLIC_URL: ${GATEWAY_PANEL_PUBLIC_URL:-}
       REMOTE_DESKTOP_GATEWAY_VERIFY_SECRET: 'TenonRemoteDesktopGateway'
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-tenon-dev-gateway-secret}
       TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
@@ -204,6 +210,14 @@ services:
     restart: unless-stopped
     environment:
       GATEWAY_ID: ${GATEWAY_ID:-node-gateway-dev}
+      GATEWAY_PANEL_PUBLIC_URL: ${GATEWAY_PANEL_PUBLIC_URL:-}
+      GATEWAY_SERVICE_PROXY_ADDR: ${GATEWAY_SERVICE_PROXY_ADDR:-}
+      # Dedicated gateway-to-gateway mTLS; all five values empty keeps relay disabled.
+      GATEWAY_RELAY_ADDR: ${GATEWAY_RELAY_ADDR:-}
+      GATEWAY_RELAY_ADVERTISE_ADDR: ${GATEWAY_RELAY_ADVERTISE_ADDR:-}
+      GATEWAY_RELAY_CA_CERT_PATH: ${GATEWAY_RELAY_CA_CERT_PATH:-}
+      GATEWAY_RELAY_TLS_CERT_PATH: ${GATEWAY_RELAY_TLS_CERT_PATH:-}
+      GATEWAY_RELAY_TLS_KEY_PATH: ${GATEWAY_RELAY_TLS_KEY_PATH:-}
       GATEWAY_MTLS_ADDR: ':8443'
       GATEWAY_WS_ADDR: ':8090'
       GATEWAY_INTERNAL_GRPC_ADDR: ':9443'
@@ -221,6 +235,7 @@ services:
       GATEWAY_WS_ALLOWED_ORIGINS: ${GATEWAY_WS_ALLOWED_ORIGINS:-}
       GATEWAY_TERMINAL_RECORD_DIR: /app/data/terminal_records
     volumes:
+      - ${GATEWAY_RELAY_TLS_HOST_PATH:-./deploy/gateway/relay-tls-empty}:/run/tenon-relay:ro
       - Tenon_app_dev:/app/data:ro
       - Tenon_gateway_records_dev:/app/data/terminal_records
     ports:

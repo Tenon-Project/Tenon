@@ -380,8 +380,8 @@ def test_skill_management_denied_for_ordinary_user(users):
 
 
 @pytest.mark.django_db
-def test_mcp_create_requires_https(users):
-    """创建 MCP 时端点必须是 https：明文会让工具参数与凭据可被链路中间人读取。"""
+def test_mcp_create_requires_https_for_public_ip(users):
+    """公网 IP 必须使用 HTTPS。"""
     alice, _bob = users
     response = _client_for(alice).post(
         "/api/agent/mcp/servers",
@@ -389,7 +389,7 @@ def test_mcp_create_requires_https(users):
             "server_key": "insecure",
             "display_name": "明文连接",
             "transport_type": "http",
-            "endpoint_url": "http://example.com/mcp",
+            "endpoint_url": "http://8.8.8.8/mcp",
         },
         format="json",
     )

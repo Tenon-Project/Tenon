@@ -5,6 +5,7 @@ import secrets
 import uuid
 from base64 import b64decode
 from datetime import timedelta
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
@@ -283,11 +284,21 @@ def _import_task_to_dict(task: ContainerImageImportTask) -> dict:
     }
 
 
-def _build_task_to_dict(task: ContainerImageBuildTask) -> dict:
+def _build_context_source_summary(url: str) -> str:
+    """构建任务摘要仅展示来源，不回显 URL 查询签名及认证信息。"""
+    try:
+        parsed = urlsplit(url)
+        return urlunsplit((parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, "", ""))
+    except ValueError:
+        return ""
+
+
+def _build_task_to_dict(task: ContainerImageBuildTask, *, summary: bool = False) -> dict:
     """将构建任务模型序列化为接口响应字典。
 
     Args:
         task: 目标构建任务实例。
+        summary: 是否排除源码正文并隐藏下载签名。
 
     Returns:
         构建任务信息字典。
@@ -297,7 +308,7 @@ def _build_task_to_dict(task: ContainerImageBuildTask) -> dict:
     build_context = build_context_version.context if build_context_version else None
     return {
         "id": str(task.id),
-        "context_url": task.context_url,
+        "context_url": (_build_context_source_summary(task.context_url) if not build_context_version else "") if summary else task.context_url,
         "dockerfile": task.dockerfile,
         "target_repository": task.target_repository,
         "target_tag": task.target_tag,
@@ -313,8 +324,8 @@ def _build_task_to_dict(task: ContainerImageBuildTask) -> dict:
         "errorParams": progress.get("errorParams") or {},
         "image_id": str(task.image_id) if task.image_id else None,
         "build_context_version_id": str(task.build_context_version_id) if task.build_context_version_id else "",
-        "build_context": build_context_service.context_to_dict(build_context) if build_context else None,
-        "build_context_version": build_context_service.version_to_dict(build_context_version) if build_context_version else None,
+        "build_context": build_context_service.context_to_dict(build_context, summary=summary) if build_context else None,
+        "build_context_version": build_context_service.version_to_dict(build_context_version, summary=summary) if build_context_version else None,
         "creator": {
             "id": task.creator.id,
             "user_name": task.creator.userName,
@@ -531,7 +542,7 @@ def _registry_repository_from_request(request: HttpRequest) -> str:
     return match.group(1) if match else ""
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_images(request: HttpRequest) -> HttpResponse:
-    """分页查询容器镜像列表并记录访问日志。
+    """分页查询容器镜像列表。
 
     Args:
         request: HTTP 请求对象。
@@ -566,12 +577,6 @@ def list_images(request: HttpRequest) -> HttpResponse:
     start = (page - 1) * page_size
     end = start + page_size
     page_content = [_image_to_dict(image) for image in queryset[start:end]]
-    default_audit_publisher.write_access_log(
-        get_user_id_from_request(request),
-        request,
-        "容器镜像管理",
-        f"获取镜像列表(搜索条件: {search if search else '无'} 页码: {page} 页大小: {page_size})",
-    )
     return api_success(data={
         "maxPage": get_max_page(total, page_size),
         "currentPage": page,
@@ -653,7 +658,6 @@ def get_image_detail(request: HttpRequest, image_id: str) -> HttpResponse:
     image, response = _get_image_or_response(image_id)
     if response:
         return response
-    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", f"查看镜像详情: {image.repository}:{image.tag}")
     return api_success(data=_image_to_dict(image, include_artifacts=True))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def update_image(request: HttpRequest, image_id: str) -> HttpResponse:
@@ -1003,7 +1007,6 @@ def get_registry_info(request: HttpRequest) -> HttpResponse:
         ],
         "noteKey": "containerImages.registry.pushNote",
     }
-    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", "查看Docker Push配置")
     return api_success(data=data)
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def create_push_session(request: HttpRequest) -> HttpResponse:
@@ -1505,11 +1508,12 @@ def _get_build_task_or_response(task_id: str):
     return task, None
 
 
-def _get_build_context_or_response(context_id: str):
+def _get_build_context_or_response(context_id: str, *, context_only: bool = False):
     """按 UUID 查询 Build Context，失败时返回对应错误响应。
 
     Args:
         context_id: Build Context ID 字符串。
+        context_only: 仅查询上下文标识，供版本接口校验归属。
 
     Returns:
         ``(context, None)`` 或 ``(None, error_response)`` 二元组。
@@ -1518,7 +1522,12 @@ def _get_build_context_or_response(context_id: str):
         UUID(str(context_id))
     except (TypeError, ValueError):
         return None, api_fail(message="Build Context ID格式不正确", http_status=400)
-    context = ContainerImageBuildContext.objects.select_related("creator", "latest_version").filter(id=context_id).first()
+    queryset = ContainerImageBuildContext.objects.all()
+    if context_only:
+        queryset = queryset.only("id")
+    else:
+        queryset = queryset.select_related("creator", "latest_version", "latest_version__creator")
+    context = queryset.filter(id=context_id).first()
     if not context:
         return None, api_fail(message="Build Context不存在", http_status=404)
     return context, None
@@ -1534,7 +1543,7 @@ def _get_build_context_version_or_response(context_id: str, version_id: str):
     Returns:
         ``(version, None)`` 或 ``(None, error_response)`` 二元组。
     """
-    context, response = _get_build_context_or_response(context_id)
+    context, response = _get_build_context_or_response(context_id, context_only=True)
     if response:
         return None, response
     try:
@@ -1563,23 +1572,39 @@ def list_build_tasks(request: HttpRequest) -> HttpResponse:
     page = _parse_positive_int(request.query_params.get("page"), 1)
     page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
     status = (request.query_params.get("status") or "").strip()
+    summary = (request.query_params.get("summary") or "").strip().lower() in {"1", "true", "yes"}
     queryset = ContainerImageBuildTask.objects.select_related(
         "creator",
         "image",
         "build_context_version",
         "build_context_version__context",
+        "build_context_version__creator",
+        "build_context_version__context__creator",
+        "build_context_version__context__latest_version",
+        "build_context_version__context__latest_version__creator",
     ).all()
+    if summary:
+        queryset = queryset.defer(
+            "build_context_version__dockerfile_content",
+            "build_context_version__manifest",
+            "build_context_version__context__latest_version__dockerfile_content",
+            "build_context_version__context__latest_version__manifest",
+        )
     if status:
         queryset = queryset.filter(status=status)
     queryset = queryset.order_by("-created_at")
     total = queryset.count()
     start = (page - 1) * page_size
     end = start + page_size
-    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", f"获取Docker Build任务列表(页码: {page})")
+    rows = list(queryset[start:end])
+    if not summary and any(
+        task.context_url != _build_context_source_summary(task.context_url) for task in rows
+    ):
+        default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", "查看含原始下载地址的构建任务")
     return api_success(data={
         "maxPage": get_max_page(total, page_size),
         "currentPage": page,
-        "list": [_build_task_to_dict(task) for task in queryset[start:end]],
+        "list": [_build_task_to_dict(task, summary=summary) for task in rows],
     })
 
 
@@ -1840,7 +1865,6 @@ def list_build_target_nodes(request: HttpRequest) -> HttpResponse:
         }
         for node in nodes
     ]
-    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", "获取Docker Build可用节点列表")
     return api_success(data=data)
 
 
@@ -1864,7 +1888,6 @@ def list_build_target_groups(request: HttpRequest) -> HttpResponse:
         }
         for group in groups
     ]
-    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", "获取Docker Build可用集群列表")
     return api_success(data=data)
 
 
@@ -1881,18 +1904,20 @@ def list_build_contexts(request: HttpRequest) -> HttpResponse:
     page = _parse_positive_int(request.query_params.get("page"), 1)
     page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
     search = (request.query_params.get("search") or "").strip()
-    queryset = ContainerImageBuildContext.objects.select_related("creator", "latest_version").all()
+    summary = (request.query_params.get("summary") or "").strip().lower() in {"1", "true", "yes"}
+    queryset = ContainerImageBuildContext.objects.select_related("creator", "latest_version", "latest_version__creator").all()
+    if summary:
+        queryset = queryset.defer("latest_version__dockerfile_content", "latest_version__manifest")
     if search:
         queryset = queryset.filter(Q(name__icontains=search) | Q(description__icontains=search))
     queryset = queryset.order_by("name")
     total = queryset.count()
     start = (page - 1) * page_size
     end = start + page_size
-    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", f"获取Build Context列表(页码: {page})")
     return api_success(data={
         "maxPage": get_max_page(total, page_size),
         "currentPage": page,
-        "list": [build_context_service.context_to_dict(item) for item in queryset[start:end]],
+        "list": [build_context_service.context_to_dict(item, summary=summary) for item in queryset[start:end]],
     })
 
 
@@ -2023,13 +2048,16 @@ def list_build_context_versions(request: HttpRequest, context_id: str) -> HttpRe
     Returns:
         版本分页列表响应。
     """
-    context, response = _get_build_context_or_response(context_id)
+    context, response = _get_build_context_or_response(context_id, context_only=True)
     if response:
         return response
     page = _parse_positive_int(request.query_params.get("page"), 1)
     page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
     status = (request.query_params.get("status") or "").strip()
+    summary = (request.query_params.get("summary") or "").strip().lower() in {"1", "true", "yes"}
     queryset = context.versions.select_related("creator").order_by("-created_at")
+    if summary:
+        queryset = queryset.defer("dockerfile_content", "manifest")
     if status:
         queryset = queryset.filter(status=status)
     total = queryset.count()
@@ -2038,7 +2066,7 @@ def list_build_context_versions(request: HttpRequest, context_id: str) -> HttpRe
     return api_success(data={
         "maxPage": get_max_page(total, page_size),
         "currentPage": page,
-        "list": [build_context_service.version_to_dict(item) for item in queryset[start:end]],
+        "list": [build_context_service.version_to_dict(item, summary=summary) for item in queryset[start:end]],
     })
 
 

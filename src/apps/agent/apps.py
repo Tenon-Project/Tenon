@@ -30,6 +30,7 @@ class AgentConfig(AppConfig):
         为什么要在这里挂而不是懒加载：它们都是进程级注册表，晚注册会让
         第一次请求之前的那批调用漏记或看不到工具。
         """
+        from src.apps.agent.services import mcp_discovery
         from src.apps.agent.services.usage import apply_governance_hook
         from src.apps.agent.tool_cards_builtin import register_builtin_tool_cards
         from src.apps.agent.tools.builtin import register_builtin_tools

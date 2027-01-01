@@ -20,15 +20,17 @@ class ContextUsageSnapshot:
 
     def payload(self) -> dict[str, object]:
         """显式投影公开指标，不生成没有来源的类别占比。"""
-        return {"current_tokens": self.current_tokens, "window_tokens": self.window_tokens,
-                "usage_ratio": self.current_tokens / max(1, self.window_tokens),
-                "cache_hit_ratio": self.cache_hit_ratio, "model_name": self.model_name}
+        data: dict[str, object] = {"current_tokens": self.current_tokens,
+                                  "cache_hit_ratio": self.cache_hit_ratio, "model_name": self.model_name}
+        if self.window_tokens > 0:
+            data.update(window_tokens=self.window_tokens, usage_ratio=self.current_tokens / self.window_tokens)
+        return data
 
 
 def snapshot_from_messages(messages: Sequence[ModelMessage], *, window_tokens: int, model_name: str) -> ContextUsageSnapshot | None:
     """使用最后一次模型请求占用及本轮所有模型响应的实际缓存计数。"""
     responses = [message for message in messages if isinstance(message, ModelResponse)]
-    if not responses or window_tokens <= 0:
+    if not responses:
         return None
     last = responses[-1].usage
     if last.input_tokens <= 0:
@@ -76,7 +78,7 @@ def latest_context(user_id: int, session_id: str) -> dict[str, object] | None:
     """
     run = (
         AgentRun.objects.filter(session_id=session_id, session__user_id=user_id)
-        .exclude(token_usage={})
+        .filter(token_usage__context__isnull=False)
         .order_by("-id")
         .only("id", "token_usage", "session__provider_key", "session__model_name")
         .first()
@@ -88,7 +90,7 @@ def latest_context(user_id: int, session_id: str) -> dict[str, object] | None:
         return None
     snapshot = dict(value)
     window = current_context_window(run.session.provider_key, run.session.model_name)
-    if window > 0 and "window_tokens" in snapshot and window != int(snapshot["window_tokens"]):
+    if window > 0 and window != int(snapshot.get("window_tokens") or 0):
         snapshot["window_tokens"] = window
         current = int(snapshot.get("current_tokens") or 0)
         snapshot["usage_ratio"] = current / window

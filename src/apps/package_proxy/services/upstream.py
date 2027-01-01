@@ -86,14 +86,15 @@ def fetch_project_page(
         mirror_origin = outbound.origin(mirror.index_url)
         current_url = url
         for hop in range(MAX_REDIRECTS + 1):
-            target = outbound.resolve_target(current_url, private_origins=(mirror_origin,))
+            target = outbound.resolve_pypi_hop(current_url, mirror.index_url, _host_set(mirror.group.index_hosts),
+                                               private_origins=(mirror_origin,))
             started = time.monotonic()
             kwargs = {}
             if mirror.has_credentials and outbound.origin(current_url) == mirror_origin:
                 from ..utils.crypto import decrypt_mirror_credentials
                 kwargs["auth"] = decrypt_mirror_credentials(mirror.encrypted_credentials)
-            with (nullcontext(client) if client is not None else outbound.client_for(
-                target, timeout=REQUEST_TIMEOUT_SECONDS,
+            with (nullcontext(client) if client is not None else outbound.mirror_client(
+                target, mirror, timeout=REQUEST_TIMEOUT_SECONDS,
             )) as connection:
                 with connection.stream("GET", current_url, follow_redirects=False, **kwargs) as response:
                     body = bytearray()

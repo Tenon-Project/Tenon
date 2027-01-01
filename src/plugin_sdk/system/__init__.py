@@ -55,6 +55,14 @@ from src.plugin_sdk.system.node_system_operations import (
     NodeSystemOperationStartRequest,
 )
 from src.plugin_sdk.system.nodes import (
+    NodeAcceleratorInventoryRequest,
+    NodeAcceleratorInventoryResponse,
+    NodeAcceleratorInventorySnapshot,
+    NodeAcceleratorObservation,
+    NodeGpuIndex,
+    NodeGpuIndexCollectResult,
+    NodeGpuIndexRequest,
+    NodeGpuIndexSnapshot,
     NodeDetail,
     NodeDetailRequest,
     NodeEvent,
@@ -96,6 +104,14 @@ from src.plugin_sdk.system.users import (
 )
 
 __all__ = [
+    "NodeAcceleratorInventoryRequest",
+    "NodeAcceleratorInventoryResponse",
+    "NodeAcceleratorInventorySnapshot",
+    "NodeAcceleratorObservation",
+    "NodeGpuIndex",
+    "NodeGpuIndexCollectResult",
+    "NodeGpuIndexRequest",
+    "NodeGpuIndexSnapshot",
     "ApprovalExecutionBindRequest",
     "ApprovalExecutionClient",
     "ApprovalExecutionDecision",

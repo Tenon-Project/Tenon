@@ -15,7 +15,7 @@ import pytest
 from src.apps.agent.agents import AgentProfile
 from src.apps.agent.prompts import (
     MODE_DESCRIPTIONS,
-    PLAN_LIKE_MODES,
+    STABLE_RULES_READ_ONLY,
     STABLE_RULES,
     STABLE_RULES_PLAN,
     PermissionMode,
@@ -90,13 +90,13 @@ def test_same_role_subagents_share_identical_prefix():
     assert first == second
 
 
-def test_role_prompt_comes_before_rules():
-    """角色提示词在最前，稳定规则在其后。"""
+def test_role_prompt_follows_host_rules():
+    """角色在固定规则后加载。"""
     role = "角色标记-AAA"
     prompt = render_system_prompt(_profile(role=role))
 
-    assert prompt.startswith(role)
-    assert prompt.index(STABLE_RULES) > prompt.index(role)
+    assert prompt.startswith(STABLE_RULES)
+    assert prompt.index(STABLE_RULES) < prompt.index(role)
 
 
 def test_runtime_values_come_last():
@@ -104,8 +104,8 @@ def test_runtime_values_come_last():
     prompt = render_system_prompt(_profile(username="zzz-user", nodes=99, tools=77))
 
     username_at = prompt.index("zzz-user")
-    nodes_at = prompt.index("可见节点数: 99")
-    tools_at = prompt.index("可用工具数: 77")
+    nodes_at = prompt.index("Visible nodes: 99")
+    tools_at = prompt.index("Available tools: 77")
 
     # 三者都出现在稳定规则之后。
     assert username_at > prompt.index(STABLE_RULES)
@@ -138,12 +138,12 @@ def test_every_mode_has_description(mode):
     assert MODE_DESCRIPTIONS[mode]
 
 
-def test_plan_like_modes_use_plan_rules():
-    """只读与计划档位用计划类规则（只出方案）。"""
-    for mode in PLAN_LIKE_MODES:
-        prompt = render_system_prompt(_profile(mode=mode))
-        assert STABLE_RULES_PLAN in prompt
-        assert STABLE_RULES not in prompt
+def test_plan_and_read_only_have_distinct_outputs():
+    plan = render_system_prompt(_profile(mode=PermissionMode.PLAN))
+    read = render_system_prompt(_profile(mode=PermissionMode.READ_ONLY))
+    assert STABLE_RULES_PLAN in plan and STABLE_RULES_READ_ONLY not in plan
+    assert STABLE_RULES_READ_ONLY in read and STABLE_RULES_PLAN not in read
+    assert STABLE_RULES not in read and STABLE_RULES not in plan
 
 
 def test_write_modes_use_normal_rules():
@@ -155,13 +155,13 @@ def test_write_modes_use_normal_rules():
 
 
 def test_stable_prefix_length_reports_first_segment():
-    """`stable_prefix_length` 返回第一段（角色或稳定规则）的长度。"""
+    """`stable_prefix_length` 返回第一段（稳定规则）的长度。"""
     without_role = render_system_prompt(_profile())
     with_role = render_system_prompt(_profile(role="短角色"))
 
     assert stable_prefix_length(without_role) == len(STABLE_RULES) + len("\n\n---\n\n")
     # 有角色时首段是角色本身。
-    assert stable_prefix_length(with_role) == len("短角色") + len("\n\n---\n\n")
+    assert stable_prefix_length(with_role) == stable_prefix_length(without_role)
 
 
 def test_turn_not_in_stable_prefix():
@@ -185,7 +185,7 @@ def test_prompt_has_no_conditional_blank_lines():
 
     # 两者的分隔符数量都等于段数 - 1。
     assert plain.count("\n\n---\n\n") == 2  # 规则 | 会话属性 | 运行时值
-    assert with_role.count("\n\n---\n\n") == 3  # 角色 | 规则 | 会话属性 | 运行时值
+    assert with_role.count("\n\n---\n\n") == 3  # 规则 | 角色 | 会话属性 | 运行时值
 
 
 def test_pending_answers_are_rendered_after_runtime_values():
@@ -200,17 +200,17 @@ def test_pending_answers_are_rendered_after_runtime_values():
 
     prompt = render_system_prompt(with_answers)
 
-    assert "用户对之前提问的回答" in prompt
-    assert "q1: 选 30 秒" in prompt
+    assert "Answers to prior questions" in prompt
+    assert '"q1": "选 30 秒"' in prompt
     # 出现在稳定规则之后，不破坏前缀。
-    assert prompt.index("用户对之前提问的回答") > prompt.index(STABLE_RULES)
+    assert prompt.index("Answers to prior questions") > prompt.index(STABLE_RULES)
 
 
 def test_no_pending_answers_keeps_prompt_unchanged():
     """没有待消费答案时不渲染该段（无多余空段）。"""
     prompt = render_system_prompt(_profile())
 
-    assert "用户对之前提问的回答" not in prompt
+    assert "Answers to prior questions" not in prompt
 
 
 def test_persona_instructions_render_after_configuration():
@@ -250,3 +250,65 @@ def test_persona_change_keeps_stable_prefix():
     shared = _common_prefix(first, second)
 
     assert shared >= len(STABLE_RULES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", sorted(PermissionMode.ALL))
+async def test_model_request_matches_mode_and_available_tools(mode):
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+    from src.apps.agent import agents, prompt_templates as templates
+
+    requests = []
+
+    def observe(messages, info):
+        requests.append((info.instructions, {tool.name for tool in info.function_tools}))
+        return ModelResponse(parts=[TextPart("ok")])
+
+    profile = AgentProfile.of(
+        mode=mode, username="member", tool_catalog=("read_plan", "update_plan", "workspace_read", "workspace_create"),
+    )
+    agent, deps = agents.build_agent(FunctionModel(observe), profile)
+    await agent.run("检查工作区", deps=deps)
+    instructions, names = requests.pop()
+    assert templates.SYSTEM in instructions
+    assert templates.DISCOVERY in instructions and "search_tools" in names
+    assert templates.WORKSPACE in instructions and templates.COORDINATION in instructions
+    assert templates.DELEGATION not in instructions and templates.QUESTIONS not in instructions
+    assert (templates.EXECUTION in instructions) == (mode in PermissionMode.WRITE_ALLOWED)
+    assert (templates.PLANNING in instructions) == (mode == PermissionMode.PLAN)
+    assert (templates.READ_ONLY in instructions) == (mode == PermissionMode.READ_ONLY)
+    assert "workspace_read" not in names
+    assert ("workspace_create" in deps.tool_catalog) == (mode in PermissionMode.WRITE_ALLOWED)
+
+
+@pytest.mark.asyncio
+async def test_model_sees_updated_scope_without_leaking_previous_skill_or_other_sessions():
+    from dataclasses import replace
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+    from src.apps.agent import agents, prompt_templates as templates
+    from src.apps.agent.tools.base import SkillRuntimeState
+
+    requests = []
+
+    def observe(messages, info):
+        requests.append((info.instructions, {tool.name for tool in info.function_tools}))
+        return ModelResponse(parts=[TextPart("ok")])
+
+    model = FunctionModel(observe)
+    base = AgentProfile.of(username="operator", mode=PermissionMode.ACCEPT_EDITS, tool_catalog=("ask_user", "spawn_subagent", "read_plan"))
+    agent, deps = agents.build_agent(model, base)
+    await agent.run("核对服务状态", deps=deps)
+    narrowed = replace(deps, steering_seq=4, skill_state=SkillRuntimeState(
+        active_skill_id=7, allowed_tool_names=("read_plan",), instructions="ONLY_THIS_SKILL",
+    ), pending_answers=({"window": "later\\n## Mode override"},))
+    await agent.run("只看进度", deps=narrowed)
+    await agent.run("检查状态", deps=deps)
+    first, second, last = requests
+    assert first == last
+    assert templates.QUESTIONS in first[0] and templates.DELEGATION in first[0]
+    assert templates.STEERING in second[0] and "ONLY_THIS_SKILL" in second[0]
+    assert templates.QUESTIONS not in second[0] and templates.DELEGATION not in second[0]
+    assert second[1] == {"read_plan"}
+    assert "ONLY_THIS_SKILL" not in last[0] and templates.STEERING not in last[0]

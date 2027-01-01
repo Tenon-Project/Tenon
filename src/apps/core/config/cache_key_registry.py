@@ -16,6 +16,14 @@ from src.util.cache_keys import (
     CACHE_KEY_NODE_PROCESS_LIST,
     CACHE_KEY_NODE_SWEEP_LOCK,
     CACHE_KEY_NODE_USAGE,
+    CACHE_PREFIX_NODE_GPU_INDEX_RESULT,
+    CACHE_PREFIX_NODE_GPU_INDEX_PENDING,
+    CACHE_PREFIX_NODE_GPU_INDEX_SLOT,
+    CACHE_TTL_NODE_GPU_INDEX_RESULT,
+    CACHE_TTL_NODE_GPU_INDEX_PENDING,
+    CACHE_TTL_NODE_GPU_INDEX_SLOT,
+    CACHE_KEY_UNKNOWN_OUTPUT_WARNING,
+    CACHE_TTL_UNKNOWN_OUTPUT_WARNING,
     CACHE_KEY_PASSWORD_RESET_ATTEMPTS,
     CACHE_KEY_PASSWORD_RESET_EMAIL,
     CACHE_KEY_PASSWORD_RESET_RATE,
@@ -23,6 +31,19 @@ from src.util.cache_keys import (
     CACHE_PREFIX_PWD_KEM_KEY,
     CACHE_TTL_PWD_KEM_ACTIVE,
     CACHE_TTL_PWD_KEM_KEY,
+    CACHE_STREAM_BUSINESS_LOGS,
+    CACHE_STREAM_BUSINESS_LOGS_DLQ,
+    CACHE_KEY_BUSINESS_LOGS_ROUTING,
+    CACHE_TTL_BUSINESS_LOGS_ROUTING,
+    CACHE_PREFIX_BUSINESS_LOGS_PROBE,
+    CACHE_TTL_BUSINESS_LOGS_PROBE,
+    CACHE_PREFIX_BUSINESS_LOGS_SEARCH,
+    CACHE_TTL_BUSINESS_LOGS_SEARCH,
+    CACHE_KEY_BUSINESS_LOGS_DELETION_REV,
+    CACHE_TTL_BUSINESS_LOGS_DELETION_REV,
+    CACHE_KEY_BUSINESS_LOGS_HEALTH,
+    CACHE_TTL_BUSINESS_LOGS_HEALTH,
+    CACHE_CHANNEL_BUSINESS_LOGS_ROUTING_NOTIFY,
     CACHE_KEY_PLUGIN_UNINSTALL,
     CACHE_KEY_S3_BUCKET_CORS_READY,
     CACHE_KEY_S3_DEGRADED,
@@ -49,7 +70,6 @@ from src.util.cache_keys import (
     CACHE_TTL_GIT_PUSH_SESSION,
     CACHE_KEY_TDENGINE_DEGRADED,
     CACHE_KEY_UNBIND_OTP_EMAIL,
-    CACHE_KEY_USER_DISABLED,
     CACHE_KEY_USER_PERMISSIONS,
     CACHE_KEY_USER_TEMP_LIMIT,
     CACHE_KEY_WEB_ENDPOINT_LAST,
@@ -78,6 +98,9 @@ from src.util.cache_keys import (
     CACHE_PREFIX_NOTIFICATION_RATE_LIMIT,
     CACHE_TTL_NOTIFICATION_RATE_LIMIT,
     CACHE_PREFIX_PENDING_RESULT,
+    CACHE_KEY_PLUGIN_RUNTIME_REV,
+    CACHE_PREFIX_PLUGIN_STATIC_USER,
+    CACHE_TTL_PLUGIN_STATIC_USER,
     CACHE_PREFIX_PLUGIN_DEVTOOLS_TRACE,
     CACHE_PREFIX_REMOTE_DESKTOP_SESSION,
     CACHE_PREFIX_REMOTE_DESKTOP_TOKEN,
@@ -317,6 +340,9 @@ CACHE_KEY_SPECS = [
     # 节点实时用量快照（owner=node_manager 遥测心跳 runtime.py）：TTL=上报
     # 间隔+3s。丢失容忍——节点下一心跳重写；大屏/API 读不到则显示离线。
     (f"{CACHE_KEY_NODE_USAGE}_", "node_manager", 300, "acceptable", "next_heartbeat_rewrite"),
+    (CACHE_PREFIX_NODE_GPU_INDEX_RESULT, "node_manager", CACHE_TTL_NODE_GPU_INDEX_RESULT, "recoverable", "task_requery"),
+    (CACHE_PREFIX_NODE_GPU_INDEX_PENDING, "node_manager", CACHE_TTL_NODE_GPU_INDEX_PENDING, "recoverable", "task_requery"),
+    (CACHE_PREFIX_NODE_GPU_INDEX_SLOT, "node_manager", CACHE_TTL_NODE_GPU_INDEX_SLOT, "recoverable", "expire_and_retry"),
     # 集群命令任务级输出聚合（owner=apps.group.commandExecution dispatcher）：
     # 权威源是各节点结果文件，缓存只是 SDK 读取面视图（P1-7）。
     (CACHE_PREFIX_COMMAND_RESULT, "command_execution", CACHE_TTL_COMMAND_RESULT, "acceptable", "reread_from_result_files"),
@@ -329,6 +355,7 @@ CACHE_KEY_SPECS = [
     ("sm:command_handle:", "plugin-system", 3600, "acceptable", "requery_returns_expired"),
     # 进程列表快照与拉取活动标记（TTL 5s / 10s，取较大者登记）。
     (CACHE_KEY_NODE_PROCESS_LIST, "node_manager", 10, "acceptable", "refetch_on_demand"),
+    (CACHE_KEY_UNKNOWN_OUTPUT_WARNING, "node_manager", CACHE_TTL_UNKNOWN_OUTPUT_WARNING, "acceptable", "next_interval_recompute"),
     # === 节点与会话在线态 ===
     # 节点在线清扫单实例锁：丢失只导致一次重复清扫（幂等）。
     (CACHE_KEY_NODE_SWEEP_LOCK, "node_manager", 120, "acceptable", "next_interval_recompute"),
@@ -345,7 +372,6 @@ CACHE_KEY_SPECS = [
     (CACHE_KEY_PERM_GRAPH, "permission_manager", CACHE_TTL_PERM_CACHE, "recoverable", "regenerate_from_db"),
     (CACHE_KEY_PERM_CATALOG, "permission_manager", CACHE_TTL_PERM_CACHE, "recoverable", "regenerate_from_db"),
     (CACHE_KEY_PERM_CATALOG_ITEMS, "permission_manager", CACHE_TTL_PERM_CACHE, "recoverable", "regenerate_from_db"),
-    (CACHE_KEY_USER_DISABLED, "auth", 3600, "recoverable", "reload_from_db"),
     (CACHE_KEY_USER_TEMP_LIMIT, "auth", 3600, "acceptable", "recount_on_miss"),
     # 账号/IP 锁定计数：丢失只放宽限流窗口（fail-open 有告警日志）。
     (CACHE_PREFIX_ACCOUNT_LOCK_FAIL, "auth", 3600, "recoverable", "expire_and_retry"),
@@ -377,6 +403,8 @@ CACHE_KEY_SPECS = [
     (f"{CACHE_KEY_PLUGIN_UNINSTALL}_", "plugin-system", 3600, "recoverable", "restart_uninstall"),
     # 插件开发者工具调用轨迹（TTL 由调用方在 60..7200 间选择，登记上界）。
     (CACHE_PREFIX_PLUGIN_DEVTOOLS_TRACE, "plugin-system", 7200, "acceptable", "recompute_on_miss"),
+    (CACHE_KEY_PLUGIN_RUNTIME_REV, "plugin-system", 0, "acceptable", "recompute_on_miss"),
+    (CACHE_PREFIX_PLUGIN_STATIC_USER, "plugin-system", CACHE_TTL_PLUGIN_STATIC_USER, "acceptable", "recompute_on_miss"),
     # === 存储降级状态 ===
     (CACHE_KEY_TDENGINE_DEGRADED, "tdengine", 300, "acceptable", "reprobe_next_write"),
     (CACHE_KEY_S3_DEGRADED, "s3_storage", 300, "acceptable", "reprobe_next_write"),
@@ -531,6 +559,8 @@ CACHE_KEY_SPECS = [
         "rebuild_from_db_session",
     ),
     ("pip_index:", "package_proxy", 90, "acceptable", "refresh_project_page"),
+    ("os_pkg_lease:", "os_package_proxy", 300, "critical", "rehydrate_only_from_active_scoped_authority"),
+    ("os_repo:refresh:", "os_package_proxy", 300, "acceptable", "requeue_verified_metadata_refresh"),
     ("pip_stream:", "package_proxy", 60, "acceptable", "read_download_attempt"),
     # pip 下载尝试租约：活跃下载的快速接管判定；丢失时按 DownloadAttempt
     # 的 claimed_at + 900s 窗口兜底，不会永久卡死 fetching。
@@ -596,6 +626,62 @@ CACHE_KEY_SPECS = [
         CACHE_TTL_PWD_KEM_KEY,
         "acceptable",
         "client_refetch_active_key",
+    ),
+    (
+        CACHE_STREAM_BUSINESS_LOGS,
+        "core.business_logs",
+        0,
+        "recoverable",
+        "node_retransmit_or_db_staging",
+    ),
+    (
+        CACHE_STREAM_BUSINESS_LOGS_DLQ,
+        "core.business_logs",
+        86400,
+        "acceptable",
+        "operator_inspect_quarantined",
+    ),
+    (
+        CACHE_KEY_BUSINESS_LOGS_ROUTING,
+        "core.business_logs",
+        CACHE_TTL_BUSINESS_LOGS_ROUTING,
+        "acceptable",
+        "reload_from_log_routing_table",
+    ),
+    (
+        CACHE_PREFIX_BUSINESS_LOGS_PROBE,
+        "core.business_logs",
+        CACHE_TTL_BUSINESS_LOGS_PROBE,
+        "acceptable",
+        "rerun_backend_probe",
+    ),
+    (
+        CACHE_PREFIX_BUSINESS_LOGS_SEARCH,
+        "core.business_logs",
+        CACHE_TTL_BUSINESS_LOGS_SEARCH,
+        "acceptable",
+        "rerun_search_query",
+    ),
+    (
+        CACHE_KEY_BUSINESS_LOGS_DELETION_REV,
+        "core.business_logs",
+        CACHE_TTL_BUSINESS_LOGS_DELETION_REV,
+        "acceptable",
+        "recompute_max_revision_from_db",
+    ),
+    (
+        CACHE_KEY_BUSINESS_LOGS_HEALTH,
+        "core.business_logs",
+        CACHE_TTL_BUSINESS_LOGS_HEALTH,
+        "acceptable",
+        "refresh_from_health_sampler",
+    ),
+    (
+        CACHE_CHANNEL_BUSINESS_LOGS_ROUTING_NOTIFY,
+        "core.business_logs",
+        0,
+        "acceptable",
+        "routing_cache_ttl_refresh",
     ),
 ]
 

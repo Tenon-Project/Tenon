@@ -29,6 +29,8 @@ class NodeSummary:
     memory_bytes: int = 0
     architecture: str = ""
     os_family: str = ""
+    storage_total_bytes: int = 0
+    storage_free_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,75 @@ class NodeCountResponse:
 
     total: int
     online: int
+
+
+@dataclass(frozen=True)
+class NodeAcceleratorInventoryRequest:
+    """读取明确指定的在线节点实时加速器观测。"""
+
+    node_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class NodeAcceleratorObservation:
+    """当前连接的设备观测；reported_index 仅为上报值，不能单独授权派发。"""
+
+    accelerator_id: str
+    identity_kind: str
+    kind: str
+    vendor: str
+    model: str | None
+    reported_index: int | None
+    total_memory_bytes: int | None
+
+
+@dataclass(frozen=True)
+class NodeAcceleratorInventorySnapshot:
+    """实时增量观测或未知；不代表完整硬件盘点。"""
+
+    node_id: str
+    status: str
+    observed_at: str
+    devices: tuple[NodeAcceleratorObservation, ...]
+
+
+@dataclass(frozen=True)
+class NodeAcceleratorInventoryResponse:
+    """与请求节点逐项对应的批量观测。"""
+
+    nodes: tuple[NodeAcceleratorInventorySnapshot, ...]
+
+
+@dataclass(frozen=True)
+class NodeGpuIndexRequest:
+    """读取指定在线节点 NVIDIA 整卡的物理索引。"""
+
+    node_id: str
+
+
+@dataclass(frozen=True)
+class NodeGpuIndex:
+    """稳定 UUID 与同节点物理 GPU index。"""
+
+    accelerator_id: str
+    index: int
+
+
+@dataclass(frozen=True)
+class NodeGpuIndexCollectResult:
+    """已入队的受控索引采集请求。"""
+
+    node_id: str
+    request_id: str
+
+
+@dataclass(frozen=True)
+class NodeGpuIndexSnapshot:
+    """已校验的新鲜整卡索引快照；不可用时 devices 为空。"""
+
+    node_id: str
+    observed_at: str
+    devices: tuple[NodeGpuIndex, ...]
 
 
 @dataclass(frozen=True)
@@ -186,6 +257,8 @@ def _node_summary(value: dict) -> NodeSummary:
         name=str(value["name"]),
         status=str(value["status"]),
         group_ids=tuple(str(item) for item in value.get("group_ids", ())),
+        storage_total_bytes=int(value.get("storage_total_bytes") or 0),
+        storage_free_bytes=int(value.get("storage_free_bytes") or 0),
         cpu_model=str(value.get("cpu_model") or ""),
         cpu_count=int(value.get("cpu_count") or 0),
         memory_bytes=int(value.get("memory_bytes") or 0),
@@ -264,6 +337,42 @@ class NodesClient(FixedSystemClient):
             nodes=tuple(_node_summary(item) for item in raw.get("nodes", ())),
             total=int(raw.get("total", 0)),
         )
+
+    def read_inventory_accelerators(self, *, node_ids: tuple[str, ...]) -> NodeAcceleratorInventoryResponse:
+        """读取受授权的限定批次实时加速器观测。"""
+        raw = self._dispatch("nodes", "inventory.accelerators.read", NodeAcceleratorInventoryRequest(node_ids=node_ids))
+        if isinstance(raw, NodeAcceleratorInventoryResponse):
+            return raw
+        if not isinstance(raw, dict):
+            raise TypeError("宿主加速器观测返回不符合契约")
+        return NodeAcceleratorInventoryResponse(nodes=tuple(
+            NodeAcceleratorInventorySnapshot(
+                node_id=item["node_id"], status=item["status"], observed_at=item["observed_at"],
+                devices=tuple(NodeAcceleratorObservation(**device) for device in item["devices"]),
+            ) for item in raw["nodes"]
+        ))
+
+    def get_inventory_gpu_indices(self, *, node_id: str) -> NodeGpuIndexSnapshot:
+        """读取受授权的后台节点整卡索引快照。"""
+        raw = self._dispatch("nodes", "inventory.gpu_indices.read", NodeGpuIndexRequest(node_id=str(node_id)))
+        if isinstance(raw, NodeGpuIndexSnapshot):
+            return raw
+        if not isinstance(raw, dict):
+            raise TypeError("宿主返回的 GPU 索引不符合契约")
+        return NodeGpuIndexSnapshot(
+            node_id=raw["node_id"], observed_at=raw["observed_at"],
+            devices=tuple(NodeGpuIndex(accelerator_id=item["accelerator_id"], index=item["index"])
+                          for item in raw["devices"]),
+        )
+
+    def collect_inventory_gpu_indices(self, *, node_id: str) -> NodeGpuIndexCollectResult:
+        """投递具有独立授权的后台 GPU 物理索引采集。"""
+        raw = self._dispatch("nodes", "inventory.gpu_indices.collect", NodeGpuIndexRequest(node_id=str(node_id)))
+        if isinstance(raw, NodeGpuIndexCollectResult):
+            return raw
+        if not isinstance(raw, dict):
+            raise TypeError("宿主返回的 GPU 索引采集结果不符合契约")
+        return NodeGpuIndexCollectResult(node_id=raw["node_id"], request_id=raw["request_id"])
 
     def count(self, *, node_ids: tuple[str, ...] = ()) -> NodeCountResponse:
         """读取聚合节点计数；给定 ``node_ids`` 时只统计这些节点。"""
@@ -442,6 +551,14 @@ class NodesClient(FixedSystemClient):
 
 
 __all__ = [
+    "NodeAcceleratorInventoryRequest",
+    "NodeAcceleratorInventoryResponse",
+    "NodeAcceleratorInventorySnapshot",
+    "NodeAcceleratorObservation",
+    "NodeGpuIndex",
+    "NodeGpuIndexCollectResult",
+    "NodeGpuIndexRequest",
+    "NodeGpuIndexSnapshot",
     "NodeDetail",
     "NodeDetailRequest",
     "NodeEvent",

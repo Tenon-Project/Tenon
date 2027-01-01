@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from django.http import HttpRequest, HttpResponse
 
-from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.group.manager.models import NodeGroupMembership
 from src.apps.node_manager.models import Node, Node_BaseInfo
 from src.apps.node_manager.utils.nodeUtil import is_node_available_for_user
@@ -78,12 +77,6 @@ def get_node_overview(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
     ).order_by("-requested_at").first()
 
     usage = get_node_usage(str(node.uuid))
-    default_audit_publisher.write_access_log(
-        user_id,
-        request,
-        "节点概览",
-        f"查看节点 {node.name}({node.uuid}) 实时概览",
-    )
     return api_success(data={
         "base_info": {
             "node_uuid": str(node.uuid),

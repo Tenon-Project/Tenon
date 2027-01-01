@@ -151,6 +151,12 @@ class AgentUpgradeService:
         """
         request_id = str(uuid.uuid4())
         payload = _payload(command, request_id, allow_http=allow_http)
+        # Verify all artifact identities before creating a durable operation.
+        from src.apps.node_manager.services.node_installer.artifacts import AgentReleaseGuardError, require_registered_agent_upgrade
+        try:
+            require_registered_agent_upgrade(payload)
+        except (AgentReleaseGuardError, OSError) as exc:
+            raise AgentUpgradeError("AGENT_UPGRADE_ARTIFACT_UNVERIFIED", str(exc), 409) from exc
         with transaction.atomic():
             node = Node.objects.select_for_update().filter(uuid=node_uuid).first()
             if node is None:
@@ -190,6 +196,7 @@ class AgentUpgradeService:
         from src.apps.node_manager.services.node_installer.artifacts import (
             resolve_artifacts,
             resolve_install_artifact_version,
+            require_ordinary_agent_release,
         )
         from src.apps.node_manager.services.node_installer.contracts import StartInstallCommand
         from src.apps.node_manager.services.node_installer.credential_store import load_credential
@@ -250,6 +257,7 @@ class AgentUpgradeService:
 
         try:
             resolved_ver = resolve_install_artifact_version(target_version or None)
+            require_ordinary_agent_release(resolved_ver)
             bundle = resolve_artifacts(os_name, arch, version=resolved_ver)
         except Exception as exc:
             raise AgentUpgradeError("ARTIFACTS_UNAVAILABLE", f"升级制品解析失败: {exc}", 409) from exc
@@ -292,9 +300,32 @@ class AgentUpgradeService:
     @staticmethod
     def dispatch(operation_id: str) -> None:
         """下发 Agent 升级动作到节点，gRPC 同步返回失败时立即落 FAILED。"""
+        # Hash and sign immutable local artifacts without holding a database row lock.
+        from src.apps.node_manager.services.node_installer.artifacts import AgentReleaseGuardError, require_registered_agent_upgrade
+        candidate = NodeAgentUpgradeOperation.objects.filter(
+            operation_id=operation_id, status=NodeAgentUpgradeOperation.Status.PENDING
+        ).values("payload").first()
+        if candidate is None:
+            return
+        verified_payload = candidate["payload"]
+        verification_error = ""
+        try:
+            require_registered_agent_upgrade(verified_payload)
+        except (AgentReleaseGuardError, OSError) as exc:
+            verification_error = str(exc)[:512]
         with transaction.atomic():
             operation = NodeAgentUpgradeOperation.objects.select_for_update().filter(operation_id=operation_id, status=NodeAgentUpgradeOperation.Status.PENDING).first()
             if operation is None:
+                return
+            if operation.payload != verified_payload:
+                verification_error = "升级请求在制品核验期间发生变化"
+            if verification_error:
+                operation.status = NodeAgentUpgradeOperation.Status.FAILED
+                operation.completed_at = timezone.now()
+                operation.error_code = "AGENT_UPGRADE_ARTIFACT_UNVERIFIED"
+                operation.error_message = verification_error
+                operation.save(update_fields=["status", "completed_at", "error_code", "error_message"])
+                transaction.on_commit(lambda: AgentUpgradeService._emit_status_event(operation_id, "failed"))
                 return
             operation.status, operation.sent_at = NodeAgentUpgradeOperation.Status.SENT, timezone.now()
             operation.save(update_fields=["status", "sent_at"])

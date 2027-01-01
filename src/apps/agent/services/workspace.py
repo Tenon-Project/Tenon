@@ -1064,29 +1064,29 @@ def move_entry(user, session_id: object, source: str, target: str) -> dict[str, 
 
     source_prefix = f"{prefix}{source_path}/"
     target_prefix = f"{prefix}{target_path}/"
-    objects = _storage_entries(source_prefix, recursive=True, max_objects=MAX_PACK_MEMBERS * 4 + 1)
-    if len(objects) > MAX_PACK_MEMBERS * 4:
+    limit = MAX_PACK_MEMBERS * 4
+    objects = _storage_entries(source_prefix, recursive=True, max_objects=limit + 1)
+    rows = repo.list_session_files_under_prefix(
+        user, int(session.pk), f"{source_path}/", limit=limit + 1,
+    )
+    if len(objects) > limit or len(rows) > limit:
         raise ArtifactValidationError("目录内容过多，无法整体移动")
 
     for entry in objects:
         name = str(entry["name"])
         target_key = f"{target_prefix}{name[len(source_prefix):]}"
         if not s3Utils.copy_s3_object(name, target_key):
-            # 补偿：目标前缀此刻一定不存在（前面已校验），整段清掉。
             s3Utils.delete_s3_objects_by_prefix(target_prefix)
             raise ArtifactValidationError("对象存储不可用，目录移动失败")
-
-    rows = repo.list_session_files_under_prefix(
-        user, int(session.pk), f"{source_path}/", limit=MAX_PACK_MEMBERS * 4,
-    )
-    if len(rows) >= MAX_PACK_MEMBERS * 4:
-        # 行数与对象数上限一致：否则截断部分的行不会被改写，随后的源前缀
-        # 清扫会让这些文件变成"行在、对象键失效"的孤儿。
-        raise ArtifactValidationError("目录内容过多，无法整体移动")
 
     def _update_rows() -> None:
         """在事务内把源前缀下全部行的虚拟路径与对象键级联改写（带乐观锁）。"""
         with transaction.atomic():
+            current = repo.list_session_files_under_prefix(
+                user, int(session.pk), f"{source_path}/", limit=limit + 1,
+            )
+            if [(row.pk, row.version) for row in current] != [(row.pk, row.version) for row in rows]:
+                raise repo.VersionConflict("目录成员在移动期间发生变化")
             for row in rows:
                 relative = row.virtual_path[len(source_path) + 1:]
                 repo.update_artifact_location(
@@ -1114,7 +1114,8 @@ def move_entry(user, session_id: object, source: str, target: str) -> dict[str, 
             s3Utils.delete_s3_objects_by_prefix(target_prefix)
             raise ArtifactValidationError("目录在移动期间被并发更新，请重试") from retry_error
 
-    s3Utils.delete_s3_objects_by_prefix(source_prefix)
+    for entry in objects:
+        s3Utils.delete_file_from_s3(str(entry["name"]))
     return {
         "type": "dir",
         "source": source_path,
@@ -1147,9 +1148,11 @@ def pack_entries(
     if not sources:
         raise ArtifactValidationError("至少提供一个打包来源")
 
+    if len(sources) > MAX_PACK_SOURCES:
+        raise ArtifactValidationError(f"打包来源过多（上限 {MAX_PACK_SOURCES} 个）")
     session = open_workspace_session(user, session_id)
     normalized_sources: list[str] = []
-    for raw in list(sources)[:MAX_PACK_SOURCES]:
+    for raw in sources:
         normalized = normalize_vfs_path(raw, allow_root=False)
         if normalized not in normalized_sources:
             normalized_sources.append(normalized)
@@ -1162,18 +1165,23 @@ def pack_entries(
         if row is not None:
             if row.status != "ready":
                 raise ArtifactValidationError(f"文件尚未就绪，无法打包: {source}")
-            members[row.virtual_path] = {
-                "object_key": row.object_key,
-                "size": int(row.size_bytes or 0),
-            }
-            total_bytes += int(row.size_bytes or 0)
+            if row.virtual_path not in members:
+                members[row.virtual_path] = {
+                    "object_key": row.object_key,
+                    "size": int(row.size_bytes or 0),
+                }
+                total_bytes += int(row.size_bytes or 0)
+            if len(members) > MAX_PACK_MEMBERS:
+                raise ArtifactValidationError(f"打包成员过多（上限 {MAX_PACK_MEMBERS} 个）")
             continue
         if not is_directory(session, source):
             raise ArtifactValidationError(f"打包来源不存在: {source}")
         source_prefix = f"{prefix}{source}/"
-        for entry in _storage_entries(
-            source_prefix, recursive=True, max_objects=MAX_PACK_MEMBERS * 4,
-        ):
+        limit = MAX_PACK_MEMBERS * 4
+        entries = _storage_entries(source_prefix, recursive=True, max_objects=limit + 1)
+        if len(entries) > limit:
+            raise ArtifactValidationError("目录内容过多，无法完整打包")
+        for entry in entries:
             name = str(entry["name"])
             relative = name[len(prefix):]
             if entry["is_dir"] or not relative:
@@ -1330,3 +1338,33 @@ __all__ = [
     "share_file",
     "split_vfs_name",
 ]
+
+
+def input_bytes(user, session_id, path):
+    session = open_workspace_session(user, session_id)
+    return _read_input(user, session, path, MAX_EDITABLE_FILE_BYTES)
+
+
+def _read_input(user, session, path, remaining):
+    row = find_workspace_file(user, session, path)
+    if row is None:
+        raise ArtifactValidationError("找不到指定的工作区输入文件")
+    if row.size_bytes > remaining:
+        raise ArtifactValidationError("输入文件总大小超过工作区编辑容量")
+    content = _download_object_to_bytes(row.object_key, remaining)
+    if len(content) != row.size_bytes or len(content) > remaining:
+        raise ArtifactValidationError("输入文件大小已改变，请重新读取")
+    return content
+
+
+def sandbox_inputs(user, session_id, paths):
+    import base64
+
+    session = open_workspace_session(user, session_id)
+    remaining = MAX_EDITABLE_FILE_BYTES
+    files = {}
+    for path in paths:
+        content = _read_input(user, session, path, remaining)
+        files[path] = base64.b64encode(content).decode("ascii")
+        remaining -= len(content)
+    return files

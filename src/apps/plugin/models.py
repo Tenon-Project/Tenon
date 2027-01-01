@@ -495,6 +495,24 @@ class PluginInstallSnapshot(models.Model):
         ]
 
 
+class PluginInstallSnapshotIdentity(models.Model):
+    """新快照的完整内容身份；不重写历史快照表。"""
+
+    fingerprint = models.CharField(primary_key=True, max_length=64)
+    snapshot = models.OneToOneField(
+        PluginInstallSnapshot, on_delete=models.CASCADE, related_name="content_identity"
+    )
+    plugin_id = models.UUIDField()
+    created_at = models.DateTimeField()
+    rollback_protected = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = "plugin_install_snapshot_identity"
+        indexes = [
+            models.Index(fields=["plugin_id", "rollback_protected", "created_at"], name="plugin_snapshot_retention_idx"),
+        ]
+
+
 class PluginBuildArtifact(models.Model):
     """插件构建产物元数据：包哈希、签名验证、SBOM 与 Source Map 索引。"""
 

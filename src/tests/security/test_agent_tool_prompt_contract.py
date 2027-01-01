@@ -23,7 +23,15 @@ async def test_model_receives_declared_tool_parameters(mode):
 
     def respond(messages, info):
         """捕获模型可见的工具定义并返回固定文本。"""
-        captured.update({tool.name: tool for tool in info.function_tools})
+        current = {tool.name: tool for tool in info.function_tools}
+        if not captured:
+            assert "search_tools" in current
+            assert all(spec.name not in current for spec in specs if spec.category == "workspace")
+        captured.update({name: tool for name, tool in current.items() if name != "search_tools"})
+        previous = [part.content for part in messages[-1].parts if isinstance(part, ToolReturnPart)]
+        page = previous[-1]["next_page"] if previous else 1
+        if page:
+            return ModelResponse(parts=[ToolCallPart("search_tools", {"page": page}, tool_call_id=f"page-{page}")])
         return ModelResponse(parts=[TextPart("完成")])
 
     agent, profile = agents.build_agent(FunctionModel(respond), agents.AgentProfile(mode=mode))
@@ -37,7 +45,7 @@ async def test_model_receives_declared_tool_parameters(mode):
     }
     assert captured.keys() == expected.keys()
     for name, spec in expected.items():
-        assert captured[name].description == spec.description
+        assert captured[name].description == spec.model_description
         assert captured[name].parameters_json_schema == original[name]
         assert spec.parameters_schema == original[name]
     assert captured["ask_user"].parameters_json_schema["required"] == ["questions"]
@@ -73,6 +81,36 @@ async def test_declared_schema_does_not_bypass_permission_gate(monkeypatch):
     )
     await agent.run("执行操作", deps=profile)
 
-    assert results[0]["denied_by_permission"] == "restrictedPermission"
+    assert isinstance(results[0], str)
+    assert "Access requirement: restrictedPermission" in results[0]
+    assert "identity_missing" in results[0]
     execute.assert_not_awaited()
     audit.assert_awaited_once()
+
+
+def test_host_tool_prompts_match_both_catalogs():
+    from dataclasses import replace
+
+    from src.apps.agent.prompt_templates import TOOLS
+    from src.apps.agent.tools.builtin import _BUILTIN_MODULES
+    from src.apps.mcp.services.catalog import _project_spec
+
+    def check_parameters(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key == "description" and isinstance(child, str):
+                    assert not any("\u4e00" <= char <= "\u9fff" for char in child), child
+                check_parameters(child)
+        elif isinstance(value, list):
+            for child in value:
+                check_parameters(child)
+
+    specs = {spec.name: spec for _, group in _BUILTIN_MODULES for spec in group}
+    assert specs.keys() == TOOLS.keys()
+    for name, spec in specs.items():
+        assert spec.model_description == TOOLS[name]
+        assert TOOLS[name] and not any("\u4e00" <= char <= "\u9fff" for char in TOOLS[name])
+        check_parameters(spec.parameters_schema)
+        assert _project_spec(spec).description.startswith(TOOLS[name])
+    for source in ({"plugin_id": "external"}, {"category": "mcp"}, {"owner_user_id": 1}):
+        assert replace(specs["ask_user"], description="外部说明", **source).model_description == "外部说明"

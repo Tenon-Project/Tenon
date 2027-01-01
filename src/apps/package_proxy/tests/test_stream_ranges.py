@@ -15,6 +15,7 @@ import httpx
 from django.db import connections
 from django.test import TransactionTestCase
 from minio import Minio
+from src.apps.core.validation.network_rules import ResolvedOutboundUrl
 
 from src.apps.package_proxy.models import Artifact, Mirror, SourceGroup
 from src.apps.package_proxy.services import catalog, outbound, streams
@@ -106,7 +107,8 @@ def origin(data, *, mode="range", delay=False, slow_bytes=0):
 
         # 仅出站接缝把已授权合成主机重定向到这个真实回环 HTTP 夹具。
         # 生产固定地址另行测试。
-        with patch.object(outbound, "resolve_target", return_value=object()), patch.object(
+        pinned = ResolvedOutboundUrl("fixture.example", "1.1.1.1", 443, "https://fixture.example/torch.whl", "https")
+        with patch.object(outbound, "resolve_target", return_value=pinned), patch.object(
                 outbound, "client_for", side_effect=lambda target, **kwargs: Client(trust_env=False, **kwargs)):
             try:
                 yield state

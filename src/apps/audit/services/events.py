@@ -1,7 +1,10 @@
-from datetime import datetime
+import uuid
+from django.db import transaction
 
-from django.core import signing
-from django.db.models import Q
+from src.apps.core.business_logs.contracts import LogEventV1, LogScope, LogQueryFilter
+from src.apps.core.business_logs.service import BusinessLogService
+from src.apps.core.business_logs.cursor import CursorInvalidError
+
 from rest_framework import serializers
 
 from src.apps.audit.api import auditAndLogger as logs
@@ -49,24 +52,6 @@ class EventQuery(serializers.Serializer):
             raise serializers.ValidationError("未知查询参数")
         return attrs
 
-    def validate_cursor(self, value):
-        """校验并解码签名后的分页游标字符串。
-
-        Args:
-            value: 查询字符串传入的签名游标令牌。
-
-        Returns:
-            三元组 ``(timestamp, source_name, primary_key)``。
-
-        Raises:
-            serializers.ValidationError: 游标签名或载荷无效时抛出。
-        """
-        try:
-            stamp, source, pk = signing.loads(value, salt=SALT)
-            return datetime.fromisoformat(stamp), source, pk
-        except (signing.BadSignature, ValueError, TypeError) as exc:
-            raise serializers.ValidationError("无效的分页游标") from exc
-
 
 def _render(source, obj, locale):
     """将历史审计模型实例转换为统一事件结构。
@@ -102,67 +87,135 @@ def _render(source, obj, locale):
 def detail(event_id, locale):
     """根据复合事件 ID 查询并渲染单条统一审计事件。
 
-    Args:
-        event_id: 形如 ``"<source>-<pk>"`` 的事件标识符。
-        locale: 目标响应语言标识。
-
-    Returns:
-        规范化后的审计事件字典；ID 非法或记录不存在时返回 ``None``。
+    兼容 ``"<source>-<legacy_pk>"`` 与新业务日志 ``"<source>-<uuid>"`` 两种格式。
     """
-    source, _, key = event_id.partition("-")
-    if source not in SOURCES or not key.isascii() or not key.isdigit() or len(key) > 10:
+    import uuid as _uuid
+
+    source, _, key = str(event_id).partition("-")
+    if source not in SOURCES or not key:
         return None
-    model, _, related, _ = SOURCES[source]
-    obj = model.objects.select_related(*related).filter(pk=int(key)).first()
-    return _render(source, obj, locale) if obj else None
+    if key.isascii() and key.isdigit() and len(key) <= 10:
+        key = str(_legacy_id(source, int(key)))
+    try:
+        normalized_uuid = str(uuid.UUID(key))
+    except ValueError:
+        return None
+    kind = KINDS[source]
+    scope = LogScope(owner="audit", scope_id="global", kinds=(kind,), is_system=True)
+    page_res = BusinessLogService().query(
+        scope,
+        LogQueryFilter(kinds=(kind,), event_id=normalized_uuid, direction="older", include_body=True),
+        limit=1,
+    )
+    ev = next((item for item in page_res.items if item.event_id == normalized_uuid), None)
+    if ev is None:
+        return None
+    return _render_event(source, ev)
+
+
+def _render_event(source, ev):
+    attrs = dict(ev.attrs or {})
+    if "projection" in attrs:
+        return {**attrs["projection"], "eventId": f"{source}-{ev.event_id}",
+                "message": ev.body.decode("utf-8", errors="replace"),
+                "recordedAt": ev.accepted_at, "occurredAt": ev.occurred_at}
+    return {
+        "eventId": f"{source}-{ev.event_id}",
+        "storageTier": "event",
+        "isLegacy": False,
+        "recordedAt": ev.accepted_at,
+        "occurredAt": ev.occurred_at,
+        "category": SOURCES[source][3],
+        "moduleId": attrs.get("module_id") or source,
+        "actionId": attrs.get("action_id") or "",
+        "moduleLabel": attrs.get("module_label") or attrs.get("module_id") or source,
+        "actionLabel": attrs.get("action_label") or attrs.get("action_id") or "",
+        "message": attrs.get("message") or ev.body.decode("utf-8", errors="replace"),
+        "severity": attrs.get("severity") or "info",
+        "outcome": attrs.get("outcome") or "unknown",
+        "actorKind": attrs.get("actor_kind") or ("user" if ev.actor_ref else "system"),
+        "actorId": str(ev.actor_ref or ""),
+        "actor": {"kind": attrs.get("actor_kind") or "user", "id": str(ev.actor_ref or "")},
+        "trace": {"traceId": attrs.get("trace_id", ""), "requestId": attrs.get("request_id", "")},
+        "targetType": ev.resource_type,
+        "targetId": ev.resource_id,
+        "payload": attrs,
+    }
+
+
+KINDS = {"operation": "operation", "access": "access", "file": "file_change",
+         "system": "system", "user": "user_session", "node": "node_session"}
+SOURCES_BY_KIND = {kind: source for source, kind in KINDS.items()}
+
+
+def _legacy_id(source, pk):
+    tag = "legacy_audit" if source == "operation" else "legacy_" + source
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"tenon:{tag}:{pk}")
+
+
+def audit_event(source, obj, *, legacy=False):
+    from django.core.serializers.json import DjangoJSONEncoder
+    import json
+    projection = _render(source, obj, "zh")
+    body = projection.pop("message")
+    for name in ("recordedAt", "occurredAt", "eventId"):
+        projection.pop(name, None)
+    projection["isLegacy"] = legacy
+    eid = obj.delivery_id if source == "operation" and obj.delivery_id else _legacy_id(source, obj.pk)
+    return LogEventV1(
+        event_id=str(eid), owner="audit", scope_id="global", kind=KINDS[source],
+        occurred_at=obj.time, accepted_at=obj.time,
+        resource_type=projection["targetType"] or source,
+        resource_id=str(projection["targetId"] or obj.pk),
+        actor_ref=projection["actorId"] or None, body=str(body).encode(),
+        attrs={"projection": json.loads(json.dumps(projection, cls=DjangoJSONEncoder))},
+    )
+
+
+def stage_audits(source, objects):
+    if not objects:
+        return
+    from src.apps.core.business_logs.models import LogRouting
+    from src.apps.core.business_logs.staging import stage_events_atomic
+    epoch = LogRouting.objects.filter(pk=1).values_list("epoch", flat=True).first() or 1
+    results = stage_events_atomic([audit_event(source, obj) for obj in objects],
+                                  target_epoch=epoch, reason="audit")
+    if any(result.status != "staged" for result in results):
+        raise ValueError("审计投递身份冲突")
+
+
+@transaction.atomic
+def create_audit_row(source, **fields):
+    instance = SOURCES[source][0].objects.create(**fields)
+    stage_audits(source, [instance])
+    return instance
 
 
 def page(query, locale):
-    """返回合并所有审计日志源后的游标分页结果。
-
-    Args:
-        query: 经 ``EventQuery`` 校验后的查询参数字典。
-        locale: 目标响应语言标识。
-
-    Returns:
-        包含 ``list``、``nextCursor`` 和 ``hasMore`` 的字典。
-    """
     size = query["pageSize"]
+    cursor = query.get("cursor")
+    scope = LogScope("audit", "global", kinds=tuple(SOURCES_BY_KIND), is_system=True)
+    filters = LogQueryFilter(time_from=query.get("start"), time_to=query.get("end"), direction="older")
     rows = []
-    for source, (model, _, related, category) in SOURCES.items():
-        if "outcome" in query and "unknown" not in query["outcome"].split(","):
-            break
-        qs = model.objects.select_related(*related)
-        if "cursor" in query:
-            stamp, previous, pk = query["cursor"]
-            bound = Q(time__lt=stamp)
-            if source < previous:
-                bound |= Q(time=stamp)
-            elif source == previous:
-                bound |= Q(time=stamp, pk__lt=pk)
-            qs = qs.filter(bound)
-        if "start" in query:
-            qs = qs.filter(time__gte=query["start"])
-        if "end" in query:
-            qs = qs.filter(time__lte=query["end"])
-        for name, field, default in (("category", "category", category), ("moduleId", "module_id", source),
-                                     ("actionId", "action_id", ""), ("severity", "severity", "info")):
-            if name not in query:
+    service = BusinessLogService()
+    while len(rows) < size:
+        try:
+            result = service.query(scope, filters, cursor=cursor, limit=size - len(rows))
+        except CursorInvalidError as exc:
+            raise serializers.ValidationError("无效的分页游标") from exc
+        for event in result.items:
+            row = _render_event(SOURCES_BY_KIND[event.kind], event)
+            if any(str(row[field]) not in query[field].split(",") for field in
+                   ("category", "moduleId", "actionId", "severity", "outcome") if field in query):
                 continue
-            values = query[name].split(",")
-            if model is Audit:
-                qs = qs.filter(**{field + "__in": values})
-            elif model is System_Log and name == "severity":
-                qs = qs.filter(level__in=[level for level, label in LEVELS.items() if label in values])
-            elif default not in values:
-                qs = qs.none()
-        qs = logs._apply_search_filter(qs, model, query.get("search"))
-        rows.extend((obj.time, source, obj.pk, obj) for obj in qs.order_by("-time", "-pk")[:size + 1])
-    rows.sort(reverse=True)
-    more = len(rows) > size
-    cursor = None
-    if more:
-        stamp, source, pk, _ = rows[size - 1]
-        cursor = signing.dumps((stamp.isoformat(), source, pk), salt=SALT)
-    return {"list": [_render(source, obj, locale) for _, source, _, obj in rows[:size]],
-            "nextCursor": cursor, "hasMore": more}
+            needle = query.get("search", "").casefold()
+            if needle and not any(needle in str(value).casefold() for value in (
+                row["message"], row["moduleLabel"], row["actionLabel"], row["actorId"], row["trace"]["requestId"]
+            )):
+                continue
+            rows.append(row)
+        if not result.next_cursor or cursor == result.next_cursor:
+            cursor = None
+            break
+        cursor = result.next_cursor
+    return {"list": rows, "nextCursor": cursor, "hasMore": bool(cursor)}

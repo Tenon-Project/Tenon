@@ -26,6 +26,7 @@ from src.plugin_sdk.errors import (
 )
 from src.plugin_sdk.events import EventSubscription, PluginEvent
 from src.plugin_sdk.cache_namespace import CacheClient
+from src.plugin_sdk.business_logs import BusinessLogsClient
 from src.plugin_sdk.data import DataClient
 from src.plugin_sdk.gateway import GatewayClient
 from src.plugin_sdk.git_push import (
@@ -632,6 +633,10 @@ class _ObjectStorageApi:
         """按前缀列出对象。"""
         return self._gateway.call("object_storage.list", prefix)
 
+    def list_page(self, prefix: str = "", *, cursor: str | None = None, limit: int = 1000):
+        """返回 items/next_cursor；传回前页游标继续读取，None 表示已完成。"""
+        return self._gateway.call("object_storage.list_page", prefix, cursor=cursor, limit=limit)
+
     def upload_file(self, source_path: str, key: str, **kwargs):
         """读取本地文件内容并上传为对象。"""
         content_type = str(kwargs.get("content_type") or "application/octet-stream")
@@ -1041,6 +1046,20 @@ class _TelemetryApi:
             project_id=str(project_id or ""),
         )
 
+    def write_history_metrics(self, stream: str, samples, *, project_id: str = "") -> int:
+        """Write optional history with a short budget; return only confirmed persisted samples."""
+        return self._gateway.call(
+            "telemetry.write_history_metrics", str(stream or ""), tuple(samples or ()),
+            project_id=str(project_id or ""),
+        )
+
+    def enqueue_metrics(self, stream: str, samples, *, project_id: str = "") -> int:
+        """Submit best-effort historical samples; return accepted count, not a persistence receipt."""
+        return self._gateway.call(
+            "telemetry.enqueue_metrics", str(stream or ""), tuple(samples or ()),
+            project_id=str(project_id or ""),
+        )
+
     def query(self, super_table: str, *, filters=(), time_range=None, aggregation=None, actor_context=None):
         """按 manifest 白名单查询时序超级表。"""
         return self._gateway.call(
@@ -1230,6 +1249,15 @@ class _PackagesApi:
     def preheat_status(self, job_id: str, **kwargs):
         """查询预热任务详情与逐文件进度。"""
         return self._gateway.call("packages.preheat_status", job_id, **kwargs)
+
+    def os_preheat(self, *, group_id, architecture, packages_text, idempotency_key):
+        """在可信最终用户的身份下预热系统包。"""
+        return self._gateway.call("packages.os_preheat",group_id=group_id,architecture=architecture,
+            packages_text=packages_text,idempotency_key=idempotency_key)
+
+    def os_session(self, *, operation_id, repositories):
+        """为当前用户正在执行的受控维护任务申请短时凭证；不得记录返回值。"""
+        return self._gateway.call("packages.os_session",operation_id=operation_id,repositories=repositories)
 
     def preheat_files(self, job_id: str, *, operation: str):
         return self._gateway.call("packages.preheat_files", job_id, operation)
@@ -1614,6 +1642,7 @@ class PluginContext:
         self.tasks = _TasksApi(gateway)
         self.workers = _WorkersApi(gateway)
         self.cache = CacheClient(gateway)
+        self.business_logs = BusinessLogsClient(gateway)
         self.nodes = NodesClient(gateway)
         self.groups = _GroupsApi(gateway)
         self.packages = _PackagesApi(gateway)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
+from src.apps.agent.prompt_templates import PARAMETERS
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
 
 
@@ -79,13 +80,13 @@ HELP_TOOLS: tuple[ToolSpec, ...] = (
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "用户想了解的功能或操作问题",
+                    "description": PARAMETERS["help_query"],
                     "minLength": 2,
                     "maxLength": 200,
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "最多返回的文档数量",
+                    "description": PARAMETERS["document_count"],
                     "minimum": 1,
                     "maximum": 5,
                     "default": 4,
