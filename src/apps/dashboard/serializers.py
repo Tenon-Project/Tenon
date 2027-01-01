@@ -26,8 +26,9 @@ class DashboardNodeItemSerializer(PassthroughRepresentationMixin, serializers.Se
 class DashboardStatisticsDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
     """API 调用速率与告警趋势统计数据的序列化器。"""
 
-    API_Speed = structured_map_field({"type": "integer"}, example_key="0", help_text="API 调用速度统计")
-    alarm_trend = structured_map_field({"type": "integer"}, example_key="0", help_text="告警趋势统计")
+    API_Speed = structured_map_field({"type": "integer"}, example_key="60", help_text="每分钟 API 请求数，索引 1 至 60 由旧到新")
+    alarm_trend = structured_map_field({"type": "integer"}, example_key="60", help_text="每分钟正在告警节点数，索引 1 至 60 由旧到新")
+    latest_bucket_start_ms = serializers.IntegerField(help_text="索引 60 对应的分钟开始时间，Unix 毫秒时间戳")
 
 
 class DashboardRecentAlarmSerializer(PassthroughRepresentationMixin, serializers.Serializer):

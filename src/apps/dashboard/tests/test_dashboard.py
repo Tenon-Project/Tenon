@@ -139,6 +139,7 @@ class DashboardTests(BaseTestCase):
         self.assertEqual(data['status'], 1)
         self.assertIn('API_Speed', data['data'])
         self.assertIn('alarm_trend', data['data'])
+        self.assertIn('latest_bucket_start_ms', data['data'])
 
     def test_get_quick_stats_exposes_alarm_time_as_an_explicit_instant(self):
         """确保扩展态势告警时间序列化为显式带时区的 ISO-8601 时间戳。"""

@@ -2,41 +2,30 @@ import time
 
 from django.core.cache import cache
 
-from src.util.calculate import reverse_value
-from src.util.cache_keys import CACHE_PREFIX_ALARM_TREND, api_count_cache_key
+from src.util.cache_keys import CACHE_PREFIX_ALARM_TREND, CACHE_PREFIX_API_COUNT, api_count_cache_key
 
 
-def get_hourly_api_call_count():
+def get_hourly_api_call_count(*, current_minute: int | None = None):
     """获取最近一小时内每分钟的全部 API 调用次数。
 
     Returns:
         反向分钟索引字符串到整数调用次数的映射字典。
     """
-    current_minute = int(time.time() // 60)
-    counts = {}
+    current_minute = int(time.time() // 60) if current_minute is None else current_minute
+    keys = [f"{CACHE_PREFIX_API_COUNT}{current_minute - i}" for i in range(59, -1, -1)]
+    values = cache.get_many(keys)
+    return {str(index): int(values.get(key, 0)) for index, key in enumerate(keys, 1)}
 
-    for i in range(60):
-        key = f"api_count:{current_minute - i}"
-        count = cache.get(key, 0)
-        counts[f"{reverse_value(i,0,60)}"] = int(count)
-
-    return counts
-
-def get_alarm_trend():
-    """获取最近一小时内每分钟的告警计数。
+def get_alarm_trend(*, current_minute: int | None = None):
+    """获取最近一小时内每分钟的正在告警节点数量。
 
     Returns:
-        反向分钟索引字符串到整数告警次数的映射字典。
+        分钟索引字符串到整数告警节点数的映射字典。
     """
-    current_minute = int(time.time() // 60)
-    counts = {}
-
-    for i in range(60):
-        key = f"{CACHE_PREFIX_ALARM_TREND}{current_minute - i}"
-        count = cache.get(key, 0)
-        counts[f"{reverse_value(i,0,60)}"] = int(count)
-
-    return counts
+    current_minute = int(time.time() // 60) if current_minute is None else current_minute
+    keys = [f"{CACHE_PREFIX_ALARM_TREND}{current_minute - i}" for i in range(59, -1, -1)]
+    values = cache.get_many(keys)
+    return {str(index): int(values.get(key, 0)) for index, key in enumerate(keys, 1)}
 
 
 def get_hourly_api_path_call_count(api_path):

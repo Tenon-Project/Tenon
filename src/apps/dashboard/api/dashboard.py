@@ -1,3 +1,5 @@
+import time
+
 from src.util.response_serializers import api_success
 from src.apps.dashboard.utils.api_call_count import get_hourly_api_call_count, get_alarm_trend
 from src.apps.dashboard.modules.registry import get_dashboard_registry
@@ -104,9 +106,11 @@ def get_statistics(req: HttpRequest):
     Returns:
         包含统计字典数据的 DRF 成功响应。
     """
+    current_minute = int(time.time() // 60)
     return api_success(data={
-        'API_Speed': get_hourly_api_call_count(),
-        "alarm_trend": get_alarm_trend()
+        'API_Speed': get_hourly_api_call_count(current_minute=current_minute),
+        "alarm_trend": get_alarm_trend(current_minute=current_minute),
+        "latest_bucket_start_ms": current_minute * 60_000,
     })
 
 
